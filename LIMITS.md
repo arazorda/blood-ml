@@ -15,7 +15,7 @@ These hold in hand-written `.blood` files too.
 | Plain parameters are borrows, so `def id(x : a) -> a = x` is refused. | `move x : a` to take it over, `mut x : a` to change it, or return `x.clone()`. |
 | `Option.map` gives its input away, but `Vec.map` only lends it. A lambda has to match. | `o.map(\(move x) -> x + 1)`, but `xs.map(\x -> x + 1)`. |
 | `type Row = u64` is refused: a `type` needs a rule. | `newtype Row = u64`. |
-| A `case` can't mix plain numbers and values of a refined type: with `Percent` results, `.A -> 0` beside `.B { off } -> off` fails with "should be `u64`, but it is `Percent`". An `if` can. | Write `Percent(0)`. |
+| A `case` can't mix plain numbers and values of a refined type: with `Percent` results, `.A -> 0` beside `.B { off } -> off` fails with "should be `u64`, but it is `Percent`". An `if` can. Reported as [anomalyco/blood#442](https://github.com/anomalyco/blood/issues/442). | Write `Percent(0)`. |
 | A `type` over `str` has no methods of its own: `title.len()` fails with "no method `.len`". | Pass it to a function that takes a `str`. |
 | Rules aren't worked out across names: `n < m and m <= 100` doesn't prove `n <= 100`. | Check `n <= 100` itself. |
 | `ensures` is checked while running, and callers can't rely on it. | Give the result a refined type. |
