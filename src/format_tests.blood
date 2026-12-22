@@ -39,4 +39,30 @@ test "a comment stays in its block" {
     assert tidy(kept) == kept
 }
 
+test "any word can be a method, and two signs stay apart" {
+    let kept = "def f() = xs.all(\\x -> x > 1) and c.move(1) - 2 == - -a - -b\n"
+    assert tidy(kept) == kept
+}
+
+test "a branch goes back to the line it belongs to" {
+    let want = "def f() =\n  let x = if a then\n    1\n  else\n    2\n  x\n"
+    assert tidy(want) == want
+    assert tidy("def f() =\n  let x = if a then\n              1\n            else\n              2\n  x\n") == want
+    assert tidy("def f() =\n  g(if a then\n      1\n    else\n      2)\n") == "def f() =\n  g(if a then\n    1\n  else\n    2)\n"
+    assert tidy("def f() =\n  let x = try\n        g()?\n      catch\n        E.A -> 1\n        E.Bcd -> 2\n  x\n") == "def f() =\n  let x = try\n    g()?\n  catch\n    E.A   -> 1\n    E.Bcd -> 2\n  x\n"
+}
+
+test "cases line up inside brackets too" {
+    assert tidy("def f() =\n  g(x, \\y -> case y of\n    .A -> 1\n    .Bcd -> 2)\n") == "def f() =\n  g(x, \\y -> case y of\n    .A   -> 1\n    .Bcd -> 2)\n"
+}
+
+test "a string over several lines is kept as it is" {
+    let kept = "def f() =\n  let s = \"x $${a\n     +   1} y\" -- why\n  s\n"
+    assert tidy(kept) == kept
+}
+
+test "comments go where their variants go" {
+    assert tidy("data D\n= A\n--- One.\n| B\n") == "data D\n  = A\n  --- One.\n  | B\n"
+}
+
 test "a file with a mistake is left alone" { assert tidy("def f( = 1\n") == "expected a parameter, found `=`" }

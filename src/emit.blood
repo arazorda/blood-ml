@@ -76,8 +76,7 @@ pub struct Names {
     pub defs: Vec<str> = []
     /// These are built and matched like `OrderId(5)`.
     pub newtypes: Vec<str> = []
-    /// Methods, without their types: those that only read what they are called on, and those that don't.
-    pub reading: Vec<str> = []
+    /// Methods, without their types, that may change what they are called on.
     pub changing: Vec<str> = []
 }
 /// The commonest methods of Blood's own types that only read.
@@ -102,8 +101,7 @@ pub fn Names.add(mut n: Names, m: Module) {
 }
 priv fn Names.add_method(mut n: Names, sig: Signature) {
     if sig.params.is_empty() { return }
-    let name = last_part(sig.name.text)
-    if sig.params[0].access is .Read { n.reading.push(name) } else { n.changing.push(name) }
+    if !(sig.params[0].access is .Read) { n.changing.push(last_part(sig.name.text)) }
 }
 
 /// `names` are those of the whole package; the helpers written here are added to them.
@@ -352,11 +350,12 @@ priv fn Emitter.call(mut o: Emitter, a: Ast, id: ExprId, first: Option<Arg>, arg
     if first is .Some(x) { o.arg(a, x) } else { o.arg(a, args[0]) }
     o.put(" }")
 }
-/// Whether a method called `name` can't change what it is called on.
+/// Whether a method called `name` can't change what it is called on. Without types there is no telling
+/// whose method it is, so only the commonest ones are trusted.
 priv fn Emitter.only_reads(o: Emitter, name: str) -> bool {
     if o.names.changing.contains(name) { return false }
     for r in READS { if r == name { return true } }
-    o.names.reading.contains(name)
+    false
 }
 /// Notes that `id` might be changed, for the parameter it is part of.
 priv fn Emitter.touch(mut o: Emitter, a: Ast, id: ExprId) {

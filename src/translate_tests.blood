@@ -191,11 +191,13 @@ test "a helper may change what its function may" {
 
 test "a helper that only reads is lent no more than that" {
     let of = "def f(mut xs : Vec u64, mut r : R) =\n  a()\n  where\n    def a() = b()\n"
-    assert blood_of("$of    def b() = g(xs.len(), r.items[0], xs.seen())\n\ndef Vec.seen(v : Vec u64) = ()").contains("fn f_b(xs: Vec<u64>, r: R)")
+    assert blood_of("$of    def b() = g(xs.len(), r.items[0])").contains("fn f_b(xs: Vec<u64>, r: R)")
     assert blood_of("$of    def b() = g(xs.len(), r.items.push(1))").contains("fn f_a(xs: Vec<u64>, mut r: R) {\n    f_b(xs, mut r)")
     assert blood_of("$of    def b() = r.x += 1").contains("fn f_b(mut r: R)")
     assert blood_of("$of    def b() = g(mut xs)").contains("fn f_b(mut xs: Vec<u64>)")
-    assert blood_of("$of    def b() = xs.seen()\n\ndef Vec.seen(mut v : Vec u64) = ()").contains("fn f_b(mut xs: Vec<u64>)")
+    // Whose method it is can't be known here, so a name shared with one that changes counts as that.
+    assert blood_of("$of    def b() = xs.get(1)\n\ndef Cache.get(mut c : Cache) = ()").contains("fn f_b(mut xs: Vec<u64>)")
+    assert blood_of("$of    def b() = xs.push(1)\n\ndef Stack.push(s : Stack) = ()").contains("fn f_b(mut xs: Vec<u64>)")
 }
 
 test "a helper's name is escaped, and a field's shorthand can share a function's" {
@@ -226,8 +228,8 @@ test "a trait can be a bare marker" {
 
 test "a module's other files count when naming helpers" {
     let names = Names {}
-    add_blood_names("namespace m; // here\n// fn no()\n@derive(Copy) pub struct S { x: u64 }\npub fn rate(n: u64) -> u64 { n }\nfn f_g() {}\n", mut names.defs)
-    assert std.text.join(names.defs, " ") == "m.S m.rate m.f_g"
+    add_blood_names("namespace m; // here\n// fn no()\n@derive(Copy) pub struct S { x: u64 }\npub fn rate(n: u64) -> u64 { n }\nfn f_g() {}\nfn S.get(mut s: S) {}\nfn S.see(s: S) {}\n", mut names)
+    assert std.text.join(names.defs, " ") == "m.S m.rate m.f_g m.S.get m.S.see" && names.changing == ["get"]
     let one = parse("module m\ndef f(n : u64) -> u64 =\n  let rate = 2\n  g() + rate\n  where\n    def g() -> u64 = rate(1)")
     assert translate_one("a.mbl", "", "a.blood", one, mut names).made.text.contains("priv fn f_g_() -> u64 {\n    rate(1)")
     let two = parse("module m\ndef f() -> u64 = g()\n  where\n    def g() -> u64 = 1")

@@ -194,7 +194,9 @@ priv fn Server.check(mut s: Server, move p: Project) -> str needs { std.sys.Fs, 
         }
         s.publish(mut now, p.root, path, text, list)?
     }
-    s.clear(now, p.root)?
+    let files = [ d.made.from_.clone() for d in drafts ]
+    for src in p.srcs { for f in move written_by_hand(p, src)? { files.push(f) } }
+    s.clear(now, p.root, [ "${p.root}/$f" for f in files ])?
     s.checked = [ c.clone() for c in s.checked if c.project.root != p.root ]
     s.checked.push(Checked { project: p, folder, drafts })
     trouble
@@ -221,7 +223,7 @@ priv fn Server.check_alone(mut s: Server, path: str) needs { std.sys.Stdio } fai
         let list = [ Problem { code: "", diag: e.clone() } for e in parse(text).errors ]
         if !list.is_empty() { s.publish(mut now, path, path, text, list)? }
     }
-    s.clear(now, path)?
+    s.clear(now, path, [path.clone()])?
 }
 
 /// Shows `list` in the file at `path`, as part of the project at `root`.
@@ -234,11 +236,12 @@ priv fn Server.publish(mut s: Server, mut now: Set<str>, root: str, path: str, s
     s.shown.insert(path.clone(), root.clone())
     send("\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":${std.json.encode(s.address(path))},\"diagnostics\":[${std.text.join(shown, ",")}]}")?
 }
-/// Takes back what was shown in files of the project at `root` that have nothing wrong `now`.
-priv fn Server.clear(mut s: Server, now: Set<str>, root: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+/// Takes back what was shown in files of the project at `root` that have nothing wrong `now`. Its `files`
+/// may have been checked as part of another before, such as one that had no workspace yet.
+priv fn Server.clear(mut s: Server, now: Set<str>, root: str, files: Vec<str>) needs { std.sys.Stdio } fails { std.sys.IoError } {
     let shown = [ path.clone() for path in s.shown.keys_view() ]
     for path in shown {
-        if now.contains(path) || (s.shown.get_cloned(path) ?? "") != root { continue }
+        if now.contains(path) || (s.shown.get_cloned(path) ?? "") != root && !files.contains(path) { continue }
         let _ = s.shown.remove(path)
         send("\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":${std.json.encode(s.address(path))},\"diagnostics\":[]}")?
     }

@@ -22,7 +22,7 @@ priv fn complain(s: str) needs { std.sys.Stdio } { std.sys.Stdio.write_err_bytes
 pub fn command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, std.os.Libc } fails { std.sys.IoError, std.Malformed, Occupied } {
     let verb = if args.len() > 0 { args[0].clone() } else { "" }
     if verb == "lsp" { return serve()? }
-    if verb == "fmt" { return format_files([ a.clone() for a in args if a != "fmt" ])? }
+    if verb == "fmt" { return format_files([ args[i].clone() for i in 1..args.len() ])? }
     if verb != "check" && verb != "test" && verb != "run" {
         complain(USAGE)
         return if verb == "help" || verb == "--help" { 0 } else { 2 }

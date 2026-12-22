@@ -69,7 +69,11 @@ priv fn lines_of(src: str, toks: Vec<Token>) -> Vec<Line> {
     while at < src.len() {
         let end = line_end(src, at)
         let lo = k
-        while toks[k].kind != .End && toks[k].span.lo < end { k += 1 }
+        while toks[k].kind != .End && toks[k].span.lo < end {
+            // A string's hole can go on over several lines, which then count as one.
+            if toks[k].span.hi > end { end = line_end(src, toks[k].span.hi) }
+            k += 1
+        }
         let rest = if k > lo { toks[k - 1].span.hi } else { at }
         let first = rest
         while first < end && (src.byte(first) == ' ' || src.byte(first) == '\t') { first += 1 }
@@ -107,21 +111,23 @@ priv fn rows_of(src: str, toks: Vec<Token>, lines: Vec<Line>) -> Vec<Row> {
         let inside = open.len() > 0
         let deepest = levels.len()
         let old = levels.clone()
-        if inside { enter_bracketed(mut levels, l.col, open[open.len() - 1].level, closes(src, toks[l.lo]), new_item) } else { enter(mut levels, l.col, opens_cases) }
+        let starts = src[toks[l.lo].span.lo..toks[l.lo].span.hi].clone()
+        // These go back to the line that has their `if` or `try`, wherever they hung before.
+        let joins = starts == "then" || starts == "else" || starts == "catch"
+        if inside { enter_bracketed(mut levels, l.col, open[open.len() - 1].level, closes(src, toks[l.lo]), new_item, opens_cases, joins) } else { enter(mut levels, l.col, opens_cases, joins) }
         let level = if inside && closes(src, toks[l.lo]) { levels[open[open.len() - 1].level] } else { levels[levels.len() - 1] }
+        let col = if l.col == 1 && !inside && (starts == "=" || starts == "|") { 3 } else { level.now }
         let deeper = levels.len() > deepest
         for w in 0..waiting.len() {
             let (c, b) = waiting[w]
-            rows.push(Row { col: comment_col(old, c.col, l.col, level.now), text: "", comment: c.comment.clone(), mark: 0, kind: .Other, blank: b && !(deeper && w == 0), top: false })
+            rows.push(Row { col: comment_col(old, c.col, l.col, col), text: "", comment: c.comment.clone(), mark: 0, kind: .Other, blank: b && !(deeper && w == 0), top: false })
         }
         let top = !inside && l.col == 1 && !goes_on_from_above(src, toks[l.lo])
         if top { in_record = starts_record(src, toks, l) }
         let (text, arrow, colon) = spaced(src, toks, l)
         // The line goes with its neighbours when it says all there is to say about its case or field.
-        let kind: RowKind = if !inside && level.cases && arrow > 0 && !text.ends_with("->") { .Case } else if in_record && !top && !inside && colon > 0 { .Field } else { .Other }
+        let kind: RowKind = if level.cases && arrow > 0 && !text.ends_with("->") { .Case } else if in_record && !top && !inside && colon > 0 { .Field } else { .Other }
         let mark = match kind { .Case => arrow, .Field => colon, .Other => 0 }
-        let starts = src[toks[l.lo].span.lo..toks[l.lo].span.hi].clone()
-        let col = if l.col == 1 && !inside && (starts == "=" || starts == "|") { 3 } else { level.now }
         rows.push(Row { col, text, comment: l.comment.clone(), mark, kind, blank: blank && (!deeper || !waiting.is_empty()), top })
         waiting = []
         blank = false
@@ -143,20 +149,21 @@ priv fn rows_of(src: str, toks: Vec<Token>, lines: Vec<Line>) -> Vec<Row> {
     for (c, b) in waiting { rows.push(Row { col: comment_col(levels, c.col, 1, 1), text: "", comment: c.comment.clone(), mark: 0, kind: .Other, blank: b, top: false }) }
     rows
 }
-/// Goes to the level of a line in column `col`: one it is already in, or a new one below.
-priv fn enter(mut levels: Vec<Level>, col: u64, cases: bool) {
+/// Goes to the level of a line in column `col`: one it is already in, or a new one below. One that
+/// `joins` the line above its block never starts a level of its own.
+priv fn enter(mut levels: Vec<Level>, col: u64, cases: bool, joins: bool) {
     while levels.len() > 1 && levels[levels.len() - 1].col > col { levels.truncate(levels.len() - 1) }
     let on = levels[levels.len() - 1]
-    if on.col < col { levels.push(Level { col, now: on.now + 2, cases }) }
+    if on.col < col && !joins { levels.push(Level { col, now: on.now + 2, cases }) }
 }
 /// The same inside a bracket opened on a line of level `base`, which nothing in it can get left of. Every
 /// `item` between its commas starts in the same column.
-priv fn enter_bracketed(mut levels: Vec<Level>, col: u64, base: u64, closing: bool, item: bool) {
+priv fn enter_bracketed(mut levels: Vec<Level>, col: u64, base: u64, closing: bool, item: bool, cases: bool, joins: bool) {
     if closing { return }
     if item { levels.truncate(base + 1) }
     while levels.len() > base + 1 && levels[levels.len() - 1].col > col { levels.truncate(levels.len() - 1) }
     let on = levels[levels.len() - 1]
-    if levels.len() == base + 1 || on.col < col { levels.push(Level { col, now: on.now + 2, cases: false }) }
+    if (levels.len() == base + 1 || on.col < col) && !joins { levels.push(Level { col, now: on.now + 2, cases }) }
 }
 /// A comment goes with the line below, unless it stands in the column of a block that ends before it.
 priv fn comment_col(levels: Vec<Level>, col: u64, below: u64, now: u64) -> u64 {
@@ -210,15 +217,18 @@ priv fn has_gap(src: str, toks: Vec<Token>, i: u64, first: u64) -> bool {
     // What always touches its neighbour.
     if prev == "(" || prev == "[" || prev == "." || prev == ".." || prev == "..=" || prev == "\\" || prev == "~" { return false }
     if next == ")" || next == "]" || next == "," || next == ";" || next == "?" { return false }
-    if prev == "-" && is_sign(src, toks, i - 1, first) { return false }
+    // Two signs in a row would be a comment.
+    if prev == "-" && is_sign(src, toks, i - 1, first) { return next == "-" }
     let name = src[a.span.lo..a.span.hi].clone()
-    let word = a.kind == .Word && (!is_reserved(name) || name == "scope" || name == "with_timeout")
+    let word = a.kind == .Word && (!is_reserved(name) || is_member(src, toks, i - 1) || name == "scope" || name == "with_timeout")
     let value = word || a.kind == .Text || a.kind == .Number || a.kind == .Char || prev == ")" || prev == "]" || prev == "}" || prev == "?"
     if next == ".." || next == "..=" { return !(value || is_literal(src, a)) }
     // Here a space has a meaning: `f(a)` and `f (a)`, `x.y` and `f .None`.
     if (value || is_literal(src, a)) && (next == "(" || next == "[" || next == ".") { return b.space_before }
     true
 }
+/// Whether the word at `i` is a name after a dot, where any word can be one: `xs.all`.
+priv fn is_member(src: str, toks: Vec<Token>, i: u64) -> bool { i > 0 && !toks[i].space_before && !toks[i].line_start && src[toks[i - 1].span.lo..toks[i - 1].span.hi] == "." }
 priv fn is_literal(src: str, t: Token) -> bool { let s = src[t.span.lo..t.span.hi].clone(); s == "true" || s == "false" }
 /// Whether the `-` at `i` belongs to the number or name after it.
 priv fn is_sign(src: str, toks: Vec<Token>, i: u64, first: u64) -> bool {
@@ -228,7 +238,7 @@ priv fn is_sign(src: str, toks: Vec<Token>, i: u64, first: u64) -> bool {
     let s = src[a.span.lo..a.span.hi].clone()
     match a.kind {
         .Op => !(s == ")" || s == "]" || s == "}" || s == "?")
-        .Word => is_reserved(s) && s != "true" && s != "false"
+        .Word => is_reserved(s) && s != "true" && s != "false" && !is_member(src, toks, i - 1)
         _ => false
     }
 }
