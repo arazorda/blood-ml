@@ -74,6 +74,7 @@ The Blood goes to `src/generated/`, or to `generated/` when the package has no `
 * A crash under `mlblood run` names the generated `.blood` line. `mlblood test` names the `.mbl` line.
 * Only the commonest refusals are reworded. The rest keep Blood's wording, without its hint.
 * `blood lint` reports on the generated files.
+* In a workspace, `mlblood` translates only the package you are in. Run it once in each member that has `.mbl` files, or Blood finds the others empty.
 
 ## Work on it
 

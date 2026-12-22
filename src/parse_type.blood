@@ -3,7 +3,7 @@ namespace mlblood
 
 /// Words that end a type written on one line, because they start the next clause.
 priv const CLAUSES: [str; 9] = ["needs", "fails", "given", "allows", "requires", "ensures", "deriving", "where", "as"]
-priv fn is_clause(word: str) -> bool {
+pub fn is_clause(word: str) -> bool {
     for c in CLAUSES { if c == word { return true } }
     false
 }

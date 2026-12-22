@@ -12,9 +12,9 @@ pub fn Emitter.item(mut o: Emitter, a: Ast, it: Item) {
             o.put(" = ")
             o.ty(a, base)
             o.put(" where ")
-            o.bind("self")
+            o.in_rule = true
             o.expr(a, rule)
-            o.unbind(1)
+            o.in_rule = false
             o.mark(lo, name.span)
         }
         .Record { name, linear_, params, fields, deriving_ } => {

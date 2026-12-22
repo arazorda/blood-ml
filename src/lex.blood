@@ -54,6 +54,11 @@ pub fn hole_end(src: str, at: u64, end: u64) -> u64 fails { Diag } {
     while i < end {
         let b = src.byte(i)
         if b == '"' { i = text_end(src, i, end)?; continue }
+        if b == '\'' {
+            // A brace or quote in a character, such as `'}'`, closes nothing.
+            i += if i + 1 < end && src.byte(i + 1) == '\\' { 4 } else { 3 }
+            continue
+        }
         if b == '{' { depth += 1 }
         if b == '}' {
             if depth == 0 { return i }
@@ -80,9 +85,15 @@ priv fn number_end(src: str, at: u64, end: u64, whole: bool) -> u64 {
     i
 }
 
+/// Compares bytes, since a slice could end inside a character.
+priv fn spells(src: str, at: u64, end: u64, op: str) -> bool {
+    if at + op.len() > end { return false }
+    for i in 0..op.len() { if src.byte(at + i) != op.byte(i) { return false } }
+    true
+}
 priv fn op_len(src: str, at: u64, end: u64) -> u64 {
-    for op in OPS3 { if at + 3 <= end && src[at..at + 3] == op { return 3 } }
-    for op in OPS2 { if at + 2 <= end && src.is_char_boundary(at + 2) && src[at..at + 2] == op { return 2 } }
+    for op in OPS3 { if spells(src, at, end, op) { return 3 } }
+    for op in OPS2 { if spells(src, at, end, op) { return 2 } }
     for i in 0..OPS1.len() { if OPS1.byte(i) == src.byte(at) { return 1 } }
     0
 }

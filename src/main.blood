@@ -37,9 +37,9 @@ pub fn command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, std.sy
     if exit_code(checked.status) != 0 {
         let report = "${checked.stdout}${checked.stderr}"
         let shown = refusals(p, b.made)?
-        for h in move hand_written(report, b.made) { shown.push(h) }
+        for h in move hand_written(p, report, b.made) { shown.push(h) }
         // Never fail silently: if nothing could be placed, show what `blood` said.
-        if shown.is_empty() { shown.push(rewrite_places(report, b.made)) }
+        if shown.is_empty() { shown.push(rewrite_places(report, p.root, b.made)) }
         complain(std.text.join(shown, "\n"))
         return 1
     }
@@ -49,13 +49,14 @@ pub fn command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, std.sy
     }
     if verb == "test" {
         let ran = blood(p, args)?
-        std.sys.Stdio.write_out(rewrite_places(ran.stdout, b.made))?
-        complain(rewrite_places(ran.stderr, b.made))
+        std.sys.Stdio.write_out(rewrite_places(ran.stdout, p.root, b.made))?
+        complain(rewrite_places(ran.stderr, p.root, b.made))
         return exit_code(ran.status)
     }
     let argv: Vec<std.bytes.Bytes> = [bytes_of("blood")]
     for w in args { argv.push(bytes_of(w)) }
-    exit_code(std.sys.run_raw_inherit(std.sys.RawCommand { argv, cwd: p.root.clone() }, std.sys.SpawnOptions {
+    // The program's relative paths are the caller's, so it starts in the caller's folder.
+    exit_code(std.sys.run_raw_inherit(std.sys.RawCommand { argv, cwd: "" }, std.sys.SpawnOptions {
         stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: false
     })?)
 }

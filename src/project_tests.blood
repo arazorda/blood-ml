@@ -21,6 +21,12 @@ test "Blood is written under generated, keeping its folders" {
     }
 }
 
+test "the source folder is read from any layout of manifest" {
+    assert src_field("Package { name: \"x\", src: \"lib\" }") == "lib"
+    assert src_field("// src: \"no\"\nPackage {\n    name: \"src: x\"\n    src: \"code\"\n}") == "code"
+    assert src_field("Package { name: \"x\", deps: [Dep { src: \"no\" }] }") == ""
+}
+
 test "only our own leftovers are deleted" {
     provide { std.sys.MemFs } {
         package_at("/p")?

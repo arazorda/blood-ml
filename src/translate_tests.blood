@@ -67,8 +67,31 @@ test "strings keep their text and translate their holes" {
     assert out.contains("\"$$$$5 $${a.b.name} $${show(x)} \\n\"")
 }
 
+test "a character in a hole or beside an operator can be anything" {
+    assert blood_of("def f(b : u8) -> str = \"$${b == '}'} $${b == '\"'} $${b == '\\''}\"").contains("\"$${b == '}'} $${b == '\"'} $${b == '\\''}\"")
+    assert blood_of("def f() -> u64 = g(\"é\")").contains("g(\"é\")")
+}
+
+test "names bound by a loop or a pattern hide imports only where they exist" {
+    let out = blood_of("import std.os (args)\ndef f(o : Option str) =\n  for args in args()\n    g(args)\n  let b = o is .Some(args) and g(args)\n  let c = args()\n  if o is .Some(args) then g(args) else h(args())")
+    assert out.contains("for args in std.os.args() {\n        g(args)")
+    assert out.contains("&& g(args)\n    let c = std.os.args()")
+    assert out.contains("{ g(args) } else { h(std.os.args()) }")
+}
+
+test "self is the checked value in a rule, and a plain name elsewhere" {
+    assert blood_of("type P = u64 where self < 3").contains("where self < 3")
+    assert blood_of("def f(self : u64) -> u64 = self").contains("(r#self: u64) -> u64 {\n    r#self")
+}
+
+test "clauses can share a line" {
+    assert blood_of("def f(lo, hi : u64) -> u64 requires lo <= hi ensures result <= hi = lo").contains("requires lo <= hi ensures { result => result <= hi }")
+}
+
 test "docs stay with what they describe" {
     assert blood_of("--- Says hi.\n-- not this\npub def f() = ()") == "/// Says hi.\npub fn f() {}"
+    let out = blood_of("data S\n  --- Still open.\n  = Open\n  --- All paid.\n  | Paid")
+    assert out.contains("/// Still open.\n    Open\n    /// All paid.\n    Paid")
 }
 
 test "refused, on the right line" {

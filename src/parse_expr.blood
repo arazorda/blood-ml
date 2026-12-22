@@ -176,6 +176,7 @@ pub fn Parser.constructs(p: Parser, id: ExprId) -> bool {
 }
 priv fn Parser.starts_argument(p: Parser) -> bool {
     if !p.visible() || p.here().line_start || !p.here().space_before { return false }
+    if p.in_clause && is_clause(p.here_text()) { return false }
     match p.here().kind {
         .Word => { let w = p.here_text(); !is_reserved(w) || w == "true" || w == "false" }
         .Number | .Text | .Char => true

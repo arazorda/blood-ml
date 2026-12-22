@@ -33,15 +33,33 @@ priv fn source_of_line(m: Made, line: u64) -> Option<Span> {
     source_of(m, lo, if lo < end { lo + 1 } else { lo })
 }
 
+/// Where `text` next names `m`'s generated file, as `PATH:`, from the path's first byte to past the
+/// colon. In a workspace Blood writes paths from the workspace's folder, so another member's file of
+/// the same name isn't a match.
+pub fn place_in(text: str, root: str, m: Made) -> Option<Span> {
+    let want = "${m.to_}:"
+    let full = "$root/$want"
+    let from_: u64 = 0
+    while true {
+        let at = from_ + (text[from_..text.len()].find(want) ?? return .None)
+        let lo = at
+        while lo > 0 && is_path_byte(text.byte(lo - 1)) { lo -= 1 }
+        let hi = at + want.len()
+        if full == text[lo..hi] || full.ends_with("/${text[lo..hi]}") { return .Some(Span { lo, hi }) }
+        from_ = hi
+    }
+    .None
+}
+priv fn is_path_byte(b: u8) -> bool { is_word_byte(b) || b == '/' || b == '.' || b == '-' || b >= 128 }
+
 /// `out` with every `GENERATED:line[:col]` replaced by its place in the `.mbl` file.
-pub fn rewrite_places(out: str, made: Vec<Made>) -> str {
+pub fn rewrite_places(out: str, root: str, made: Vec<Made>) -> str {
     let text = out.clone()
     for m in made {
         let done = ""
         let rest = text.clone()
-        while true {
-            let at = rest.find("${m.to_}:") ?? break
-            let i = at + m.to_.len() + 1
+        while place_in(rest, root, m) is .Some(found) {
+            let Span { lo: at, hi: i } = found
             let line: u64 = 0
             while i < rest.len() && is_digit(rest.byte(i)) { line = line * 10 + digit(rest, i); i += 1 }
             let col: u64 = 0

@@ -24,11 +24,31 @@ pub fn find_package(from_: str) -> Option<Package> needs { std.sys.Fs } fails { 
     }
     .None
 }
-/// The `src: ".."` field of a manifest, or "".
-priv fn src_field(manifest: str) -> str {
-    for line in manifest.split("\n") {
-        let l = line.trim()
-        if l.starts_with("src:") { let q = "${l[4..l.len()]}".split("\""); if q.len() > 1 { return "${q[1]}" } }
+/// The `src: ".."` field of a manifest's own braces, or "".
+pub fn src_field(manifest: str) -> str {
+    let i: u64 = 0
+    let depth: u64 = 0
+    // The last word, once its `:` is read; a string straight after it is its value.
+    let word = ""
+    while i < manifest.len() {
+        let b = manifest.byte(i)
+        if b == '/' && i + 1 < manifest.len() && manifest.byte(i + 1) == '/' { i = line_end(manifest, i); continue }
+        if b == '"' {
+            let end = text_end(manifest, i, manifest.len()) ?? return ""
+            if word == "src" && depth == 1 { return manifest[i + 1..end - 1].clone() }
+            word = ""
+            i = end
+            continue
+        }
+        if is_word_start(b) {
+            let lo = i
+            while i < manifest.len() && is_word_byte(manifest.byte(i)) { i += 1 }
+            word = manifest[lo..i].clone()
+            continue
+        }
+        if b == '{' { depth += 1 }
+        if b == '}' && depth > 0 { depth -= 1 }
+        i += 1
     }
     ""
 }
@@ -136,13 +156,13 @@ pub fn refusals(p: Package, made: Vec<Made>) -> Vec<str> needs { std.sys.Process
 }
 
 /// The parts of `blood check`'s report about hand-written files.
-pub fn hand_written(report: str, made: Vec<Made>) -> Vec<str> {
+pub fn hand_written(p: Package, report: str, made: Vec<Made>) -> Vec<str> {
     let out: Vec<str> = []
     let part = ""
     for line in "$report\n[".split("\n") {
         if line.starts_with("[") || line.starts_with("error:") {
             let ours = part.is_empty()
-            for m in made { if part.contains("${m.to_}:") { ours = true } }
+            for m in made { if place_in(part, p.root, m) is .Some(_) { ours = true } }
             if !ours && !part.trim().is_empty() { out.push(part) }
             part = ""
         }

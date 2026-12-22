@@ -13,6 +13,8 @@ pub struct Parser {
     pub limit: u64 = 0
     /// The token opening the current statement: visible although it sits at `limit`.
     pub start: u64 = 0
+    /// Inside a `requires` or `ensures`, where the next clause's word can't be an argument.
+    pub in_clause: bool = false
     pub ast: Ast = Ast {}
 }
 

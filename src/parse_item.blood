@@ -83,15 +83,20 @@ priv fn parse_data(mut p: Parser, linear_: bool) -> ItemKind fails { Diag } {
     let name = p.name("a type name")?
     let params = type_params(mut p)
     if p.at("where") { fail bad(p.here().span, "`data .. where` isn't part of mlblood v0.1", "list the variants with `=` and `|`") }
+    // A variant's docs sit above its line, so above its `=` or `|`.
+    let docs = p.docs_here()
     let _ = p.expect("=")?
     let _ = p.eat("|")
-    let variants: Vec<VariantDecl> = [parse_variant(mut p)?]
-    while p.eat("|") { variants.push(parse_variant(mut p)?) }
+    let variants: Vec<VariantDecl> = [parse_variant(mut p, move docs)?]
+    while p.at("|") {
+        let docs = p.docs_here()
+        let _ = p.take()
+        variants.push(parse_variant(mut p, move docs)?)
+    }
     .Data { name, linear_, params, variants, deriving_: parse_deriving(mut p)? }
 }
 
-priv fn parse_variant(mut p: Parser) -> VariantDecl fails { Diag } {
-    let docs = p.docs_here()
+priv fn parse_variant(mut p: Parser, move docs: Vec<str>) -> VariantDecl fails { Diag } {
     let name = p.name("a variant")?
     if !starts_upper(name.text) { fail bad(name.span, "variants start with a capital letter", "") }
     let shape: VariantShape = if p.at("{") {
@@ -166,8 +171,8 @@ priv fn parse_def(mut p: Parser) -> ItemKind fails { Diag } {
     while !p.at("=") {
         if p.eat("needs") { for t in move p.type_row()? { sig.needs_.push(t) } }
         else if p.eat("fails") { for t in move p.type_row()? { sig.fails_.push(t) } }
-        else if p.eat("requires") { sig.requires_.push(p.expression()?) }
-        else if p.eat("ensures") { sig.ensures_.push(p.expression()?) }
+        else if p.eat("requires") { sig.requires_.push(p.contract()?) }
+        else if p.eat("ensures") { sig.ensures_.push(p.contract()?) }
         else if p.eat("given") { parse_given(mut p, mut sig.given_)? }
         else if p.eat("allows") {
             let _ = p.expect("linear")?
@@ -178,6 +183,13 @@ priv fn parse_def(mut p: Parser) -> ItemKind fails { Diag } {
     }
     let _ = p.take()
     .Def { sig, body: p.body()? }
+}
+
+priv fn Parser.contract(mut p: Parser) -> ExprId fails { Diag } {
+    p.in_clause = true
+    let rule = try p.expression()
+    p.in_clause = false
+    rule?
 }
 
 /// `given Ord a, Hash a`

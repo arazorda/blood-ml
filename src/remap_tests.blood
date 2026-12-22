@@ -10,9 +10,17 @@ test "a generated place becomes the source's" {
     let m = sample()?
     let line = place_of(m.text, m.text.find("a + b")?).line
     let made: Vec<Made> = [move m]
-    assert rewrite_places("trap at src/generated/a.blood:$line:9: overflow", made) == "trap at src/a.mbl:4:7: overflow"
-    assert rewrite_places("trap at src/generated/a.blood:$line: overflow", made) == "trap at src/a.mbl:4: overflow"
-    assert rewrite_places("src/other.blood:4:9 is untouched", made) == "src/other.blood:4:9 is untouched"
+    assert rewrite_places("trap at src/generated/a.blood:$line:9: overflow", "/w/shop", made) == "trap at src/a.mbl:4:7: overflow"
+    assert rewrite_places("trap at src/generated/a.blood:$line: overflow", "/w/shop", made) == "trap at src/a.mbl:4: overflow"
+    assert rewrite_places("src/other.blood:4:9 is untouched", "/w/shop", made) == "src/other.blood:4:9 is untouched"
+}
+
+test "another workspace member's file of the same name is left alone" {
+    let made: Vec<Made> = [move sample()?]
+    let theirs = "at two/src/generated/a.blood:4:5"
+    assert rewrite_places(theirs, "/w/one", made) == theirs
+    assert rewrite_places("at one/src/generated/a.blood:5:5", "/w/one", made) == "at src/a.mbl:4:3"
+    assert rewrite_places("at /w/one/src/generated/a.blood:5:5", "/w/one", made) == "at src/a.mbl:4:3"
 }
 
 test "types are shown as the file would write them" {
