@@ -175,10 +175,8 @@ pub fn parse_params(mut p: Parser) -> Vec<Param> fails { Diag } {
 }
 
 priv fn parse_def(mut p: Parser) -> ItemKind fails { Diag } {
-    let sig = parse_signature(mut p)?
-    if !p.at("=") { fail p.unexpected("`=` and the function's body") }
-    let _ = p.take()
-    let body = p.body()?
+    let (sig, col) = parse_signature(mut p)?
+    let body = p.def_body(col)? ?? fail p.unexpected(if col == 0 { "`=` and the function's body" } else { "the function's body" })
     .Def { sig, body, helpers: parse_helpers(mut p)? }
 }
 
@@ -189,17 +187,30 @@ pub fn parse_helpers(mut p: Parser) -> Vec<Member> fails { Diag } {
     p.lines("the helpers", { mut p =>
         let docs = p.docs_here()
         if !p.at("def") { fail p.unexpected("a helper's `def`") }
-        let sig = parse_signature(mut p)?
+        let (sig, col) = parse_signature(mut p)?
         if sig.name.text.contains(".") { fail bad(sig.name.span, "a helper has a plain name", "") }
-        let _ = p.expect("=")?
-        let body = p.body()?
+        let body = p.def_body(col)? ?? fail p.unexpected(if col == 0 { "`=` and the helper's body" } else { "the helper's body" })
         if p.at_where() { fail bad(p.here().span, "a helper can't have helpers of its own", "put them all under one `where`") }
         Member { docs, sig, body: .Some(body), helpers: [] }
     })?
 }
 
-/// A `def` up to its `=`, or to the end of its lines when it has no body.
-pub fn parse_signature(mut p: Parser) -> Signature fails { Diag } {
+/// What a `def` does, if it says. `=` leads to it from the `def`'s own line. After lines such as `needs`,
+/// which start in column `col`, it simply follows them.
+pub fn Parser.def_body(mut p: Parser, col: u64) -> Option<ExprId> fails { Diag } {
+    if p.at("=") {
+        if col > 0 { fail bad(p.here().span, "a body needs no `=` after lines such as `needs` and `fails`", "delete it, and line the body up with those lines") }
+        if p.here().line_start { fail bad(p.here().span, "a line can't start with this `=`", "put it at the end of the line above") }
+        let _ = p.take()
+        return .Some(p.body()?)
+    }
+    if col == 0 || !p.at_block() { return .None }
+    if p.here().col != col { fail bad(p.here().span, "the body doesn't line up with the lines above it", "start it in the same column as they do") }
+    .Some(p.block()?)
+}
+
+/// A `def` without its body, and the column of the lines under it that say what it needs, or 0.
+pub fn parse_signature(mut p: Parser) -> (Signature, u64) fails { Diag } {
     let _ = p.take()
     let name = p.path("a function name")?
     if !p.at("(") {
@@ -210,7 +221,21 @@ pub fn parse_signature(mut p: Parser) -> Signature fails { Diag } {
     if p.at(":") { fail bad(p.here().span, "a result type comes after `->`", "write `-> T`") }
     let ret: Option<TypeId> = if p.eat("->") { .Some(p.plain_type()?) } else { .None }
     let sig = Signature { name, params, ret, given_: [], linear_vars: [], needs_: [], fails_: [], requires_: [], ensures_: [] }
+    let col: u64 = 0
+    let limit = p.limit
     while p.visible() && !p.at("=") {
+        if p.here().line_start {
+            if !is_clause(p.here_text()) { break }
+            if col > 0 && p.here().col != col { fail bad(p.here().span, "this doesn't line up with the line above", "start both in the same column") }
+            // What a line says can go on further in, but the body, in its column, isn't part of it.
+            col = p.here().col
+            p.limit = col
+            p.start = p.pos
+        }
+        if is_clause(p.here_text()) && p.next_opens_call() {
+            let word = p.here_text()
+            fail bad(p.here().span, "`$word` says something about the function here, so it can't be called", "for a rule in brackets, leave a space: `$word (..)`")
+        }
         if p.eat("needs") { for t in move p.type_row()? { sig.needs_.push(t) } }
         else if p.eat("fails") { for t in move p.type_row()? { sig.fails_.push(t) } }
         else if p.eat("requires") { sig.requires_.push(p.contract()?) }
@@ -222,8 +247,9 @@ pub fn parse_signature(mut p: Parser) -> Signature fails { Diag } {
         }
         else if p.at("where") { fail bad(p.here().span, "`where` comes after the body", "for a type's requirements, write `given Ord a`") }
         else { fail p.unexpected("`=` and the function's body") }
+        p.limit = limit
     }
-    sig
+    (sig, col)
 }
 
 priv fn Parser.contract(mut p: Parser) -> ExprId fails { Diag } {

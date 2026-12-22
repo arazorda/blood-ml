@@ -11,7 +11,6 @@ service Menu
 layer Menu.Winter provides Menu
   def price_of(tea : str) -> u64
     fails SoldOut
-  =
     case tea of
       "mint" -> 400
       "chai" -> 600
@@ -24,7 +23,6 @@ data Customer = Stranger | Regular | Friend { off : Percent }
 def bill(first, second : str, who : Customer) -> u64
   needs Menu, Tasks
   fails SoldOut
-=
   let (a, b) = all
     Menu.price_of(first)?
     Menu.price_of(second)?
@@ -36,7 +34,6 @@ def bill(first, second : str, who : Customer) -> u64
 
 def less(price : u64, off : Percent) -> u64
   ensures result <= price
-=
   price - price * off / 100
 
 test "friends pay half" =

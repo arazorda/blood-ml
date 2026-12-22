@@ -105,7 +105,6 @@ def pipe_lines(s : str, twice : bool) -> u64 =
 
 def pipe_question(s : str) -> u64
   fails std.Overflow, Malformed
-=
   s |> number? |> max_with(3)
 
 def max_with(a, b : u64) -> u64 = if a > b then a else b
@@ -118,7 +117,6 @@ def errors(s : str) -> u64 =
 
 def rethrowing(s : str) -> u64
   fails Malformed
-=
   try
     pipe_question(s)?
   catch
@@ -135,13 +133,11 @@ def ratio(a, b : u64) -> u64
   requires b > 0
   requires a >= b
   ensures result >= 1
-=
   a / b
 
 def save(path : str, text : str)
   needs sys.Fs
   fails sys.IoError
-=
   sys.write_text(path, text)?
   errdefer sys.Fs.remove(path) ?? ()
   if text.is_empty() then fail sys.IoError { kind = .Invalid, path = path.clone() }

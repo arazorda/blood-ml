@@ -12,7 +12,7 @@ pub def main() -> u8 =
     provide Store.File(path)
       try
         let app = App { tasks = Store.load()? }
-        ui.app.run("Today", 420.0, 520.0, move app, draw, \(mut app, move msg, mut cmds) -> update(mut app, move msg))
+        ui.app.run("Today", 420.0, 520.0, move app, draw) \(mut app, move msg, mut cmds) -> update(mut app, move msg)
       catch
         IoError { path, kind } ->
           Stdio.eprintln("can't read $path: ${kind.message()}")

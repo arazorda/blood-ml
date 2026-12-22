@@ -67,6 +67,9 @@ pub fn Parser.at_kind(p: Parser, k: Tok) -> bool { p.visible() && p.here().kind 
 pub fn Parser.at_where(p: Parser) -> bool { token_is(p, p.pos, "where") }
 pub fn Parser.next_is(p: Parser, want: str) -> bool { token_is(p, p.pos + 1, want) }
 
+/// Whether the next word is followed by a bracket that touches it, as in a call.
+pub fn Parser.next_opens_call(p: Parser) -> bool { p.next_is("(") && !p.toks[p.pos + 1].space_before && !p.toks[p.pos + 1].line_start }
+
 pub fn Parser.take(mut p: Parser) -> Token {
     let t = p.here()
     if t.kind != .End { p.pos += 1 }

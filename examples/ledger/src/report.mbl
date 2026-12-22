@@ -54,12 +54,12 @@ pub def Report.balance(r : Report) -> Money = r.income.add(r.spent)
 --- The biggest spender first.
 pub def Report.ranked(r : Report) -> Vec Total =
   let out = r.totals.clone()
-  out.sort_by(\(a, b) -> a.sum.cents.cmp(b.sum.cents))
+  out.sort_by \(a, b) -> a.sum.cents.cmp(b.sum.cents)
   out
 
 pub def Report.over_budget(r : Report) -> Vec str =
   let over = r.ranked().filter(\t -> t.verdict() is .Over { .. })
-  over.map(\t -> t.category.clone())
+  over.map \t -> t.category.clone()
 
 pub def Report.show_text(r : Report) -> str =
   let out = ""
@@ -91,13 +91,11 @@ def spaces(width, used : u64) -> str =
 --- Runs `f` on each total.
 pub def each_total(r : Report, f : Total -> () fails e)
   fails e
-=
   for t in r.totals
     f(t)?
 
 def sample() -> Report
   fails LineError
-=
   let r = Report {}
   for text in ["budget food 50", "2026-01-01 food -20", "2026-01-02 food -40.50", "2026-01-03 pay +100"]
     r.record_line(parse_line(text)?)

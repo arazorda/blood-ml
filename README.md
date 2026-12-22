@@ -16,7 +16,6 @@ pub record Line
 
 pub def discount(price : u64, off : Percent) -> u64
   ensures result <= price
-=
   price - price * off / 100
 
 pub def quantity(text : str) -> u64 =
@@ -41,14 +40,13 @@ pub layer Rates.Fixed(value : u64) provides Rates
 
 pub def both() -> u64
   needs Rates, std.tasks.Tasks
-=
   let (a, b) = all
     Rates.rate("EUR")
     Rates.rate("USD")
   a + b
 
 pub def total(prices : Vec u64, off : Percent) -> u64 =
-  prices.fold(0, \(sum, price) -> sum + cut(price))
+  prices.fold(0) \(sum, price) -> sum + cut(price)
   where
     def cut(price : u64) -> u64 = discount(price, off)
 ```

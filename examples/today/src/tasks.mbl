@@ -46,13 +46,13 @@ pub def Tasks.toggle(mut ts : Tasks, id : TaskId) =
     if t.id == id then t.done = not t.done
 
 pub def Tasks.remove(mut ts : Tasks, id : TaskId) =
-  ts.items = ts.items.filter(\t -> t.id != id)
+  ts.items = ts.items.filter \t -> t.id != id
 
 pub def Tasks.clear_done(mut ts : Tasks) =
-  ts.items = ts.items.filter(\t -> not t.done)
+  ts.items = ts.items.filter \t -> not t.done
 
 pub def Tasks.shown(ts : Tasks, by : Filter) -> Vec Task =
-  ts.items.filter(\t -> by.keeps(t))
+  ts.items.filter \t -> by.keeps(t)
 
 def Filter.keeps(by : Filter, t : Task) -> bool =
   case by of
@@ -62,7 +62,6 @@ def Filter.keeps(by : Filter, t : Task) -> bool =
 
 pub def Tasks.count_done(ts : Tasks) -> u64
   ensures result <= ts.items.len()
-=
   ts.shown(.Done).len()
 
 --- Reads a file written by `Line.line`. Lines that aren't tasks are skipped.

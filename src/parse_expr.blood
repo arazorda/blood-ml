@@ -184,13 +184,21 @@ priv fn Parser.prefix(mut p: Parser) -> ExprId fails { Diag } {
 priv fn Parser.applied(mut p: Parser) -> ExprId fails { Diag } {
     let lo = p.here().span.lo
     let head = p.postfix()?
+    if p.at("\\") && !p.here().line_start && p.ast.exprs[head.raw].kind is .Call { callee, args: written } {
+        // `each(xs) \x -> ..`: the lambda is the call's last argument.
+        let args = written.clone()
+        let to = callee
+        args.push(Arg { access: .Read, value: p.lambda(true)? })
+        let span = p.span_from(lo)
+        return p.ast.expr(span, .Call { callee: to, args })
+    }
     if !p.callable(head) || !p.starts_argument() { return head }
     let first = p.here()
     if p.at("(") && !p.next_is(")") {
         let name = p.src[lo..p.last_end()].clone()
         fail bad(Span { lo, hi: first.span.hi }, "a call has no space before its brackets", "write `$name(..)`")
     }
-    let value = if p.at("\\") { p.lambda()? } else { p.postfix_plain()? }
+    let value = if p.at("\\") { p.lambda(true)? } else { p.postfix_plain()? }
     if p.at_tight("?") {
         let name = p.span_text(Span { lo, hi: first.span.lo }).trim()
         let arg = p.span_text(Span { lo: first.span.lo, hi: p.last_end() })
@@ -278,7 +286,7 @@ priv fn Parser.names_type(p: Parser, id: ExprId) -> bool {
 }
 priv fn Parser.argument(mut p: Parser) -> Arg fails { Diag } {
     let access = p.access()
-    Arg { access, value: if p.at("\\") { p.lambda()? } else { p.expression()? } }
+    Arg { access, value: if p.at("\\") { p.lambda(false)? } else { p.expression()? } }
 }
 priv fn Parser.index(mut p: Parser, lo: u64, base: ExprId) -> ExprId fails { Diag } {
     let saved = p.limit
@@ -477,15 +485,16 @@ priv fn Parser.loop_(mut p: Parser, lo: u64) -> ExprId fails { Diag } {
     p.ast.expr(span, .Loop { name, state, body })
 }
 
-/// `\x -> ..`, `\(a, mut b : T) -> ..` or `\() -> ..`
-priv fn Parser.lambda(mut p: Parser) -> ExprId fails { Diag } {
+/// `\x -> ..`, `\(a, mut b : T) -> ..` or `\() -> ..`. One that is `bare`, with no brackets of the call
+/// round it, leaves a `|>` on a later line to the call.
+priv fn Parser.lambda(mut p: Parser, bare: bool) -> ExprId fails { Diag } {
     let lo = p.expect("\\")?.span.lo
     let params: Vec<LambdaParam> = if p.eat("(") {
         p.listed(")", { mut p => p.lambda_param()? })?
     } else { [p.lambda_param()?] }
     if p.at_kind(.Word) { fail bad(p.here().span, "several lambda inputs go in brackets", "write `\\(a, b) -> ..`") }
     let _ = p.expect("->")?
-    let body = p.body()?
+    let body = if bare { p.branch()? } else { p.body()? }
     let span = p.span_from(lo)
     p.ast.expr(span, .Lambda { params, body })
 }

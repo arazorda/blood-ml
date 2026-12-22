@@ -6,15 +6,14 @@ priv fn parse_member(mut p: Parser, wants_body: bool) -> Member fails { Diag } {
     let docs = p.docs_here()
     if p.at("pub") { fail bad(p.here().span, "members have no `pub` of their own", "they are as visible as what holds them") }
     if !p.at("def") { fail p.unexpected("a `def`") }
-    let sig = parse_signature(mut p)?
+    let (sig, col) = parse_signature(mut p)?
     if sig.name.text.contains(".") { fail bad(sig.name.span, "a member has a plain name", "") }
-    if !p.at("=") {
-        if wants_body { fail bad(sig.name.span, "`${sig.name.text}` has no body", "add ` = ..`") }
+    let body = p.def_body(col)?
+    if body is .None {
+        if wants_body { fail bad(sig.name.span, "`${sig.name.text}` has no body", if col == 0 { "add ` = ..`" } else { "write it under these lines" }) }
         return Member { docs, sig, body: .None, helpers: [] }
     }
-    let _ = p.take()
-    let body = p.body()?
-    Member { docs, sig, body: .Some(body), helpers: parse_helpers(mut p)? }
+    Member { docs, sig, body, helpers: parse_helpers(mut p)? }
 }
 
 /// `trait Priced` or `trait Into a`, then its functions; one with a body is a default.

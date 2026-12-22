@@ -85,7 +85,8 @@ An app *inside* the fork can use the real parser: a probe that called `blood.par
 | Calls | `f(a, b)` with **no space** is a call, and it chains. `f a` is allowed for one simple argument. `f (a, b)` is an error with a suggested fix. | Blood has no currying, and method chains are everywhere. Same idea as F#. |
 | Types | Written side by side: `Vec a`, `Option Line`, `Result a e` | No angle brackets |
 | Function types | `(a, b) -> c`, including GADT constructors | One convention, matching how functions are defined |
-| Blocks | `=` followed by an indented block. **No `do`.** | Blood is strict, so `do` carries no meaning |
+| Blocks | `=` followed by an indented block. **No `do`.** After lines such as `needs` and `fails` there is no `=` either: the body follows in the same column. | Blood is strict, so `do` carries no meaning. A lone `=` line was the least readable part of real programs. |
+| Lambdas | `\x -> ..`, in the brackets or after them: `v.col("root", box) \(mut v) -> ..`. A lambda after the call is its last argument. | Nested blocks end without `)))`. Haskell's `BlockArguments` |
 | Type variables | A **single** lowercase letter is a type variable. There are no longer ones. | Otherwise the typo `u46` silently becomes a generic. `pub struct point` is legal Blood. **[tested]** |
 | Constraints | `given Ord a` | Frees `where`, which would clash with GADT bodies |
 | Linear values | `allows linear a` (Blood's `?Discard`) | Reads as English |
@@ -166,25 +167,22 @@ pub def describe(status : Status) -> str =
 
 pub def page_size() -> u64
   needs Fs
-=
   let text = Fs.read_text("page_size.txt") ?? ""
   text.trim() |> parse_u64 ?? 25
 
 pub def discount(price : u64, off : Percent) -> u64
   ensures result <= price
-=
   price - price * off / 100
 
 pub def write_line(path, line : str)
   needs Fs
   fails IoError
-=
   let fd = Fs.open(path, .Truncate)?
   defer Fs.close_quiet(move fd)
   Fs.write_all(fd, line)?
 
 pub def expensive(lines : Vec Line) -> Vec Line =
-  lines.filter(\line -> line.price > 100)
+  lines.filter \line -> line.price > 100
 
 pub def sum_to(n : u64) -> u64 =
   loop go(i = 0, acc = 0) =
@@ -192,7 +190,6 @@ pub def sum_to(n : u64) -> u64 =
 
 pub def each(xs : Vec a, f : a -> b fails e) -> Vec b
   fails e
-=
   let out : Vec b = []
   for x in xs
     out.push(f(x)?)
@@ -200,12 +197,11 @@ pub def each(xs : Vec a, f : a -> b fails e) -> Vec b
 
 pub def sort(mut xs : Vec a)
   given Ord a
-=
   xs.sort()
 
 pub def pass_on(move x : a) -> a
   allows linear a
-= x
+  x
 
 test "page size comes from the file" =
   provide MemFs
@@ -233,18 +229,16 @@ pub layer Rates.Fixed(value : u64) provides Rates
 pub def in_currency(line : Line, code : str) -> u64
   needs Rates
   fails RateError
-=
   line.total() * Rates.rate(code)?
 
 pub def invoice(lines : Vec Line, off : Percent) -> u64 =
-  lines.fold(0, \(sum, line) -> sum + cost(line))
+  lines.fold(0) \(sum, line) -> sum + cost(line)
   where
     def cost(line : Line) -> u64 = discount(line.total(), off)
 
 pub def load_both(a, b : str) -> (str, str)
   needs Fs, Tasks
   fails IoError, Malformed
-=
   all
     Fs.read_text(a)?
     Fs.read_text(b)?
@@ -289,7 +283,7 @@ pub type Digit = u64 where self < 10
 
 pub def last_digit(n : u64) -> u64
   ensures result < 10
-= n % 10
+  n % 10
 
 -- Refused today; accepted once callers can rely on `ensures`
 pub def check_digit(n : u64) -> Digit =
@@ -299,7 +293,6 @@ pub def check_digit(n : u64) -> Digit =
 pub proved def midpoint(lo, hi : u64) -> u64
   requires lo <= hi
   ensures  lo <= result and result <= hi
-=
   lo + (hi - lo) / 2
 ```
 
@@ -314,7 +307,7 @@ pub trait Iter
 
 pub def count(mut it : a) -> u64
   given Iter a
-= ...
+  ...
 ```
 
 ### v4 — Stored closures and effect rows (fork)
@@ -325,8 +318,7 @@ pub record Button
   pub on_click : () -> ()
 
 pub def compose(move f : a -> b needs r fails e, move g : b -> c needs r fails e)
-  -> (a -> c needs r fails e)
-=
+  -> (a -> c needs r fails e) =
   \x -> g(f(x)?)?
 ```
 

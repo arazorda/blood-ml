@@ -10,7 +10,6 @@ pub data LoadError
 pub def load(path : str) -> Report
   needs Fs
   fails IoError, Malformed, LoadError
-=
   let text = Fs.read_text(path)?
   let report = Report {}
   let number : u64 = 0
@@ -27,7 +26,6 @@ pub def load(path : str) -> Report
 --- The report for `path`, or a sentence saying what went wrong.
 def answer(path : str) -> str
   needs Fs
-=
   try
     load(path)?.show_text()
   catch
