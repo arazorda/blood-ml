@@ -18,7 +18,7 @@ pub fn Parser.statement(mut p: Parser) -> ExprId fails { Diag } {
     if p.at("let") { return p.let_()? }
     if p.eat("for") { return p.for_(lo)? }
     if p.eat("while") {
-        let cond = p.expression()?
+        let cond = p.header()?
         let body = p.block()?
         let span = p.span_from(lo)
         return p.ast.expr(span, .While { cond, body })
@@ -63,9 +63,9 @@ priv fn Parser.for_(mut p: Parser, lo: u64) -> ExprId fails { Diag } {
     let pat = p.pattern()?
     let _ = p.expect("in")?
     let access = p.access()
-    let start = p.expression()?
+    let start = p.header()?
     let inclusive = p.at("..=")
-    let end: Option<ExprId> = if p.eat("..") || p.eat("..=") { .Some(p.expression()?) } else { .None }
+    let end: Option<ExprId> = if p.eat("..") || p.eat("..=") { .Some(p.header()?) } else { .None }
     let body = p.block()?
     let span = p.span_from(lo)
     p.ast.expr(span, .For { access, pat, start, end, inclusive, body })
@@ -81,6 +81,13 @@ priv fn power(op: str) -> u64 {
 }
 
 pub fn Parser.expression(mut p: Parser) -> ExprId fails { Diag } { p.infix(1)? }
+/// An expression with a block below it that isn't its own.
+priv fn Parser.header(mut p: Parser) -> ExprId fails { Diag } {
+    let outer = std.mem.replace(mut p.in_header, true)
+    let e = p.expression()?
+    p.in_header = outer
+    e
+}
 
 /// An operator that opens a line and touches what follows starts a new expression, as in `-1`.
 priv fn Parser.starts_negative(p: Parser) -> bool { p.here().line_start && p.at("-") && !p.toks[p.pos + 1].space_before }
@@ -243,18 +250,21 @@ priv fn Parser.argument(mut p: Parser) -> Arg fails { Diag } {
 }
 priv fn Parser.index(mut p: Parser, lo: u64, base: ExprId) -> ExprId fails { Diag } {
     let saved = p.limit
+    let header = std.mem.replace(mut p.in_header, false)
     p.limit = 0
     let first: Option<ExprId> = if p.at("..") { .None } else { .Some(p.expression()?) }
     let sliced = p.eat("..")
     let last: Option<ExprId> = if sliced && !p.at("]") { .Some(p.expression()?) } else { .None }
     let _ = p.expect("]")?
     p.limit = saved
+    p.in_header = header
     let span = p.span_from(lo)
     if first is .Some(index) && !sliced { return p.ast.expr(span, .Index { base, index }) }
     p.ast.expr(span, .Slice { base, lo: first, hi: last })
 }
 priv fn Parser.construct(mut p: Parser, lo: u64, head: ExprId) -> ExprId fails { Diag } {
     let saved = p.limit
+    let header = std.mem.replace(mut p.in_header, false)
     p.limit = 0
     let fields: Vec<FieldInit> = []
     let rest: Option<ExprId> = .None
@@ -268,6 +278,7 @@ priv fn Parser.construct(mut p: Parser, lo: u64, head: ExprId) -> ExprId fails {
     }
     let _ = p.expect("}")?
     p.limit = saved
+    p.in_header = header
     let span = p.span_from(lo)
     p.ast.expr(span, .Construct { head, fields, rest })
 }
@@ -309,6 +320,7 @@ priv fn Parser.word(mut p: Parser) -> ExprId fails { Diag } {
     let t = p.here()
     let lo = t.span.lo
     let word = p.here_text()
+    if p.starts_tasks(word) { return p.tasks(lo, word)? }
     if !is_reserved(word) { let _ = p.take(); return p.ast.expr(t.span, .Name { name: word }) }
     if word == "true" || word == "false" { let _ = p.take(); return p.ast.expr(t.span, .Lit { text: word }) }
     if word == "break" { let _ = p.take(); return p.ast.expr(t.span, .Break) }
@@ -341,8 +353,8 @@ priv fn Parser.word(mut p: Parser) -> ExprId fails { Diag } {
         return p.ast.expr(span, .Return { value })
     }
     if p.eat("provide") {
-        let layers: Vec<ExprId> = [p.expression()?]
-        while p.eat(",") { layers.push(p.expression()?) }
+        let layers: Vec<ExprId> = [p.header()?]
+        while p.eat(",") { layers.push(p.header()?) }
         let body = p.block()?
         let span = p.span_from(lo)
         return p.ast.expr(span, .Provide { layers, body })
@@ -363,6 +375,77 @@ priv fn Parser.word(mut p: Parser) -> ExprId fails { Diag } {
         fail bad(t.span, "`$word` is a step, not a value", "put it on its own line")
     }
     fail p.unexpected("a value")
+}
+
+/// Whether `word` opens a block of concurrent work here. Elsewhere these are ordinary names.
+priv fn Parser.starts_tasks(p: Parser, word: str) -> bool {
+    if p.in_clause { return false }
+    let next = p.pos + 1
+    match word {
+        "all" | "race" | "race_ok" => p.opens_block(next)
+        "scope" => p.opens_block(next) || (p.opens_call(next) && p.text_at(next + 1) == "max_concurrency" && p.text_at(next + 2) == "=")
+        "with_timeout" => p.opens_call(next) && p.opens_block(p.past_brackets(next))
+        "fork" => {
+            let t = p.toks[next]
+            p.opens_block(next) || (!t.line_start && t.space_before && p.begins_step(next) && (t.kind != .Op || p.next_is("(")))
+        }
+        _ => false
+    }
+}
+priv fn Parser.opens_call(p: Parser, i: u64) -> bool { p.text_at(i) == "(" && !p.toks[i].space_before && !p.toks[i].line_start }
+/// Whether token `i` opens a block that the word before it can own.
+priv fn Parser.opens_block(p: Parser, i: u64) -> bool {
+    let t = p.toks[i]
+    !p.in_header && t.line_start && t.col > p.limit && p.begins_step(i)
+}
+/// Whether token `i` can be the first of a step, rather than carry on what came before it.
+priv fn Parser.begins_step(p: Parser, i: u64) -> bool {
+    let word = p.text_at(i)
+    match p.toks[i].kind {
+        .Word => !is_reserved(word) || !(word == "then" || word == "else" || word == "of" || word == "in" || word == "catch" || word == "and" || word == "or" || word == "is" || word == "where")
+        .Number | .Text | .Char => true
+        .Op => match word { "(" | "[" => true, "." | "-" => !p.toks[i + 1].space_before, _ => false }
+        .End => false
+    }
+}
+/// The token after the bracket that closes the one at `i`.
+priv fn Parser.past_brackets(p: Parser, i: u64) -> u64 {
+    let depth: u64 = 0
+    let at = i
+    while p.toks[at].kind != .End {
+        if p.toks[at].kind == .Op {
+            match p.text_at(at) { "(" | "[" | "{" => { depth += 1 }, ")" | "]" | "}" => { depth -= 1 }, _ => () }
+        }
+        at += 1
+        if depth == 0 { break }
+    }
+    at
+}
+
+priv fn Parser.tasks(mut p: Parser, lo: u64, word: str) -> ExprId fails { Diag } {
+    let _ = p.take()
+    let kind: ExprKind = match word {
+        "scope" => {
+            let limit: Option<ExprId> = .None
+            if p.eat("(") {
+                let _ = p.take()
+                let _ = p.expect("=")?
+                limit = .Some(p.expression()?)
+                let _ = p.expect(")")?
+            }
+            .Scope { limit, body: p.block()? }
+        }
+        "with_timeout" => {
+            let _ = p.take()
+            let limit = p.expression()?
+            let _ = p.expect(")")?
+            .WithTimeout { limit, body: p.block()? }
+        }
+        "fork" => .Fork { body: if p.at_block() { p.block()? } else { p.expression()? } }
+        _ => .Together { word: word.clone(), branches: p.lines("the branches", { mut p => p.expression()? })? }
+    }
+    let span = p.span_from(lo)
+    p.ast.expr(span, move kind)
 }
 
 priv fn Parser.arms(mut p: Parser) -> Vec<Arm> fails { Diag } {
@@ -444,15 +527,17 @@ priv fn Parser.text_literal(mut p: Parser) -> ExprId fails { Diag } {
 priv fn Parser.hole(mut p: Parser, lo: u64, hi: u64) -> ExprId fails { Diag } {
     let Lexed { tokens, .. } = lex_range(p.src, lo, hi, false)?
     let outer = std.mem.replace(mut p.toks, move tokens)
-    let (pos, limit, start) = (p.pos, p.limit, p.start)
+    let (pos, limit, start, header) = (p.pos, p.limit, p.start, p.in_header)
     p.pos = 0
     p.limit = 0
     p.start = 0
+    p.in_header = false
     let got: Result<ExprId, Diag> = try p.whole_hole()
     p.toks = move outer
     p.pos = pos
     p.limit = limit
     p.start = start
+    p.in_header = header
     got?
 }
 priv fn Parser.whole_hole(mut p: Parser) -> ExprId fails { Diag } {

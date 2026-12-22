@@ -1,0 +1,241 @@
+--- Every v0.2 form at least once: newtypes, helpers, traits, services, layers and concurrency.
+module forms.abstractions
+
+import std.sys (Fs, MemFs, IoError, Clock, write_text)
+import std.tasks (Tasks, PoolTasks, Timeout)
+import std.sync (Atomic)
+import std.time (seconds)
+
+-- ---------- Newtypes ----------
+
+--- An order's number, which can't be mixed up with another `u64`.
+pub newtype OrderId = u64
+  deriving Copy, Eq
+
+newtype Tagged a = (str, a)
+
+def next_order(id : OrderId) -> OrderId = OrderId(id.raw + 1)
+
+def order_number(id : OrderId) -> u64 =
+  case id of
+    OrderId(0) -> 1000
+    OrderId(n) -> n
+
+-- ---------- Helpers ----------
+
+pub record Line
+  pub price : u64
+  pub qty   : u64
+
+pub def invoice(lines : Vec Line, off : u64) -> u64 =
+  lines.fold(0, \(sum, line) -> sum + cost(line))
+  where
+    --- What one line costs, after the discount.
+    def cost(line : Line) -> u64 = cut(line.price * line.qty)
+    def cut(amount : u64) -> u64 = amount - amount * off / 100
+
+--- A helper shares its function's type variables and what they are `given`.
+def count_over(xs : Vec a, least : a) -> u64
+  given Ord a, Clone a
+=
+  let kept = xs.filter(over)
+  kept.len()
+  where
+    def over(x : a) -> bool = x > least
+
+def parse_all(words : Vec str, extra : u64) -> Vec u64
+  fails std.Overflow, Malformed
+=
+  let out : Vec u64 = []
+  for w in words
+    out.push(w |> read?)
+  out
+  where
+    def read(w : str) -> u64
+      fails std.Overflow, Malformed
+    =
+      std.num.parse_u64(w)? + extra
+
+-- ---------- Traits ----------
+
+pub trait Priced
+  --- The full price.
+  def total(item : Self) -> u64
+  def doubled(item : Self) -> u64 = item.total() * 2
+
+impl Priced for Line
+  def total(item : Line) -> u64 = item.price * item.qty
+
+impl Priced for Option a
+  given Priced a
+  def total(item : Option a) -> u64 =
+    case item of
+      .Some(x) -> x.total()
+      .None -> 0
+
+trait Into a
+  def into(x : Self) -> a
+
+impl Into u64 for Line
+  def into(x : Self) -> u64 = shifted(1)
+    where
+      def shifted(n : u64) -> u64 = x.price + n
+
+impl Show for Line
+  def show(x : Self, mut s : str) = s.push("${x.qty} at ${x.price}")
+
+def total_of(items : Vec a) -> u64
+  given Priced a
+=
+  let sum : u64 = 0
+  for x in items
+    sum += x.total()
+  sum
+
+-- ---------- Services and layers ----------
+
+pub data RateError = Unknown
+  deriving Copy, Eq
+
+pub service Rates default Rates.Unit
+  --- How many of ours one of theirs is worth.
+  def rate(code : str) -> u64
+    fails RateError
+  def twice(code : str) -> u64
+    fails RateError
+  =
+    Rates.rate(code)? * 2
+
+pub layer Rates.Unit provides Rates
+  def rate(code : str) -> u64 = 1
+
+pub layer Rates.Fixed(value : u64) provides Rates
+  def rate(code : str) -> u64 = value
+
+pub shareable service Tally
+  def add(n : u64)
+  def total() -> u64
+
+pub layer Tally.Memory(start : u64) provides Tally
+  let sum : Atomic u64 = Atomic.new(start)
+  def add(n : u64) =
+    let _ = sum.fetch_add(n, .SeqCst)
+  def total() -> u64 = sum.load(.SeqCst)
+
+--- Counts the calls to the `Rates` beneath it.
+layer Rates.Counted provides Rates
+  needs Rates, Tally
+  def rate(code : str) -> u64
+    fails RateError
+  =
+    Tally.add(1)
+    Rates.rate(code)?
+
+def read_rates(path : str) -> str
+  needs Fs
+  fails IoError, Malformed
+=
+  Fs.read_text(path)?
+
+layer Rates.File(path : str) provides Rates
+  needs Fs
+  fails IoError, Malformed
+  let text : str = read_rates(path)?
+  def rate(code : str) -> u64
+    fails RateError
+  =
+    if text.contains(code) then 7 else fail RateError.Unknown
+
+bundle AtPar = Rates.Unit
+
+-- ---------- Concurrency ----------
+
+def checked(n : u64) -> u64
+  fails RateError
+=
+  if n == 0 then fail RateError.Unknown else n
+
+def together() -> u64
+  needs Tasks
+  fails RateError
+=
+  let (a, b) = all
+    checked(1)?
+    checked(2)?
+  let first = race
+    checked(3)?
+    checked(3)?
+  let good = race_ok
+    checked(0)?
+    checked(4)?
+  let both = scope
+    let x = fork checked(5)?
+    let y = fork
+      let n = checked(6)?
+      n + 1
+    let p = x.join()
+    let q = y.join()
+    p? + q?
+  let one = scope(max_concurrency = 2)
+    let t = fork checked(8)?
+    t.join()?
+  a + b + first + good + both + one
+
+def in_time() -> u64
+  needs Tasks
+  fails RateError, Timeout
+=
+  with_timeout(seconds(5))
+    checked(9)?
+
+-- These stay ordinary names when no block follows.
+def ordinary(all, fork, scope : u64) -> u64 = all + fork + scope
+
+-- ---------- What it all means ----------
+
+test "newtypes wrap, unwrap and match" =
+  assert next_order(OrderId(4)) == OrderId(5)
+  assert (7 |> OrderId).raw == 7
+  assert order_number(OrderId(0)) == 1000 and order_number(OrderId(3)) == 3
+  let raw : Vec u64 = [1, 2]
+  assert raw.map(OrderId) == [OrderId(1), OrderId(2)]
+  let one : u64 = 1
+  assert Tagged(("n", one)).raw == ("n", one)
+
+test "helpers read the parameters above them" =
+  assert invoice([Line { price = 100, qty = 2 }, Line { price = 10, qty = 1 }], 10) == 189
+  let xs : Vec u64 = [1, 5, 9]
+  assert count_over(xs, 4) == 2
+  assert parse_all(["1", "2"], 10)? == [11, 12]
+
+test "traits and their defaults" =
+  let l = Line { price = 2, qty = 3 }
+  let none : Option Line = .None
+  let from : u64 = l.into()
+  assert "$l" == "3 at 2"
+  assert l.total() == 6 and l.doubled() == 12 and none.total() == 0
+  assert from == 3
+  let two : Vec Line = [Line { price = 2, qty = 3 }, Line { price = 1, qty = 1 }]
+  assert total_of(two) == 7
+
+test "layers stand in for each other" =
+  provide Rates.Fixed(3), Tally.Memory(5)
+    assert Rates.twice("EUR")? == 6
+    provide Rates.Counted
+      let _ = Rates.rate("EUR")?
+    assert Tally.total() == 6
+  provide AtPar
+    assert Rates.rate("EUR")? == 1
+
+test "a layer can read its state from a file" =
+  provide MemFs
+    write_text("rates", "EUR")?
+    provide Rates.File("rates")
+      assert Rates.rate("EUR")? == 7
+      assert (try Rates.rate("USD")) == .Err(.Unknown)
+
+test "tasks run together" =
+  provide PoolTasks, Clock.Live
+    assert together()? == 3 + 3 + 4 + 12 + 8
+    assert in_time()? == 9
+  assert ordinary(1, 2, 3) == 6

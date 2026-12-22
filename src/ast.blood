@@ -101,6 +101,12 @@ pub enum ExprKind {
     TryCatch { body: ExprId, arms: Vec<Arm> }
     /// `try f()` with no `catch`: the failure kept as a `Result`.
     TryResult { operand: ExprId }
+    /// `all`, `race` or `race_ok`: each branch runs at the same time as the others.
+    Together { word: str, branches: Vec<ExprId> }
+    /// `scope` with its block; `limit` is `max_concurrency`.
+    Scope { limit: Option<ExprId>, body: ExprId }
+    Fork { body: ExprId }
+    WithTimeout { limit: ExprId, body: ExprId }
     /// `rethrow`, the whole body of a `catch` arm.
     Rethrow
 }
@@ -130,7 +136,16 @@ pub enum ItemKind {
     Record { name: Name, linear_: bool, params: Vec<str>, fields: Vec<FieldDecl>, deriving_: Vec<TypeId> }
     Data { name: Name, linear_: bool, params: Vec<str>, variants: Vec<VariantDecl>, deriving_: Vec<TypeId> }
     Const { name: Name, ty: TypeId, value: ExprId }
-    Def { sig: Signature, body: ExprId }
+    /// `newtype OrderId = u64`: a record whose one field is `raw`.
+    Newtype { name: Name, params: Vec<str>, base: TypeId, deriving_: Vec<TypeId> }
+    /// `helpers` are the definitions under `where`.
+    Def { sig: Signature, body: ExprId, helpers: Vec<Member> }
+    Trait { name: Name, params: Vec<str>, members: Vec<Member> }
+    Impl { trait_: TypeId, for_: TypeId, given_: Vec<Given>, linear_vars: Vec<str>, members: Vec<Member> }
+    Service { name: Name, shareable: bool, fallback: Option<TypeId>, members: Vec<Member> }
+    /// `steps` build the layer's state: `let`, `defer` and `errdefer`, in order.
+    Layer { name: Name, params: Vec<Param>, provides: Vec<TypeId>, needs_: Vec<TypeId>, fails_: Vec<TypeId>, steps: Vec<ExprId>, members: Vec<Member> }
+    Bundle { name: Name, layers: Vec<TypeId> }
     Test { title: str, body: ExprId }
 }
 pub struct FieldDecl { pub docs: Vec<str>, pub public: bool, pub name: Name, pub ty: TypeId, pub default: Option<ExprId> }
@@ -139,11 +154,15 @@ pub enum VariantShape { Bare, Items { types: Vec<TypeId> }, Fields { fields: Vec
 pub struct Param { pub name: Name, pub access: Access, pub ty: TypeId, pub default: Option<ExprId> }
 /// `given Ord a`
 pub struct Given { pub bound: TypeId, pub var_: str }
+/// A `def` inside a trait, impl, service or layer, or under `where`. Without a body it is only promised.
+pub struct Member { pub docs: Vec<str>, pub sig: Signature, pub body: Option<ExprId>, pub helpers: Vec<Member> }
 pub struct Signature {
     pub name: Name
     pub params: Vec<Param>
     pub ret: Option<TypeId>
     pub given_: Vec<Given>
+    /// What the `def` above a helper requires, for those type variables the helper shares.
+    pub inherited: Vec<Given> = []
     /// Type variables that may hold linear values: `allows linear a`.
     pub linear_vars: Vec<str>
     pub needs_: Vec<TypeId>
