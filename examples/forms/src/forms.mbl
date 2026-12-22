@@ -95,7 +95,7 @@ def update(p : Pair u64 u64) -> Pair u64 u64 = Pair { left = 5, ..p }
 def pipes(s : str) -> u64 =
   s.trim() |> number ?? 0
 
---- A pipe in the block's own column takes everything the step above gives.
+--- A pipe that starts a line takes everything above it.
 def pipe_lines(s : str, twice : bool) -> u64 =
   let n = s
     |> number ?? 0

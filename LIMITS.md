@@ -33,6 +33,7 @@ These hold in hand-written `.blood` files too.
 | There is no currying: `add(1)` is an error. | `\x -> add(1, x)`. |
 | A lambda can't be stored in a name or a record. | Pass it straight to a call. |
 | A callback's type can't say `needs`. | Pass a lambda; it may use the services around it when the function it goes to is `@inline`, as `ui.app.run` is. |
+| There is one variable for errors, so `fails e` and `fails d` can't meet in one signature, and `e` can't also be a type there. | Use one letter for errors only. |
 | A `catch` arm can't start with a dot. | `LineError.TooShort -> ..`, not `.TooShort -> ..`. |
 | A one-word test title clashes with a function of the same name. The error only says "first declared at .. duplicate at ..". | Use two words or more. |
 
@@ -62,13 +63,16 @@ These hold in hand-written `.blood` files too.
 |---|---|
 | `f(a, b)` has no space. `f a` works for one simple argument only. | Use brackets when in doubt. |
 | A line can't start with `.`, because `.Some(x)` is also a value. | End the line above with the dot, or name the step with `let`. |
-| Where a line starting with `\|>` sits matters. In the block's own column it takes everything the step above gives; further in, it carries on that step's last expression. | Under `if a then b else c`, keep it in the column to pipe either result. Under a `let`, indent it. |
+| A `\|>` that starts a line takes everything above it in that value, so under `if a then b else c` it pipes either result. On the same line it takes only `c`. | Under a `let`, indent it, or it would pipe the `let` itself. |
 | A named loop's call must be the last thing a step does: `1 + go(i)` is refused. | Carry the work in the loop's values. |
-| A `where` helper sees its function's parameters, not its `let`s. It can't have helpers, and a trait's functions can't have any. | Pass the value in. |
+| A `where` helper sees its function's parameters, not its `let`s. It may change the `mut` and `move` ones, but not give them away. It can't have helpers, and a trait's functions can't have any. | Pass the value in. |
 | Newtypes are only built and matched like functions for those defined in the package's own `.mbl` files. | Elsewhere: `OrderId { raw = 5 }`. |
 | `xs.map(OrderId)` only works where the input is lent and is a simple value. | `\(move x) -> OrderId(move x)`, or `\x -> OrderId(x.clone())`. |
 | `id is OrderId(n)` is refused because it always matches; `is (OrderId(1) \| OrderId(2))` is refused too. | `.raw` or `case`; `is OrderId(1 \| 2)`. |
 | `all`, `race`, `race_ok`, `scope`, `fork` and `with_timeout` are keywords, though Blood lets you use them as names. | Rename on import: `import a.b (all as every)`. After a dot they are fine: `xs.all(f)`, `P { scope = s }`. |
+| There is no way to write a type argument in an expression, such as Blood's `Option<u64>.None`. | Write the type on the `let`: `let x : Option u64 = .None`. |
+| There are no raw strings (Blood's `r#".."#`). | Escape with `\`. |
+| Type variables are single letters. | `a`, not `elem`. |
 | There is no `extern`, `quote`, `open` or proof. | Write it in a `.blood` file beside; see [FUTURE.md](FUTURE.md). |
 
 ### Errors

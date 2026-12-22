@@ -16,13 +16,13 @@ pub fn Parser.block(mut p: Parser) -> ExprId fails { Diag } {
 priv fn Parser.step(mut p: Parser) -> ExprId fails { Diag } {
     let lo = p.here().span.lo
     let done = p.statement()?
-    p.piped(lo, done)?
+    p.piped(lo, done, true)?
 }
-/// Lines opening with `|>` in the block's own column take everything the step above them gives,
-/// where one further in carries on its last expression.
-priv fn Parser.piped(mut p: Parser, lo: u64, step: ExprId) -> ExprId fails { Diag } {
-    let left = step
-    while p.here().line_start && p.here().col == p.limit && p.here_text() == "|>" {
+/// Lines opening with `|>`, each of which takes everything above it in this value. In a block's own
+/// column that is the step, so only `in_step` looks there.
+priv fn Parser.piped(mut p: Parser, lo: u64, above: ExprId, in_step: bool) -> ExprId fails { Diag } {
+    let left = above
+    while p.here().line_start && p.here_text() == "|>" && (p.visible() || (in_step && p.here().col == p.limit)) {
         if p.ast.exprs[left.raw].kind is (.Let { .. } | .Assign { .. } | .For { .. } | .While { .. } | .Defer { .. } | .Assert { .. } | .Return { .. } | .Fail { .. }) {
             fail bad(p.here().span, "the step above gives nothing to pipe", "to pipe the value in it, indent this line further")
         }
@@ -30,6 +30,14 @@ priv fn Parser.piped(mut p: Parser, lo: u64, step: ExprId) -> ExprId fails { Dia
         left = p.operators(lo, left, 1)?
     }
     left
+}
+/// A body that is only part of a value, so a `|>` on a later line is for the whole of it.
+priv fn Parser.branch(mut p: Parser) -> ExprId fails { Diag } {
+    if p.at_block() { return p.block()? }
+    let outer = std.mem.replace(mut p.in_branch, true)
+    let body = p.statement()?
+    p.in_branch = outer
+    body
 }
 
 pub fn Parser.statement(mut p: Parser) -> ExprId fails { Diag } {
@@ -99,7 +107,11 @@ priv fn power(op: str) -> u64 {
     else if op == "*" || op == "/" || op == "%" { 12 } else { 0 }
 }
 
-pub fn Parser.expression(mut p: Parser) -> ExprId fails { Diag } { p.infix(1)? }
+pub fn Parser.expression(mut p: Parser) -> ExprId fails { Diag } {
+    let lo = p.here().span.lo
+    let value = p.infix(1)?
+    if p.in_branch { value } else { p.piped(lo, value, false)? }
+}
 
 /// An operator that opens a line and touches what follows starts a new expression, as in `-1`.
 priv fn Parser.starts_negative(p: Parser) -> bool { p.here().line_start && p.at("-") && !p.toks[p.pos + 1].space_before }
@@ -126,6 +138,7 @@ priv fn Parser.operators(mut p: Parser, lo: u64, first: ExprId, min: u64) -> Exp
         if op == "!" { fail bad(p.here().span, "blood-ml spells `!` as a word", "write `not`") }
         let bind = power(op)
         if bind == 0 || bind < min || p.starts_negative() { break }
+        if op == "|>" && p.here().line_start && p.pos != p.start { break }
         let _ = p.take()
         if op == "is" {
             let pat = p.pattern()?
@@ -150,10 +163,12 @@ priv fn Parser.operators(mut p: Parser, lo: u64, first: ExprId, min: u64) -> Exp
 
 priv fn Parser.prefix(mut p: Parser) -> ExprId fails { Diag } {
     let lo = p.here().span.lo
-    if p.eat("-") {
-        let operand = p.prefix()?
-        let span = p.span_from(lo)
-        return p.ast.expr(span, .Unary { op: "-", operand })
+    for op in ["-", "~"] {
+        if p.eat(op) {
+            let operand = p.prefix()?
+            let span = p.span_from(lo)
+            return p.ast.expr(span, .Unary { op: op.clone(), operand })
+        }
     }
     if p.eat("move") {
         let operand = p.applied()?
@@ -194,9 +209,9 @@ priv fn Parser.applied(mut p: Parser) -> ExprId fails { Diag } {
 priv fn Parser.callable(p: Parser, id: ExprId) -> bool {
     match p.ast.exprs[id.raw].kind { .Name { .. } | .Field { .. } | .Variant { .. } => true, _ => false }
 }
-/// Whether `id` names a variant: `.Ok` or `Result.Ok`, but not a method such as `xs.len`.
+/// Whether `id` builds a value: `.Ok`, `Result.Ok` or `OrderId`, but not a method such as `xs.len`.
 pub fn Parser.constructs(p: Parser, id: ExprId) -> bool {
-    match p.ast.exprs[id.raw].kind { .Variant { .. } => true, .Field { name, .. } => starts_upper(name), _ => false }
+    match p.ast.exprs[id.raw].kind { .Variant { .. } => true, .Field { name, .. } | .Name { name } => starts_upper(name), _ => false }
 }
 priv fn Parser.starts_argument(p: Parser) -> bool {
     if !p.visible() || p.here().line_start || !p.here().space_before { return false }
@@ -267,18 +282,21 @@ priv fn Parser.argument(mut p: Parser) -> Arg fails { Diag } {
 }
 priv fn Parser.index(mut p: Parser, lo: u64, base: ExprId) -> ExprId fails { Diag } {
     let saved = p.limit
+    let branch = std.mem.replace(mut p.in_branch, false)
     p.limit = 0
     let first: Option<ExprId> = if p.at("..") { .None } else { .Some(p.expression()?) }
     let sliced = p.eat("..")
     let last: Option<ExprId> = if sliced && !p.at("]") { .Some(p.expression()?) } else { .None }
     let _ = p.expect("]")?
     p.limit = saved
+    p.in_branch = branch
     let span = p.span_from(lo)
     if first is .Some(index) && !sliced { return p.ast.expr(span, .Index { base, index }) }
     p.ast.expr(span, .Slice { base, lo: first, hi: last })
 }
 priv fn Parser.construct(mut p: Parser, lo: u64, head: ExprId) -> ExprId fails { Diag } {
     let saved = p.limit
+    let branch = std.mem.replace(mut p.in_branch, false)
     p.limit = 0
     let fields: Vec<FieldInit> = []
     let rest: Option<ExprId> = .None
@@ -292,6 +310,7 @@ priv fn Parser.construct(mut p: Parser, lo: u64, head: ExprId) -> ExprId fails {
     }
     let _ = p.expect("}")?
     p.limit = saved
+    p.in_branch = branch
     let span = p.span_from(lo)
     p.ast.expr(span, .Construct { head, fields, rest })
 }
@@ -341,8 +360,8 @@ priv fn Parser.word(mut p: Parser) -> ExprId fails { Diag } {
     if p.eat("if") {
         let cond = p.expression()?
         let _ = p.expect("then")?
-        let then_ = p.body()?
-        let else_: Option<ExprId> = if p.eat("else") { .Some(p.body()?) } else { .None }
+        let then_ = p.branch()?
+        let else_: Option<ExprId> = if p.eat("else") { .Some(p.branch()?) } else { .None }
         let span = p.span_from(lo)
         return p.ast.expr(span, .If { cond, then_, else_ })
     }
@@ -374,7 +393,7 @@ priv fn Parser.word(mut p: Parser) -> ExprId fails { Diag } {
     }
     if p.eat("try") {
         let inline = !p.at_block()
-        let body = p.body()?
+        let body = p.branch()?
         if p.eat("catch") {
             let arms = p.arms()?
             let span = p.span_from(lo)
@@ -413,13 +432,13 @@ priv fn Parser.tasks(mut p: Parser, lo: u64, word: str) -> ExprId fails { Diag }
             let _ = p.expect(")")?
             .WithTimeout { limit, body: p.task_block(at, word)? }
         }
-        "fork" => .Fork { body: if p.at_block() { p.block()? } else { p.expression()? } }
+        "fork" => .Fork { body: p.branch()? }
         _ => {
             if !p.at_block() { fail no_tasks(at, word) }
             .Together { word: word.clone(), branches: p.lines("the branches", { mut p =>
                 let from_ = p.here().span.lo
                 let branch = p.expression()?
-                p.piped(from_, branch)?
+                p.piped(from_, branch, true)?
             })? }
         }
     }
@@ -511,15 +530,17 @@ priv fn Parser.text_literal(mut p: Parser) -> ExprId fails { Diag } {
 priv fn Parser.hole(mut p: Parser, lo: u64, hi: u64) -> ExprId fails { Diag } {
     let Lexed { tokens, .. } = lex_range(p.src, lo, hi, false)?
     let outer = std.mem.replace(mut p.toks, move tokens)
-    let (pos, limit, start) = (p.pos, p.limit, p.start)
+    let (pos, limit, start, branch) = (p.pos, p.limit, p.start, p.in_branch)
     p.pos = 0
     p.limit = 0
     p.start = 0
+    p.in_branch = false
     let got: Result<ExprId, Diag> = try p.whole_hole()
     p.toks = move outer
     p.pos = pos
     p.limit = limit
     p.start = start
+    p.in_branch = branch
     got?
 }
 priv fn Parser.whole_hole(mut p: Parser) -> ExprId fails { Diag } {

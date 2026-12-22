@@ -15,6 +15,8 @@ pub struct Parser {
     pub start: u64 = 0
     /// Inside a `requires` or `ensures`, where the next clause's word can't be an argument.
     pub in_clause: bool = false
+    /// Inside a branch on the line of its `then` or `else`, which a `|>` on a later line reaches past.
+    pub in_branch: bool = false
     pub ast: Ast = Ast {}
 }
 
@@ -139,6 +141,7 @@ pub fn Parser.at_block(p: Parser) -> bool {
 pub fn Parser.lines<T>(mut p: Parser, what: str, one: (mut Parser) -> T fails E) -> Vec<T> fails { E, Diag } {
     if !p.at_block() { fail p.unexpected("$what, indented on the next line") }
     let saved = p.limit
+    let branch = std.mem.replace(mut p.in_branch, false)
     let col = p.here().col
     p.limit = col
     let out: Vec<T> = []
@@ -150,6 +153,7 @@ pub fn Parser.lines<T>(mut p: Parser, what: str, one: (mut Parser) -> T fails E)
         if t.col > col || carries_on(p) { fail p.stray("line this up with the rest of the block, or finish the line above") }
     }
     p.limit = saved
+    p.in_branch = branch
     out
 }
 
@@ -157,6 +161,7 @@ pub fn Parser.lines<T>(mut p: Parser, what: str, one: (mut Parser) -> T fails E)
 pub fn Parser.listed<T>(mut p: Parser, close: str, one: (mut Parser) -> T fails E) -> Vec<T> fails { E, Diag } {
     let open = p.toks[p.pos - 1].span
     let saved = p.limit
+    let branch = std.mem.replace(mut p.in_branch, false)
     p.limit = 0
     let out: Vec<T> = []
     while !p.at(close) {
@@ -169,6 +174,7 @@ pub fn Parser.listed<T>(mut p: Parser, close: str, one: (mut Parser) -> T fails 
     }
     let _ = p.expect(close)?
     p.limit = saved
+    p.in_branch = branch
     out
 }
 
@@ -188,6 +194,7 @@ pub fn parse(src: str) -> Parsed {
     while p.here().kind != .End {
         p.start = p.pos
         p.limit = 1
+        p.in_branch = false
         try {
             if p.here().col != 1 { fail bad(p.here().span, "I didn't expect ${p.found()} here", "definitions start in the first column") }
             if p.at("module") {

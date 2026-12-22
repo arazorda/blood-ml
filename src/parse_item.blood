@@ -236,11 +236,16 @@ priv fn Parser.contract(mut p: Parser) -> ExprId fails { Diag } {
 /// `given Ord a, Hash a`
 pub fn parse_given(mut p: Parser, mut out: Vec<Given>) fails { Diag } {
     while true {
-        let path = p.path("a trait")?
-        let bound = p.ast.ty(path.span, .Path { name: path.text.clone(), args: [] })
-        if !(p.at_kind(.Word) && is_type_var(p.here_text())) { fail p.unexpected("a type variable, as in `given ${path.text} a`") }
-        out.push(Given { bound, var_: p.here_text() })
-        let _ = p.take()
+        // `Into u64 a`: the last thing named is the variable, the rest are the trait's own types.
+        let whole = p.plain_type()?
+        let span = p.ast.types[whole.raw].span
+        let .Path { name, args: written } = p.ast.types[whole.raw].kind.clone() else { fail bad(span, "expected a trait", "write `given Ord a`") }
+        let args = written
+        let var_ = ""
+        if args.len() > 0 && p.ast.types[args[args.len() - 1].raw].kind is .Path { name: v, .. } && is_type_var(v) { var_ = v.clone() }
+        args.truncate(args.len() - if args.is_empty() { 0 } else { 1 })
+        if var_.is_empty() { fail bad(span, "`given` ends with a type variable", "write `given $name a`") }
+        out.push(Given { bound: p.ast.ty(span, .Path { name, args }), var_ })
         if !p.eat(",") { return }
     }
 }

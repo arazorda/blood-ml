@@ -1,6 +1,6 @@
 # blood-ml — Architecture, Roadmap & Future Direction
 
-> ML / Haskell / PureScript-style syntax for [Blood](https://github.com/anomalyco/blood). It is a standalone transpiler (**Option B**). An integrated compiler frontend (**Option A**, on the `arazorda/blood` fork) comes only if we want proofs, which can't be done from outside.
+> ML / Haskell / PureScript-style syntax for [Blood](https://github.com/anomalyco/blood). It is a standalone transpiler (**Option B**). Proofs would need changes to Blood itself (the `arazorda/blood` fork), but not a frontend inside the compiler (**Option A**).
 
 Claims marked **[tested]** were checked by compiling and running small Blood programs on stock `blood 0.0.19` (`macos-arm64`). Claims marked **[read]** come from reading the fork at `b7f7e95`. Everything else is design intent. What trips people up in practice is in [LIMITS.md](LIMITS.md).
 
@@ -29,9 +29,11 @@ What we build on:
 
 ---
 
-## 2. Strategy: stay a transpiler, fork only for proofs
+## 2. Strategy: stay a transpiler
 
-**Decided 2026-12-23.** The fork used to be the next stage after v0.2. Building real programs changed that: most of what [LIMITS.md](LIMITS.md) lists is Blood's own rules, which a new frontend wouldn't lift. A fork would fix only what needs types (choosing `move` or borrow in a lambda, handing over a newtype by name, `where` helpers that see `let`s) and some error positions. In return we would track a compiler that arrives as snapshots of thousands of files. So Option B carries on until we want `proved` (v2).
+**Decided 2026-12-23.** The fork used to be the next stage after v0.2. Building real programs changed that: most of what [LIMITS.md](LIMITS.md) lists is Blood's own rules, which a new frontend wouldn't lift. A fork would fix only what needs types (choosing `move` or borrow in a lambda, handing over a newtype by name, `where` helpers that see `let`s) and some error positions. In return we would track a compiler that arrives as snapshots of thousands of files. So Option B carries on.
+
+Proofs don't need the frontend to move either. If we fork Blood for `proved` or for contracts callers can rely on, that work can live in Blood itself, and blood-ml can go on emitting text: `pub proved fn ..`. Option A below is kept as a record, not a plan.
 
 ### Option B: standalone transpiler (this repo)
 
@@ -41,7 +43,7 @@ What we build on:
 * Emitted `.blood` is readable, so there is no lock-in.
 * `.mbl` and hand-written `.blood` files can share a package. `blood check` ignored a stray `.mbl` file. **[tested]**
 
-### Option A: integrated frontend (`arazorda/blood`), if we want proofs
+### Option A: integrated frontend (`arazorda/blood`), not planned
 
 `*.mbl` → lexer + layout → **same ML syntax tree** → same desugaring → `blood.Surface` → `resolve` / `check` / `own` / `prove` / `emit`
 
@@ -68,7 +70,7 @@ An app *inside* the fork can use the real parser: a probe that called `blood.par
 ### Keeping the fork alive
 * Upstream publishes snapshots: 0.0.19 arrived as one commit touching 6,889 files. Keep fork changes additive, with **one deep compiler change in flight at a time**.
 * The compiler must build with the previously pinned release, so new features can't be used in `std/` or `compiler/` until the fork ships its own pinned build.
-* File two upstream issues now: structured `--json` diagnostics, and a hook for alternative frontends.
+* Ask upstream for line directives in source, such as `// #line "cart.mbl" 42`. Crashes, tests and debuggers would then name `.mbl` lines without our help. Structured `--json` diagnostics come second. Neither is filed yet.
 
 ---
 
@@ -84,13 +86,13 @@ An app *inside* the fork can use the real parser: a probe that called `blood.par
 | Types | Written side by side: `Vec a`, `Option Line`, `Result a e` | No angle brackets |
 | Function types | `(a, b) -> c`, including GADT constructors | One convention, matching how functions are defined |
 | Blocks | `=` followed by an indented block. **No `do`.** | Blood is strict, so `do` carries no meaning |
-| Type variables | A **single** lowercase letter is a type variable. Longer names must be declared with `forall`. | Otherwise the typo `u46` silently becomes a generic. `pub struct point` is legal Blood. **[tested]** |
+| Type variables | A **single** lowercase letter is a type variable. There are no longer ones. | Otherwise the typo `u46` silently becomes a generic. `pub struct point` is legal Blood. **[tested]** |
 | Constraints | `given Ord a` | Frees `where`, which would clash with GADT bodies |
 | Linear values | `allows linear a` (Blood's `?Discard`) | Reads as English |
 | `where` | Only two jobs: refinements (`u64 where self <= 100`) and local helpers | It had four |
 | Contracts | `requires lo <= hi`, `ensures result <= hi` | `result` replaces the `r ->` binder |
 | Variants | `.Open` — a space before the dot means a variant, no space means a member. No chains that start a line with a dot. | `f .None` and `f.None` stay distinct |
-| Pipes | `x \|> f(a)` means `f(x, a)`. Binds tighter than `??`. A line may start with `\|>`: in the block's own column it takes the whole step above, further in only its last expression. | Blood's library takes the subject **first**, unlike OCaml and F# |
+| Pipes | `x \|> f(a)` means `f(x, a)`. Binds tighter than `??`. One that starts a line takes everything above it in that value, however far in it sits. | Blood's library takes the subject **first**, unlike OCaml and F# |
 | Logic | `and`, `or`, `not`. `not x == y` means `not (x == y)`. | Blood's `!x == y` means `(!x) == y` |
 | Records | `:` for types, `=` for values: `Line { sku = "tea", price = 200 }` | One colon, one meaning |
 | Loops | `loop go(i = 0, acc = 0) = ...`; a non-tail `go` is an error | See below |
@@ -131,8 +133,8 @@ Stages are in order, not dated. From v0.3 on, stages only **add** syntax; code f
 | **v0.3** Errors and tools | nothing | stock Blood | **Next** |
 | **v0.4** Editor support | nothing | stock Blood | Planned |
 | **v0.5** Formatter | nothing; goes last, once the syntax has settled | stock Blood | Planned |
-| **v1** Native frontend | nothing — same source, native errors | fork | Not a stage of its own any more; comes with v2 |
-| **v2** Proofs | `proved` | fork | Design; opens the fork |
+| **v1** Native frontend | nothing — same source, native errors | fork | Dropped; see §2 |
+| **v2** Proofs | `proved` | fork of Blood, still through blood-ml | Design; opens the fork |
 | **v3** Associated types | `type Item` in traits | fork | Design |
 | **v4** Stored closures | `needs r` in function types | fork | Design; check upstream's Rule 15 plans first |
 | **v5** Undecided | GADTs, sized arrays, `theorem` | fork | Sketch only |
@@ -263,12 +265,12 @@ The rest of v0.2, as built:
 
 No new syntax. In order:
 1. Our own wording for the refusals that are still terse: `trait_call`, "priv struct literal", a test title that clashes with a function, `deriving Clone`.
-2. Crashes under `blood-ml run` that name the `.mbl` line, as `blood-ml test` does.
+2. Crashes under `blood-ml run` that name the `.mbl` line, as `blood-ml test` does. `run` hands the program our own terminal so that windows, colours and prompts work. Rewriting its errors means reading them through a pipe, which must stream, and which stops the program seeing a terminal there. Line directives from upstream would avoid all this.
 3. Translating every member of a workspace at once.
 
 ### v0.4 — Editor support (stock Blood)
 
-Errors as you type, from a language server that wraps `blood lsp`, and syntax highlighting.
+Errors as you type, from a language server that wraps `blood lsp`, and syntax highlighting. First the parser has to recover inside a function: today one half-typed line drops the whole definition, and with it every other error and completion there.
 
 ### v0.5 — Formatter (stock Blood)
 
@@ -276,7 +278,7 @@ One layout for everything, keeping comments.
 
 ### v1 — Native frontend (fork)
 
-Done as the first part of v2, not on its own.
+Dropped; see §2.
 
 No new syntax. The same `.mbl` files compile directly, next to `.blood` files, with native error underlines, editor support and an ML printer for `blood show`.
 

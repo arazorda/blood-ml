@@ -110,7 +110,13 @@ pub fn add_blood_names(src: str, mut out: Vec<str>) {
             while i < line.len() && (is_word_byte(line.byte(i)) || line.byte(i) == '.') { i += 1 }
             let word = line[lo..i].clone()
             if known { out.push("$home.$word"); break }
-            if word == "namespace" { home = line[i..line.len()].trim().clone(); break }
+            if word == "namespace" { 
+                while i < line.len() && line.byte(i) == ' ' { i += 1 }
+                let from_ = i
+                while i < line.len() && (is_word_byte(line.byte(i)) || line.byte(i) == '.') { i += 1 }
+                home = line[from_..i].clone()
+                break
+            }
             known = match word { "fn" | "struct" | "enum" | "const" | "type" | "trait" | "service" | "layer" | "bundle" => true, _ => false }
         }
     }

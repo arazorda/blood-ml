@@ -27,6 +27,7 @@ pub struct Helper {
 /// `fn ..` for `sig`, with `body` if it has one. `owner` names its helpers.
 pub fn Emitter.define(mut o: Emitter, a: Ast, sig: Signature, body: Option<ExprId>, helpers: Vec<Member>, around: Around, owner: str) {
     let mark = o.scope.len()
+    o.changeable = [ p.name.text.clone() for p in sig.params if !(p.access is .Read) ]
     let hidden = if helpers.is_empty() { [] } else { o.plan_helpers(a, sig, body, helpers, owner) }
     o.put("fn ")
     o.signature(a, sig, around, sig.params.len())
@@ -99,13 +100,17 @@ priv fn Emitter.share_reads(mut o: Emitter, sig: Signature, helpers: Vec<Member>
 /// The names `pat` binds, as ones a helper can't see. Those the module also defines stay visible.
 priv fn Emitter.hide(o: Emitter, a: Ast, pat: PatId, mut out: Vec<Bound>) {
     match a.pats[pat.raw].kind {
-        .Name { name } => if !o.defines(name) && !o.alias_of(name) { out.push(Bound { name: name.clone(), kind: .Hidden }) }
+        .Name { name } => o.hide_name(name, mut out)
         .Tuple { items } | .Or { alts: items } | .Variant { items, .. } => for x in items { o.hide(a, x, mut out) }
         .Record { fields, .. } => for f in fields {
-            match f.pat { .Some(sub) => o.hide(a, sub, mut out), .None => out.push(Bound { name: f.name.text.clone(), kind: .Hidden }) }
+            match f.pat { .Some(sub) => o.hide(a, sub, mut out), .None => o.hide_name(f.name.text, mut out) }
         }
         .Wild | .Lit { .. } => ()
     }
+}
+
+priv fn Emitter.hide_name(o: Emitter, name: str, mut out: Vec<Bound>) {
+    if !o.defines(name) && !o.alias_of(name) { out.push(Bound { name: name.clone(), kind: .Hidden }) }
 }
 
 priv fn Emitter.write_helpers(mut o: Emitter, a: Ast, outer: Signature, helpers: Vec<Member>, around: Around, move hidden: Vec<Bound>) {
@@ -141,13 +146,20 @@ priv fn Emitter.write_helpers(mut o: Emitter, a: Ast, outer: Signature, helpers:
 priv fn Emitter.whole_signature(o: Emitter, outer: Signature, own: Signature, k: u64, around: Around) -> Signature {
     let s = own.clone()
     s.name = Name { text: o.helpers[k].full.clone(), span: own.name.span }
-    s.params = [ Param { name: p.name.clone(), access: .Read, ty: p.ty, default: .None } for p in outer.params if o.helpers[k].reads.contains(p.name.text) ]
+    s.params = [ Param { name: p.name.clone(), access: lent(p.access), ty: p.ty, default: .None } for p in outer.params if o.helpers[k].reads.contains(p.name.text) ]
     for p in own.params { s.params.push(p.clone()) }
     for g in outer.given_ { s.inherited.push(g.clone()) }
     for g in around.given_ { s.inherited.push(g.clone()) }
     for v in outer.linear_vars { s.linear_vars.push(v.clone()) }
     for v in around.linear_vars { s.linear_vars.push(v.clone()) }
     s
+}
+
+/// How a helper gets a parameter of the `def` above it: changeable if it is, but never to keep.
+priv fn lent(a: Access) -> Access { if a is .Read { .Read } else { .Mut } }
+/// `reads` as arguments.
+priv fn Emitter.lent_names(o: Emitter, reads: Vec<str>) -> Vec<str> {
+    [ "${if o.changeable.contains(r) { "mut " } else { "" }}${escape_name(r)}" for r in reads ]
 }
 
 /// Puts the finished helpers after the item they came from.
@@ -175,14 +187,14 @@ priv fn Emitter.reach(mut o: Emitter, k: u64, span: Span) -> Helper {
     for r in h.reads {
         if o.lookup(r) != .Some(.Outer) { o.errors.push(bad(span, "`${h.name}` reads the parameter `$r`, which another `$r` hides here", "rename one of them")) }
     }
-    o.put(h.full)
+    o.put(escape_name(h.full))
     h
 }
 pub fn Emitter.call_helper(mut o: Emitter, a: Ast, k: u64, span: Span, first: Option<Arg>, args: Vec<Arg>) {
     let lo = o.text.len()
     let h = o.reach(k, span)
     o.mark(lo, span)
-    o.args(a, h.reads, first, args)
+    o.args(a, o.lent_names(h.reads), first, args)
 }
 /// `cost` handed over by name: `{ line => invoice_cost(off, line) }`.
 pub fn Emitter.helper_lambda(mut o: Emitter, a: Ast, k: u64, span: Span) {
@@ -191,7 +203,7 @@ pub fn Emitter.helper_lambda(mut o: Emitter, a: Ast, k: u64, span: Span) {
     let names = std.text.join(words, ", ")
     o.put(if names.is_empty() { "{ => " } else { "{ $names => " })
     let h = o.reach(k, span)
-    let all_ = [ escape_name(r) for r in h.reads ]
+    let all_ = o.lent_names(h.reads)
     for w in words { all_.push(w.clone()) }
     o.put("(${std.text.join(all_, ", ")})${if h.fails_ { "?" } else { "" }} }")
     o.mark(lo, span)
@@ -256,6 +268,7 @@ pub fn Emitter.signature(mut o: Emitter, a: Ast, sig: Signature, around: Around,
     for p in sig.params { type_vars(a, p.ty, self_ty, mut vars) }
     if sig.ret is .Some(r) { type_vars(a, r, self_ty, mut vars) }
     o.check_own(a, sig, around)
+    o.check_rows(a, sig, vars)
     let own = [ v.clone() for v in vars if !around.vars.contains(v) ]
     o.check_given(a, own, [ g.clone() for g in sig.given_ if !around.vars.contains(g.var_) ])
     let given_ = sig.given_.clone()
@@ -274,6 +287,21 @@ pub fn Emitter.signature(mut o: Emitter, a: Ast, sig: Signature, around: Around,
         o.all_of(a, sig.ensures_)
         o.unbind(1)
         o.put(" }")
+    }
+}
+/// Blood has one variable for errors, `E`, which can't also be a type.
+priv fn Emitter.check_rows(mut o: Emitter, a: Ast, sig: Signature, vars: Vec<str>) {
+    let row = ""
+    let all_ = sig.fails_.clone()
+    for p in sig.params { if a.types[p.ty.raw].kind is .Fn { fails: errors, .. } { for e in errors { all_.push(e) } } }
+    for id in all_ {
+        if !(a.types[id.raw].kind is .Path { .. }) { continue }
+        let t = a.types[id.raw]
+        let name = if t.kind is .Path { name, .. } { name.clone() } else { "" }
+        if !is_type_var(name) { continue }
+        if vars.contains(name) { o.errors.push(bad(t.span, "`$name` stands for a type here, so it can't also be the errors", "use another letter after `fails`")); return }
+        if !row.is_empty() && row != name { o.errors.push(bad(t.span, "Blood allows one variable for errors, and `$row` is already it", "use `$row` for both")); return }
+        row = name
     }
 }
 /// Refuses what a member asks of its header's type variables: Blood has nowhere to write that.
@@ -295,7 +323,7 @@ priv fn Emitter.check_own(mut o: Emitter, a: Ast, sig: Signature, around: Around
 priv fn same_bound(a: Ast, have: Vec<Given>, g: Given) -> bool {
     if !(a.types[g.bound.raw].kind is .Path { .. }) { return false }
     for h in have {
-        if h.var_ == g.var_ && a.types[h.bound.raw].kind is .Path { name: x, .. } && a.types[g.bound.raw].kind is .Path { name: y, .. } && x == y { return true }
+        if h.var_ == g.var_ && a.types[h.bound.raw].kind is .Path { name: x, .. } && a.types[g.bound.raw].kind is .Path { name: y, args } && x == y && args.is_empty() { return true }
     }
     false
 }

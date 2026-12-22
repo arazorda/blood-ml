@@ -220,7 +220,7 @@ pub fn ml_type(known: Vec<Known>, s: str) -> str {
     while at < s.len() {
         let lo = at
         out.push(ml_term(known, s, mut at, false))
-        if at == lo { out.push(s[at..at + 1]); at += 1 }
+        if at == lo { at = char_end(s, at, s.len()); out.push(s[lo..at]) }
     }
     out
 }

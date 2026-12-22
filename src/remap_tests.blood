@@ -31,6 +31,7 @@ test "types are shown as the file would write them" {
     assert ml_type(known, "std.sys.Fs") == "Fs"
     assert ml_type(known, "shop.Percent") == "Percent"
     assert ml_type(known, "(u64) -> str") == "(u64) -> str"
+    assert ml_type(known, "é.shop.Percent → ü") == "é.shop.Percent → ü"
 }
 
 test "only the server's last word on a file counts" {

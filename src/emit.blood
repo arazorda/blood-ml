@@ -26,6 +26,8 @@ pub struct Emitter {
     pub names: Names = Names {}
     /// The `where` helpers in reach, and what the code written since they were set has used.
     pub helpers: Vec<Helper> = []
+    /// The parameters of the `def` being written that it may change, and so may its helpers.
+    pub changeable: Vec<str> = []
     pub seen: Vec<str> = []
     pub called: Vec<str> = []
     /// Helper definitions, kept until the item above them is done.
@@ -339,11 +341,11 @@ pub fn dotted(a: Ast, id: ExprId) -> str {
     }
 }
 
-/// `before` are names put in front of the written arguments.
+/// `before` are arguments, already Blood, put in front of the written ones.
 pub fn Emitter.args(mut o: Emitter, a: Ast, before: Vec<str>, first: Option<Arg>, args: Vec<Arg>) {
     o.put("(")
     let some = false
-    for x in before { if some { o.put(", ") }; o.put(escaped(x)); some = true }
+    for x in before { if some { o.put(", ") }; o.put(x); some = true }
     if first is .Some(x) { if some { o.put(", ") }; o.arg(a, x); some = true }
     for x in args { if some { o.put(", ") }; o.arg(a, x); some = true }
     o.put(")")
