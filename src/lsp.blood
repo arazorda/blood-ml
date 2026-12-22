@@ -1,0 +1,88 @@
+/// Asks `blood lsp` for its refusals. Unlike `blood check`'s text they carry exact ranges.
+namespace mlblood
+
+pub struct Problem { pub uri: str, pub line: u64, pub col: u64, pub end_line: u64, pub end_col: u64, pub refusal: Refusal }
+
+pub fn file_uri(path: str) -> str {
+    let out = "file://"
+    for i in 0..path.len() {
+        let b = path.byte(i)
+        if is_word_byte(b) || b == '/' || b == '.' || b == '-' || b == '~' { out.push(path[i..i + 1]) } else {
+            out.push("%${hex(b >> 4)}${hex(b & 15)}")
+        }
+    }
+    out
+}
+priv fn hex(n: u8) -> str { let i = n.to_u64(); "0123456789ABCDEF"[i..i + 1].clone() }
+
+priv fn frame(body: str) -> str { "Content-Length: ${body.len()}\r\n\r\n$body" }
+
+/// One whole session: open each file, then shut down.
+pub fn session(root: str, made: Vec<Made>) -> str {
+    let out = frame("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"processId\":null,\"rootUri\":${std.json.encode(file_uri(root))},\"capabilities\":{\"general\":{\"positionEncodings\":[\"utf-8\"]}}}}")
+    out.push(frame("{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}"))
+    for m in made {
+        let uri = std.json.encode(file_uri("$root/${m.to_}"))
+        out.push(frame("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":$uri,\"languageId\":\"blood\",\"version\":1,\"text\":${std.json.encode(m.text)}}}}"))
+    }
+    out.push(frame("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"shutdown\"}"))
+    out.push(frame("{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}"))
+    out
+}
+
+/// The last refusals published for each file, files in the order first seen from the end.
+pub fn problems(replies: str) -> Vec<Problem> {
+    let out: Vec<Problem> = []
+    let seen: Vec<str> = []
+    let all = bodies(replies)
+    let i = all.len()
+    while i > 0 {
+        i -= 1
+        let v = std.json.Value.parse(all[i]) ?? continue
+        let params = v.get("params") ?? continue
+        let list = params.get("diagnostics") ?? continue
+        let uri = text_in(params, "uri")
+        if seen.contains(uri) { continue }
+        for k in 0..list.len() { let d = list.at(k) ?? continue; out.push(problem(uri, d)) }
+        seen.push(uri)
+    }
+    out
+}
+priv fn bodies(replies: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let rest = replies.clone()
+    while true {
+        let at = rest.find("\r\n\r\n") ?? break
+        let n: u64 = 0
+        let lo = rest.find("Content-Length: ") ?? break
+        let i = lo + 16
+        while i < at && is_digit(rest.byte(i)) { n = n * 10 + (rest.byte(i) - '0').to_u64(); i += 1 }
+        let end = at + 4 + n
+        if n == 0 || end > rest.len() { break }
+        out.push(rest[at + 4..end].clone())
+        rest = rest[end..rest.len()].clone()
+    }
+    out
+}
+priv fn text_in(v: std.json.Value, key: str) -> str {
+    let x = v.get(key) ?? return ""
+    x.as_str() ?? ""
+}
+priv fn num_in(v: std.json.Value, a: str, b: str, c: str) -> u64 {
+    let x = v.get(a) ?? return 0
+    let y = x.get(b) ?? return 0
+    let z = y.get(c) ?? return 0
+    z.as_u64() ?? 0
+}
+priv fn problem(uri: str, d: std.json.Value) -> Problem {
+    let code = text_in(d, "code")
+    let whole = text_in(d, "message")
+    let nl = whole.find("\n") ?? whole.len()
+    let message = whole[0..nl].clone()
+    for lead in ["rejected $code: ", "rejected $code"] { if message.starts_with(lead) { message = message[lead.len()..message.len()].clone(); break } }
+    Problem {
+        uri: uri.clone(), line: num_in(d, "range", "start", "line"), col: num_in(d, "range", "start", "character")
+        end_line: num_in(d, "range", "end", "line"), end_col: num_in(d, "range", "end", "character")
+        refusal: Refusal { code, message, hint: if nl < whole.len() { whole[nl + 1..whole.len()].clone() } else { "" } }
+    }
+}

@@ -1,0 +1,13 @@
+# date       category   amount  note
+2026-01-03   salary     +2400.00 January pay
+2026-01-04   rent       -900.00  flat
+2026-01-05   food       -42.50   market
+2026-01-09   food       -18.25   lunch with Ana
+2026-01-11   travel     -61.00   train
+2026-01-20   food       -230.75  big shop
+2026-02-03   salary     +2400.00 February pay
+2026-02-04   rent       -900.00  flat
+2026-02-10   travel     -340.00  flights
+budget food 250
+budget travel 200
+budget rent 900

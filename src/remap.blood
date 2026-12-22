@@ -1,0 +1,227 @@
+/// Carries positions and wording from generated Blood back to the `.mbl` source.
+namespace mlblood
+
+/// One generated file and where its text came from.
+pub struct Made {
+    /// The `.mbl` file, as shown to the user.
+    pub from_: str
+    pub src: str
+    /// The generated file, relative to the package root.
+    pub to_: str
+    pub text: str
+    pub segs: Vec<Seg>
+    pub known: Vec<Known> = []
+}
+
+/// The source of the smallest piece that holds all of `text[lo..hi]`.
+pub fn source_of(m: Made, lo: u64, hi: u64) -> Option<Span> {
+    let best: Option<Seg> = .None
+    for s in m.segs {
+        if s.lo > lo || s.hi < hi { continue }
+        if best is .Some(b) && b.hi - b.lo <= s.hi - s.lo { continue }
+        best = .Some(s)
+    }
+    match best { .Some(b) => .Some(b.src), .None => .None }
+}
+
+/// The source of 1-based line `line`: that of the longest piece starting at its first word, or
+/// failing that of whatever holds the word.
+priv fn source_of_line(m: Made, line: u64) -> Option<Span> {
+    let lo = offset_of(m.text, line - 1, 0)
+    let end = line_end(m.text, lo)
+    while lo < end && m.text.byte(lo) == ' ' { lo += 1 }
+    source_of(m, lo, if lo < end { lo + 1 } else { lo })
+}
+
+/// `out` with every `GENERATED:line[:col]` replaced by its place in the `.mbl` file.
+pub fn rewrite_places(out: str, made: Vec<Made>) -> str {
+    let text = out.clone()
+    for m in made {
+        let done = ""
+        let rest = text.clone()
+        while true {
+            let at = rest.find("${m.to_}:") ?? break
+            let i = at + m.to_.len() + 1
+            let line: u64 = 0
+            while i < rest.len() && is_digit(rest.byte(i)) { line = line * 10 + digit(rest, i); i += 1 }
+            let col: u64 = 0
+            if line > 0 && i + 1 < rest.len() && rest.byte(i) == ':' && is_digit(rest.byte(i + 1)) {
+                i += 1
+                while i < rest.len() && is_digit(rest.byte(i)) { col = col * 10 + digit(rest, i); i += 1 }
+            }
+            let span: Option<Span> = if line == 0 { .None } else if col == 0 { source_of_line(m, line) } else {
+                let lo = offset_of(m.text, line - 1, col - 1)
+                source_of(m, lo, lo)
+            }
+            done.push(rest[0..at])
+            match span {
+                .Some(s) => { let p = place_of(m.src, s.lo); done.push("${m.from_}:${p.line}"); if col > 0 { done.push(":${p.col}") } }
+                .None => done.push(rest[at..i])
+            }
+            rest = rest[i..rest.len()].clone()
+        }
+        done.push(rest)
+        text = done
+    }
+    text
+}
+priv fn digit(s: str, i: u64) -> u64 { (s.byte(i) - '0').to_u64() }
+
+/// A refusal from `blood`, before translation.
+pub struct Refusal { pub code: str, pub message: str, pub hint: str }
+
+/// The refusal in mlblood's words. The commonest get wording of their own; the rest keep Blood's,
+/// with types written side by side.
+pub fn explain(m: Made, r: Refusal, span: Span) -> Diag {
+    let message = without_note(r.message, " (moved at expr ")
+    let q = quoted(message)
+    let q = [ if x.contains(".") || x.contains("<") { ml_type(m.known, x) } else { x.clone() } for x in q ]
+    match r.code {
+        "moved_read_param" if q.len() > 0 => {
+            let x = q[0]
+            bad(span, "`$x` is only borrowed here, so it can't be given away",
+                "plain parameters are borrows: write `move $x : ...` in the parameters to take it over, or use `$x.clone()` here")
+        }
+        "type_mismatch" if q.len() > 1 => {
+            let want = q[0].clone()
+            let got = q[1].clone()
+            if message.contains("cannot prove this value") {
+                let rule = between(message, "this value is in ", " on this path")
+                let limit = if rule.is_empty() { "" } else { " (it must be in $rule)" }
+                return bad(span, "this `$got` might not be a `$want`$limit",
+                    "check it first with `if`, use `$want(x)` to stop the program when it isn't, or `$want.check(x)` for an `Option`")
+            }
+            bad(span, "this should be `$want`, but it is `$got`", "")
+        }
+        "unbound_name" => {
+            let name = if q.len() > 0 { q[0].clone() } else { message[0..message.find(" ") ?? message.len()].clone() }
+            let close = between("$message ", "did you mean ", "? ")
+            bad(span, "`$name` isn't defined here", if close.is_empty() { "check the spelling, or import it: `import some.module ($name)`" } else { "did you mean `$close`? If it lives in another module, import it" })
+        }
+        "unhandled_failure" if q.len() > 0 => {
+            let errors = raised(q)
+            let list = std.text.join(errors, ", ")
+            if message.contains(" raises ") {
+                bad(span, "`${q[0]}` can fail with $list", "add `?` to pass the error on, or `?? value` to use a fallback")
+            } else {
+                bad(span, "this can fail with `${q[0]}`, which the function doesn't say", "add `fails ${q[0]}` under the signature, or handle it with `try`/`catch`")
+            }
+        }
+        "service_wiring" if q.len() > 0 => {
+            let s = q[0].clone()
+            bad(span, "this needs `$s`, which the function doesn't say", "add `needs $s` under the signature, or supply it with `provide $s`")
+        }
+        "cannot_mutate_immutable_borrow" => bad(span, "this is only borrowed, so it can't be changed", "write `mut` before the parameter, or change a `.clone()`")
+        "contract_violation_static" => bad(span, "this breaks a rule the function requires", "look at its `requires` line and at its refined parameter types")
+        "view_escapes" => {
+            let near = between(r.hint, "borrows ", "past its")
+            let lender = quoted(if near.is_empty() { between(r.hint, "a view of ", "past its") } else { near })
+            let whose = if lender.len() > 0 { "`${lender[0]}`" } else { "another value" }
+            bad(span, "this borrows from $whose, so it can't be kept or handed back", "add `.clone()` to keep a copy")
+        }
+        "untyped_literal" => bad(span, "this number needs a type", "write it where the value is first bound, such as `let n : u64 = 1`")
+        "non_exhaustive_match" => bad(span, "this `case` misses ${variants(q)}", "add a branch for each, or `_ -> ...`")
+        _ => bad(span, if message.is_empty() { "Blood refuses this: ${r.code}" } else { ml_types(m.known, message) }, "")
+    }
+}
+/// The errors in "`f` raises `A`, `B`, which are not handled here": all but the first and the advice.
+priv fn raised(q: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 1..q.len() {
+        if q[i].starts_with("try") || q[i].starts_with("catch") { break }
+        out.push("`${q[i]}`")
+    }
+    out
+}
+/// `s` without the parenthesised note opening with `open`.
+priv fn without_note(s: str, open: str) -> str {
+    let lo = s.find(open) ?? return s.clone()
+    let n = s[lo..s.len()].find(")") ?? return s.clone()
+    "${s[0..lo]}${s[lo + n + 1..s.len()]}"
+}
+priv fn variants(q: Vec<str>) -> str {
+    let out: Vec<str> = []
+    for x in q { if starts_upper(x) { out.push("`.$x`") } }
+    if out.is_empty() { "some values" } else { std.text.join(out, ", ") }
+}
+priv fn between(s: str, open: str, close: str) -> str {
+    let start = s.find(open) ?? return ""
+    let lo = start + open.len()
+    let n = s[lo..s.len()].find(close) ?? return ""
+    s[lo..lo + n].clone()
+}
+
+/// Every `backticked` part of `s`, without its backticks.
+pub fn quoted(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let inside = false
+    for part in s.split("`") {
+        if inside { out.push("$part") }
+        inside = !inside
+    }
+    out
+}
+priv fn ml_types(known: Vec<Known>, s: str) -> str {
+    let out = ""
+    let inside = false
+    for part in s.split("`") {
+        if inside { out.push("`${ml_type(known, "$part")}`") } else { out.push(part) }
+        inside = !inside
+    }
+    out
+}
+
+/// `std.Vec<std.Option<u64>>` as mlblood writes it: `Vec (Option u64)`. Other text is unchanged.
+pub fn ml_type(known: Vec<Known>, s: str) -> str {
+    let at: u64 = 0
+    let out = ""
+    while at < s.len() {
+        let lo = at
+        out.push(ml_term(known, s, mut at, false))
+        if at == lo { out.push(s[at..at + 1]); at += 1 }
+    }
+    out
+}
+/// One path with its `<..>` arguments, or "" when `s[at]` starts none.
+priv fn ml_term(known: Vec<Known>, s: str, mut at: u64, nested: bool) -> str {
+    let lo = at
+    while at < s.len() && (is_word_byte(s.byte(at)) || s.byte(at) == '.') { at += 1 }
+    let name = s[lo..at].clone()
+    name = shortened(known, name)
+    // Anything but `Name<` is prose or an operator: hand the word back as it stands.
+    if name.is_empty() || at >= s.len() || s.byte(at) != '<' || !s.contains(">") { return name }
+    at += 1
+    let out = name
+    while at < s.len() && s.byte(at) != '>' {
+        let start = at
+        let arg = ml_term(known, s, mut at, true)
+        if at == start {
+            // A tuple or slice argument: take it whole.
+            let depth: u64 = 0
+            while at < s.len() && (depth > 0 || (s.byte(at) != ',' && s.byte(at) != '>')) {
+                if s.byte(at) == '(' || s.byte(at) == '[' { depth += 1 }
+                if (s.byte(at) == ')' || s.byte(at) == ']') && depth > 0 { depth -= 1 }
+                at += 1
+            }
+            arg = s[start..at].clone()
+        }
+        out.push(" $arg")
+        while at < s.len() && (s.byte(at) == ',' || s.byte(at) == ' ') { at += 1 }
+    }
+    if at < s.len() { at += 1 }
+    if nested { "($out)" } else { out }
+}
+/// `path` as the file itself would write it.
+priv fn shortened(known: Vec<Known>, path: str) -> str {
+    for p in PRELUDE { if path == "std.$p" { return p.clone() } }
+    for k in known {
+        if path == k.full { return if k.short.is_empty() { path.clone() } else { k.short.clone() } }
+        if path.starts_with("${k.full}.") {
+            let rest = path[k.full.len() + 1..path.len()].clone()
+            return if k.short.is_empty() { rest } else { "${k.short}.$rest" }
+        }
+    }
+    path.clone()
+}
+/// The names Blood has in scope everywhere.
+priv const PRELUDE: [str; 13] = ["Vec", "Option", "Result", "Map", "Set", "Ord", "Eq", "Hash", "Show", "Clone", "Copy", "NotFound", "Malformed"]

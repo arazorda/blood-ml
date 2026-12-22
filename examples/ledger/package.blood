@@ -1,0 +1,5 @@
+/// A small budget report, written in mlblood. Try `mlblood run -- sample.txt` here.
+Package {
+    name: "ledger"
+    entry: "ledger.main"
+}

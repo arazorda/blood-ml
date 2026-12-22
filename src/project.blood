@@ -1,0 +1,152 @@
+/// Finds a package's `.mbl` files, writes their Blood next to them, and runs `blood` over the result.
+namespace mlblood
+
+pub struct Package { pub root: str, pub src: str }
+
+/// Everything one build produced: files to write, and what to tell the user about the rest.
+pub struct Build { pub made: Vec<Made>, pub complaints: Vec<str> }
+
+priv const FOLDER: str = "generated"
+
+/// The nearest folder at or above `from_` with a `package.blood`.
+pub fn find_package(from_: str) -> Option<Package> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let dir = std.sys.Fs.resolve(from_)?
+    while true {
+        if std.sys.Fs.exists("$dir/package.blood")? {
+            let manifest = std.sys.Fs.read_text("$dir/package.blood")?
+            let named = src_field(manifest)
+            let src = if !named.is_empty() { named } else if std.sys.Fs.exists("$dir/src")? { "src" } else { "" }
+            return .Some(Package { root: dir, src })
+        }
+        let cut = dir.rfind("/") ?? 0
+        if cut == 0 { return .None }
+        dir = dir[0..cut].clone()
+    }
+    .None
+}
+/// The `src: ".."` field of a manifest, or "".
+priv fn src_field(manifest: str) -> str {
+    for line in manifest.split("\n") {
+        let l = line.trim()
+        if l.starts_with("src:") { let q = "${l[4..l.len()]}".split("\""); if q.len() > 1 { return "${q[1]}" } }
+    }
+    ""
+}
+
+priv fn joined(a: str, b: str) -> str { if a.is_empty() { b.clone() } else { "$a/$b" } }
+
+/// Files under `root/rel` ending in `ext`, relative to `root`. Skips hidden and generated folders, and
+/// packages nested in this one.
+priv fn find_files(root: str, rel: str, ext: str, mut out: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let entries = std.sys.Fs.list(joined(root, rel))?
+    entries.sort_by { a, b => a.name.cmp(b.name) }
+    for e in entries {
+        let path = joined(rel, e.name)
+        match e.kind {
+            .Dir if !e.name.starts_with(".") && e.name != FOLDER => if !std.sys.Fs.exists("$root/$path/package.blood")? { find_files(root, path, ext, mut out)? }
+            .File if e.name.ends_with(ext) => out.push(path)
+            _ => ()
+        }
+    }
+}
+
+/// Translates every `.mbl` file of `p` without writing anything.
+pub fn translate(p: Package) -> Build needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let files: Vec<str> = []
+    find_files(p.root, p.src, ".mbl", mut files)?
+    let b = Build { made: [], complaints: [] }
+    for f in files {
+        let src = std.sys.Fs.read_text("${p.root}/$f")?
+        let below = if p.src.is_empty() { f.clone() } else { f[p.src.len() + 1..f.len()].clone() }
+        let to = joined(p.src, "$FOLDER/${below[0..below.len() - 4]}.blood")
+        match translate_one(f, src, to) {
+            .Ok(m) => b.made.push(m)
+            .Err(errors) => for d in errors { b.complaints.push(render(d, f, src)) }
+        }
+    }
+    b
+}
+/// `src` as Blood, or every error in it.
+pub fn translate_one(from_: str, src: str, to_: str) -> Result<Made, Vec<Diag>> {
+    let parsed = parse(src)
+    if !parsed.errors.is_empty() { return .Err(parsed.errors) }
+    let base = from_.split("/")
+    let e = emit(parsed.module, "${base[base.len() - 1]}")
+    if !e.errors.is_empty() { return .Err(e.errors) }
+    let Emitted { text, segs, known, .. } = move e
+    .Ok(Made { from_: from_.clone(), src: src.clone(), to_: to_.clone(), text, segs, known })
+}
+
+/// Writes what changed, and deletes generated files whose source is gone. A file is only ever
+/// replaced or deleted when it carries our first line.
+pub fn write_build(p: Package, b: Build) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, Occupied } {
+    let folder = joined(p.src, FOLDER)
+    let old: Vec<str> = []
+    if std.sys.Fs.exists("${p.root}/$folder")? { find_files(p.root, folder, ".blood", mut old)? }
+    for f in old {
+        if any_made(b, f) { continue }
+        if std.sys.Fs.read_text("${p.root}/$f")?.starts_with(BANNER) { std.sys.Fs.remove("${p.root}/$f")? }
+    }
+    for m in b.made {
+        let path = "${p.root}/${m.to_}"
+        if std.sys.Fs.exists(path)? {
+            let now = std.sys.Fs.read_text(path)?
+            if now == m.text { continue }
+            if !now.starts_with(BANNER) { fail Occupied { path: m.to_.clone() } }
+        }
+        std.sys.Fs.make_dir_all("${path[0..path.rfind("/") ?? 0]}")?
+        std.sys.write_text(path, m.text)?
+    }
+}
+/// A hand-written file sits where a generated one would go.
+pub struct Occupied { pub path: str }
+priv fn any_made(b: Build, f: str) -> bool {
+    for m in b.made { if m.to_ == f { return true } }
+    false
+}
+
+/// `blood VERB ARGS..` in the package, with its output kept.
+pub fn blood(p: Package, words: Vec<str>) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command("blood")
+    for w in words { std.sys.arg(mut cmd, w) }
+    std.sys.in_dir(mut cmd, p.root)
+    std.sys.Process.run_status(cmd)?
+}
+pub fn exit_code(e: std.sys.Exit) -> u8 { match e { .Code { code } => code, .Signal { number } => 128 + (number & 127), .Unknown => 1 } }
+
+/// Every refusal `blood` has for the generated files, placed and worded for their sources.
+pub fn refusals(p: Package, made: Vec<Made>) -> Vec<str> needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command("blood")
+    std.sys.arg(mut cmd, "lsp")
+    std.sys.in_dir(mut cmd, p.root)
+    let child = std.sys.spawn_stdin(cmd)?
+    child.write_all(session(p.root, made)) ?? ()
+    let out = child.close()?
+    let shown: Vec<str> = []
+    for q in problems(out.stdout) {
+        for m in made {
+            if file_uri("${p.root}/${m.to_}") != q.uri { continue }
+            let lo = offset_of(m.text, q.line, q.col)
+            let hi = offset_of(m.text, q.end_line, q.end_col)
+            let span = source_of(m, lo, hi) ?? source_of(m, lo, lo) ?? Span { lo: 0, hi: 0 }
+            shown.push(render(explain(m, q.refusal, span), m.from_, m.src))
+        }
+    }
+    shown
+}
+
+/// The parts of `blood check`'s report about hand-written files.
+pub fn hand_written(report: str, made: Vec<Made>) -> Vec<str> {
+    let out: Vec<str> = []
+    let part = ""
+    for line in "$report\n[".split("\n") {
+        if line.starts_with("[") || line.starts_with("error:") {
+            let ours = part.is_empty()
+            for m in made { if part.contains("${m.to_}:") { ours = true } }
+            if !ours && !part.trim().is_empty() { out.push(part) }
+            part = ""
+        }
+        if !line.starts_with("error:") { part.push("$line\n") }
+    }
+    out
+}

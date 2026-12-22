@@ -1,0 +1,389 @@
+# mlblood — Architecture, Roadmap & Future Direction
+
+> ML / Haskell / PureScript-style syntax for [Blood](https://github.com/anomalyco/blood). It starts as a standalone transpiler (**Option B**) and later becomes an integrated compiler frontend with stronger types and proofs (**Option A**, on the `arazorda/blood` fork).
+
+Claims marked **[tested]** were checked by compiling and running small Blood programs on stock `blood 0.0.19` (`macos-arm64`). Claims marked **[read]** come from reading the fork at `b7f7e95`. Everything else is design intent.
+
+---
+
+## 1. Why Blood as the Foundation
+
+Blood is an MIT-licensed, self-hosting, pre-alpha systems language. It compiles to native code (LLVM, plus fast ARM64/x86-64 dev backends) and WebAssembly.
+
+What we build on:
+* **Memory safety without GC or lifetime annotations**: affine by default, `linear` types that must be consumed once, `@derive(Copy)`, explicit `.clone()`, and `view T` borrows whose origins are inferred.
+* **Capability effects and typed errors**: `needs { Service }` and `fails { Error }`, wired with `provide { Layer } { ... }`, plus `?`, `??`, `try`/`catch`, `defer` and `errdefer`.
+* **Callback effects already work.** A function that takes a callback needs no `needs` clause for it. `fails E` forwards the callback's failures. **[tested]**
+* **Structured concurrency and deterministic testing**: `scope`, `fork`, `all`, `race`, `with_timeout`, simulated clocks, property tests with shrinking and replay.
+* **Fast incremental checks**: definitions are stored by content hash; upstream reports about 0.2 s for a one-line change in 3.6M lines.
+* **Some static verification already** (see §5):
+  * A range refinement such as `type Percent = u64 where self <= 100` is proven at compile time or refused. **[tested]**
+  * A `requires` that is provably false at a call is a compile error; an unknown one is checked at runtime. **[tested]**
+* **Libraries**: `std/` and first-party `pkg/` (UI, SQL, HTTP, JSON, regex and more).
+
+**Pre-alpha caveats**
+* The ownership checker still accepts some unsafe programs (upstream `SECURITY.md`).
+* Separately, Rule 15 is an *unbuilt feature*: a capturing closure can't be stored yet. It is not a soundness gap.
+* Crypto and TLS are unaudited. Windows is experimental.
+* Upstream takes Issues but **not outside PRs**, and keeps no backward compatibility before 1.0.
+
+---
+
+## 2. Two-Phase Strategy: Option B → Option A
+
+### Phase 1 — Option B: standalone transpiler (this repo)
+
+`*.mbl` → lexer + layout → **ML syntax tree** → scope resolution + desugaring → `.blood` text + span map → stock `blood`
+
+* Anyone with a stock `blood` release can use it.
+* Emitted `.blood` is readable, so there is no lock-in.
+* `.mbl` and hand-written `.blood` files can share a package. `blood check` ignored a stray `.mbl` file. **[tested]**
+
+### Phase 2 — Option A: integrated frontend (`arazorda/blood`)
+
+`*.mbl` → lexer + layout → **same ML syntax tree** → same desugaring → `blood.Surface` → `resolve` / `check` / `own` / `prove` / `emit`
+
+The lexer, layout engine, parser and most of the desugaring move over. The emitter and command wrapper do not. The hard part of A is the compiler integration below, not the parser.
+
+### Rules for Option B
+1. **Write mlblood in Blood**, so the frontend can move into `compiler/syntax/ml/`.
+2. **Own the syntax tree; do not mirror `blood.Surface`.** A copied `Surface` drifts, and it has no place for `where` helpers, imports or theorems. Only the last step (text now, `Surface` later) should be swappable.
+3. **Desugaring may use names and scopes, but never types.** If a feature needs type information, it waits for the fork.
+4. **Track byte spans from day one**, and emit a span map with every file.
+5. **Read errors from `blood lsp`, not `blood --json check`.** The JSON diagnostics are preformatted text with a start position and a snippet of generated code. The LSP returned a start/end range, a code and a clean message. **[tested]**
+6. **Parenthesize every emitted operator.** In Blood, `x ?? 1 + 2` means `x ?? (1 + 2)`. **[tested]**
+
+An app *inside* the fork can use the real parser: a probe that called `blood.parse` built and ran. A standalone package can't, because the package name `blood` is reserved. **[tested]** Use the first as a test oracle if it helps.
+
+### Traps in Option A **[read]**
+* **More than three parse entry points.** Besides the three in `compiler/resolve/names.blood`, `blood.parse` is called directly in `diag/span.blood`, `ingest/stage_v3/change_scan.blood`, `drive_core/workspace/native_link.blood`, `lint/std_naming.blood`, `rewrite/derive_copy.blood` and `find/find.blood`.
+* **Derived code is Blood text.** `ingest/frozen_bind/unit_bind.blood` parses generated `@derive impl` stubs under the *source file's* path. Choosing the parser by `.mbl` extension would send Blood text to the ML parser.
+* **One failure is silent.** On large stages, `change_scan.blood` treats a parse failure as "not a trait".
+* **The store keeps source text.** Each item's text is saved and sometimes parsed again, so stored items need a syntax tag.
+* **Lint fixes and hints are written in Blood syntax**, for example inserting `@derive(Copy)`.
+* **File discovery** checks for `.blood` in about 20 places in `drive/` and `drive_core/`.
+
+### Keeping the fork alive
+* Upstream publishes snapshots: 0.0.19 arrived as one commit touching 6,889 files. Keep fork changes additive, with **one deep compiler change in flight at a time**.
+* The compiler must build with the previously pinned release, so new features can't be used in `std/` or `compiler/` until the fork ships its own pinned build.
+* File two upstream issues now: structured `--json` diagnostics, and a hook for alternative frontends.
+
+---
+
+## 3. Syntax
+
+**Priority: reads like calm English prose.** Words over symbols, `:` for "has type", `->` for "gives", and indentation instead of braces. The semantics stay Blood's: strict, linear/affine and effect-typed.
+
+### Rules
+
+| Topic | Rule | Why |
+|---|---|---|
+| Calls | `f(a, b)` with **no space** is a call, and it chains. `f a` is allowed for one simple argument. `f (a, b)` is an error with a suggested fix. | Blood has no currying, and method chains are everywhere. Same idea as F#. |
+| Types | Written side by side: `Vec a`, `Option Line`, `Result a e` | No angle brackets |
+| Function types | `(a, b) -> c`, including GADT constructors | One convention, matching how functions are defined |
+| Blocks | `=` followed by an indented block. **No `do`.** | Blood is strict, so `do` carries no meaning |
+| Type variables | A **single** lowercase letter is a type variable. Longer names must be declared with `forall`. | Otherwise the typo `u46` silently becomes a generic. `pub struct point` is legal Blood. **[tested]** |
+| Constraints | `given Ord a` | Frees `where`, which would clash with GADT bodies |
+| Linear values | `allows linear a` (Blood's `?Discard`) | Reads as English |
+| `where` | Only two jobs: refinements (`u64 where self <= 100`) and local helpers | It had four |
+| Contracts | `requires lo <= hi`, `ensures result <= hi` | `result` replaces the `r ->` binder |
+| Variants | `.Open` — a space before the dot means a variant, no space means a member. No chains that start a line with a dot. | `f .None` and `f.None` stay distinct |
+| Pipes | `x \|> f(a)` means `f(x, a)`. Binds tighter than `??`. | Blood's library takes the subject **first**, unlike OCaml and F# |
+| Logic | `and`, `or`, `not`. `not x == y` means `not (x == y)`. | Blood's `!x == y` means `(!x) == y` |
+| Records | `:` for types, `=` for values: `Line { sku = "tea", price = 200 }` | One colon, one meaning |
+| Loops | `loop go(i = 0, acc = 0) = ...`; a non-tail `go` is an error | See below |
+| Unit | Functions get no argument; constructors get unit: `.Ok ()` emits `.Ok(())` | Blood refuses `.Ok()`. **[tested]** |
+| Layers | `layer Fixed(value : u64) provides Rates` | Keeps `:` for types |
+| Keywords | Contextual wherever possible | `data` is used as a name thousands of times in `std/` and `pkg/` |
+| Names | `snake_case` | Matches every library call |
+| Comments | `--` for notes, `---` for docs (Blood's `///`) | One comment sign |
+| Catching | Arms name the error's type (`Er.Bad { why } -> ..`); `rethrow` passes the error on (Blood's `_ => ?`) | Blood refuses `.Bad` there. **[tested]** |
+| Imports | `import a.b (x, y as z)` or `import a.b as q`. Locals hide imports. | Full paths appear in the generated Blood |
+| Fixed arrays | `[u64; 3]`, as in Blood | `Array f32 n` waits for sized arrays (v5) |
+| Privacy | No `pub` means private, for definitions and fields | Blood treats unmarked ones as public, so the output always says which |
+
+### Things to say up front in the README
+* **Plain parameters are borrows.** `def id(x : a) -> a = x` is refused; it must be `def id(move x : a) -> a = x`. **[tested]** This is the biggest surprise for ML programmers, so its error message must be the best one.
+* **No currying or partial application.**
+* **No plain type aliases.** Blood refuses `type Row = u64` without a rule. **[tested]** Use `newtype`.
+* **A one-word test name can clash with a function of the same name.** **[tested]**
+
+### Why named loops instead of automatic tail calls
+Blood guarantees no tail calls. Silently rewriting recursion into a loop is unsafe:
+* A `requires` that trapped on the recursive call stopped trapping after the rewrite. **[tested]**
+* Carrying a borrowed `Vec` as loop state is refused. **[tested]**
+* A near-miss stays recursive, and deep recursion crashes with a stack overflow. **[tested]**
+
+A named loop maps directly onto Blood's `loop`/`continue`, and outer values can be used without passing them along.
+
+---
+
+## 4. How the Syntax Grows
+
+Stages are in order, not dated. Later stages only **add** syntax; code from an earlier stage keeps working.
+
+| Stage | Adds | Runs on | Status |
+|---|---|---|---|
+| **v0.1** Everyday code | types, functions, effects, loops, tests | stock Blood | **Built** (`src/`, see `README.md`) |
+| **v0.2** Abstractions | traits, services, layers, helpers, concurrency | stock Blood | Examples translated by hand; check and tests pass |
+| **v1** Native frontend | nothing — same source, native errors and editor support | fork | Design |
+| **v2** Proofs | `proved` | fork | Design |
+| **v3** Associated types | `type Item` in traits | fork | Design |
+| **v4** Stored closures | `needs r` in function types | fork | Design; check upstream's Rule 15 plans first |
+| **v5** Undecided | GADTs, sized arrays, `theorem` | fork | Sketch only |
+
+### v0.1 — Everyday code (stock Blood)
+
+```haskell
+module shop.cart
+
+import std.sys (Fs, IoError, MemFs, write_text)
+import std.num (parse_u64)
+
+pub type Percent = u64 where self <= 100
+
+pub data Status
+  = Open
+  | Paid { at : u64 }
+  deriving Copy, Eq
+
+pub record Line
+  pub sku   : str
+  pub price : u64
+  pub qty   : u64 = 1
+
+pub def describe(status : Status) -> str =
+  case status of
+    .Open        -> "open"
+    .Paid { at } -> "paid at ${at}"
+
+pub def page_size() -> u64
+  needs Fs
+=
+  let text = Fs.read_text("page_size.txt") ?? ""
+  text.trim() |> parse_u64 ?? 25
+
+pub def discount(price : u64, off : Percent) -> u64
+  ensures result <= price
+=
+  price - price * off / 100
+
+pub def write_line(path, line : str)
+  needs Fs
+  fails IoError
+=
+  let fd = Fs.open(path, .Truncate)?
+  defer Fs.close_quiet(move fd)
+  Fs.write_all(fd, line)?
+
+pub def expensive(lines : Vec Line) -> Vec Line =
+  lines.filter(\line -> line.price > 100)
+
+pub def sum_to(n : u64) -> u64 =
+  loop go(i = 0, acc = 0) =
+    if i > n then acc else go(i + 1, acc + i)
+
+pub def each(xs : Vec a, f : a -> b fails e) -> Vec b
+  fails e
+=
+  let out : Vec b = []
+  for x in xs
+    out.push(f(x)?)
+  out
+
+pub def sort(mut xs : Vec a)
+  given Ord a
+=
+  xs.sort()
+
+pub def pass_on(move x : a) -> a
+  allows linear a
+= x
+
+test "page size comes from the file" =
+  provide MemFs
+    write_text("page_size.txt", "50\n")?
+    assert page_size() == 50
+```
+
+`fails e` must be emitted as `fails E`; Blood accepts only that spelling. **[tested]**
+
+### v0.2 — Abstractions (stock Blood)
+
+```haskell
+pub trait Priced
+  def total(item : Self) -> u64
+
+impl Priced for Line
+  def total(item : Line) -> u64 = item.price * item.qty
+
+pub service Rates
+  def rate(code : str) -> u64 fails RateError
+
+pub layer Rates.Fixed(value : u64) provides Rates
+  def rate(code : str) -> u64 = value
+
+pub def in_currency(line : Line, code : str) -> u64
+  needs Rates
+  fails RateError
+=
+  line.total() * Rates.rate(code)?
+
+pub def invoice(lines : Vec Line, off : Percent) -> u64 =
+  lines.fold(0, \(sum, line) -> sum + cost(line))
+  where
+    def cost(line : Line) -> u64 = discount(line.total(), off)
+
+pub def load_both(a, b : str) -> (str, str)
+  needs Fs, Tasks
+  fails IoError, Malformed
+=
+  all
+    Fs.read_text(a)?
+    Fs.read_text(b)?
+
+pub newtype OrderId = u64
+```
+
+A `where` helper becomes a private function. It may use the outer function's **parameters**, because their types are written down. It can't use inner `let` values, since that would need type inference. It must state its own `needs` and `fails`.
+
+### v1 — Native frontend (fork)
+
+No new syntax. The same `.mbl` files compile directly, next to `.blood` files, with native error underlines, editor support and an ML printer for `blood show`.
+
+### v2 — Proofs (fork)
+
+```haskell
+pub type Digit = u64 where self < 10
+
+pub def last_digit(n : u64) -> u64
+  ensures result < 10
+= n % 10
+
+-- Refused today; accepted once callers can rely on `ensures`
+pub def check_digit(n : u64) -> Digit =
+  last_digit(n)
+
+-- `proved`: a contract the checker can't prove is an error, not a runtime check
+pub proved def midpoint(lo, hi : u64) -> u64
+  requires lo <= hi
+  ensures  lo <= result and result <= hi
+=
+  lo + (hi - lo) / 2
+```
+
+Lean extraction happens at this stage too. It is a command, not syntax.
+
+### v3 — Associated types (fork)
+
+```haskell
+pub trait Iter
+  type Item
+  def next(mut it : Self) -> Option (view Item)
+
+pub def count(mut it : a) -> u64
+  given Iter a
+= ...
+```
+
+### v4 — Stored closures and effect rows (fork)
+
+```haskell
+pub record Button
+  pub label    : str
+  pub on_click : () -> ()
+
+pub def compose(move f : a -> b needs r fails e, move g : b -> c needs r fails e)
+  -> (a -> c needs r fails e)
+=
+  \x -> g(f(x)?)?
+```
+
+### v5 — Undecided (fork)
+
+```haskell
+pub data Expr a where
+  Number : i64 -> Expr i64
+  Same   : (Expr i64, Expr i64) -> Expr bool
+  If     : (Expr bool, Expr a, Expr a) -> Expr a
+
+pub def dot(xs, ys : Array f32 n) -> f32 = ...
+
+theorem clamp_stays_inside(x, lo, hi : u64)
+  requires lo <= hi
+  ensures  lo <= clamp(x, lo, hi) and clamp(x, lo, hi) <= hi
+  by ...
+```
+
+---
+
+## 5. Types & Verification Roadmap (fork)
+
+### Where Blood stands today
+
+| Feature | Today |
+|---|---|
+| Range refinements | Proven statically, including through guards and simple arithmetic (`if n < 50 { want(n + 10) }`). **[tested]** |
+| Relational facts | Not used for refinements: `n < m && m <= 100` does not prove `n <= 100`. **[tested]** |
+| `requires` | Refused if provably false, otherwise checked at runtime. **[tested]** |
+| `ensures` | Checked at runtime; callers can't rely on it. **[tested]** |
+| Effect polymorphism | Works for callbacks passed directly to a call. **[tested]** |
+| Stored capturing closures | Refused (Rule 15, unbuilt). **[tested]** |
+| Associated types, GATs, const generics, GADTs, guaranteed tail calls | Missing |
+
+### Order of work
+1. **Let callers rely on `ensures`, and add relational facts.** Best return for the effort.
+2. **`proved` mode.** The checker already answers Proven, Violated or Unknown for call preconditions. Make Unknown an error where asked.
+3. **Lean 4 extraction for a pure subset.** First target: the 97-line trusted core of `compiler/prove/witness.blood`, which has no allocation or recursion. Not TLS or crypto.
+4. **Associated types**, for iterators that lend `view T` without cloning.
+5. **Stored closures and effect rows, together.** Rows only matter once closures can be stored. Upstream has a design for Rule 15, so ask before building.
+6. **Then decide** on GADTs, sized arrays and in-language proofs.
+
+### Traps
+* **`witness.blood` is not a small Lean kernel.** It replays difference-bound chains, and is off by default. Proof terms would need a new trusted kernel.
+* **Lean proofs depend on the ownership checker.** Aeneas-style translation assumes borrow checking is sound, and Blood's isn't fully sound yet.
+* **Refinements and `compiler/prove` run at different stages.** The prover works on lowered code, so its facts don't reach type errors for free.
+* **Upstream bans SMT in the prover.** Prefer written annotations over Liquid-style inference.
+* **`Vec a (m + n)` is a dependent type, not const generics**, and `push` breaks it. Write `ensures result.len() == xs.len() + ys.len()`. Keep size indices for fixed-size arrays and matrices.
+* **GADTs with hidden types** (`Fst : Expr (a, b) -> Expr a`) conflict with compiling each type separately, and Blood has no runtime trait objects yet.
+* **`musttail` is low value.** Named loops cover most of the need.
+
+### Non-goals
+Laziness, higher-kinded `Monad` stacks and overloaded arithmetic. `needs`/`fails` already cover the main use for monads. Full dependent types stay out unless everything above proves out.
+
+---
+
+## 6. v0.1 Scope
+
+**In**
+* `module`; `import` with explicit names
+* `type ... where`, `record`, `data`, `deriving`, `linear`
+* `const`, and `while` for loops that change state in place
+* `def` with `given`, `allows`, `needs`, `fails`, `requires`, `ensures`
+* `case`, `if`, `let`, `for`, named `loop`, inline lambdas
+* `|>`, `?`, `??`, `mut`, `move`, `defer`, `try`/`catch`, `provide`, `test`
+* String interpolation and doc comments
+* `mlblood check`, `test` and `run`, writing to a generated folder
+* Remapped errors, with custom wording for the five most common, starting with `moved_read_param`
+
+**v0.2**: traits, impls, services, layers, `where` helpers, `newtype`, concurrency, formatter, editor support. Until then, put these in a `.blood` file in the same package.
+
+**Not in the transpiler**: `open` (needs export lists), `newtype` method forwarding (needs types), `quote`/`$splice`, and everything from v1 onward in §4.
+
+**Build order**: span map and error remapping first, then lexer and layout, parser, emitter, commands.
+
+**Done when** — all met on stock 0.0.19
+* Every emitted example passes stock `blood check`: `examples/check.sh`.
+* A suite of deliberate mistakes points at the right `.mbl` line: `src/remap_tests.blood`, `src/translate_tests.blood`.
+* One real program of about 300 lines is written in it: `examples/ledger`.
+
+**How errors come back**: `blood check` decides whether the package passes. If not, one short `blood lsp` session supplies the refusals, because it reports exact ranges and the check's text only gives a start. **[tested]**
+
+---
+
+## 7. Repos & Workflow
+
+* **`~/Development/mlblood`** (this repo): transpiler, commands, grammar and examples, targeting stock `blood`.
+* **`~/Development/blood`** (`origin`: `arazorda/blood`, `upstream`: `anomalyco/blood`): the compiler fork for Option A, type-system work and prover/Lean experiments.
+  * Import each upstream release as a snapshot and keep fork changes modular.
+  * Report bugs and ideas as **Issues** on `anomalyco/blood`; land compiler work on `arazorda/blood`.

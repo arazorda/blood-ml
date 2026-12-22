@@ -1,0 +1,120 @@
+--- Totals per category, compared with their budgets.
+module ledger
+
+pub record Total
+  pub category : str
+  pub sum      : Money
+  pub count    : u64
+  pub limit    : Option Money = .None
+
+--- How a category is doing against its budget.
+pub data Verdict
+  = Unplanned
+  | Within { left : Money }
+  | Over { by : Money }
+  deriving Copy, Eq
+
+pub def Total.verdict(t : Total) -> Verdict =
+  case t.limit of
+    .None -> .Unplanned
+    .Some(limit) ->
+      let left = limit.cents - t.sum.size().cents
+      if left >= 0 then .Within { left = Money { cents = left } }
+      else .Over { by = Money { cents = -left } }
+
+pub record Report
+  pub totals : Vec Total = []
+  pub income : Money = ZERO
+  pub spent  : Money = ZERO
+
+pub def Report.record_line(mut r : Report, line : Line) =
+  case line of
+    .Blank -> ()
+    .Budget { category, limit } ->
+      let i = r.slot(category)
+      r.totals[i].limit = .Some(limit)
+    .Spent(e) ->
+      if e.amount.is_spending() then
+        let i = r.slot(e.category)
+        r.totals[i].sum = r.totals[i].sum.add(e.amount)
+        r.totals[i].count += 1
+        r.spent = r.spent.add(e.amount)
+      else
+        r.income = r.income.add(e.amount)
+
+--- Where `category` is in the totals, adding it when it's new.
+def Report.slot(mut r : Report, category : str) -> u64 =
+  for i in 0..r.totals.len()
+    if r.totals[i].category == category then return i
+  r.totals.push(Total { category = category.clone(), sum = ZERO, count = 0 })
+  r.totals.len() - 1
+
+pub def Report.balance(r : Report) -> Money = r.income.add(r.spent)
+
+--- The biggest spender first.
+pub def Report.ranked(r : Report) -> Vec Total =
+  let out = r.totals.clone()
+  out.sort_by(\(a, b) -> a.sum.cents.cmp(b.sum.cents))
+  out
+
+pub def Report.over_budget(r : Report) -> Vec str =
+  let over = r.ranked().filter(\t -> t.verdict() is .Over { .. })
+  over.map(\t -> t.category.clone())
+
+pub def Report.show_text(r : Report) -> str =
+  let out = ""
+  for t in r.ranked()
+    out.push("${pad(t.category, 10)}${pad_left(t.sum.show_plain(), 10)}  ${note_for(t)}\n")
+  out.push("${pad("income", 10)}${pad_left(r.income.show_plain(), 10)}\n")
+  out.push("${pad("balance", 10)}${pad_left(r.balance().show_plain(), 10)}\n")
+  out
+
+def note_for(t : Total) -> str =
+  case t.verdict() of
+    .Unplanned       -> "no budget"
+    .Within { left } -> "${left.show_plain()} left"
+    .Over { by }     -> "over by ${by.show_plain()}!"
+
+def pad(text : str, width : u64) -> str = "$text${spaces(width, text.len())}"
+
+def pad_left(text : str, width : u64) -> str = "${spaces(width, text.len())}$text"
+
+--- The gap that brings `used` characters up to `width`.
+def spaces(width, used : u64) -> str =
+  let out = ""
+  let left = if width > used then width - used else 0
+  while left > 0
+    out.push(" ")
+    left -= 1
+  out
+
+--- Runs `f` on each total.
+pub def each_total(r : Report, f : Total -> () fails e)
+  fails e
+=
+  for t in r.totals
+    f(t)?
+
+def sample() -> Report
+  fails LineError
+=
+  let r = Report {}
+  for text in ["budget food 50", "2026-01-01 food -20", "2026-01-02 food -40.50", "2026-01-03 pay +100"]
+    r.record_line(parse_line(text)?)
+  r
+
+test "totals add up" =
+  let r = sample()?
+  assert r.spent.cents == -6050
+  assert r.balance().cents == 3950
+  assert r.totals.len() == 1 and r.totals[0].count == 2
+
+test "a category over its budget is named" =
+  let r = sample()?
+  assert r.over_budget() == ["food"]
+  assert r.totals[0].verdict() == .Over { by = Money { cents = 1050 } }
+
+test "a callback's error reaches the caller" =
+  let r = sample()?
+  let stopped = try each_total(r, \t -> fail LineError.TooShort)
+  assert stopped is .Err(.TooShort)

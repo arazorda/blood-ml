@@ -1,0 +1,141 @@
+/// Positions and wording carried back from Blood.
+namespace mlblood
+
+priv fn sample() -> Made fails { NotFound } {
+    let src = "module shop\n\ndef add(a, b : u64) -> u64 =\n  a + b\n"
+    match translate_one("src/a.mbl", src, "src/generated/a.blood") { .Ok(m) => m, .Err(_) => fail NotFound {} }
+}
+
+test "a generated place becomes the source's" {
+    let m = sample()?
+    let line = place_of(m.text, m.text.find("a + b")?).line
+    let made: Vec<Made> = [move m]
+    assert rewrite_places("trap at src/generated/a.blood:$line:9: overflow", made) == "trap at src/a.mbl:4:7: overflow"
+    assert rewrite_places("trap at src/generated/a.blood:$line: overflow", made) == "trap at src/a.mbl:4: overflow"
+    assert rewrite_places("src/other.blood:4:9 is untouched", made) == "src/other.blood:4:9 is untouched"
+}
+
+test "types are shown as the file would write them" {
+    let known: Vec<Known> = [Known { full: "std.sys.Fs", short: "Fs" }, Known { full: "shop", short: "" }]
+    assert ml_type(known, "std.Vec<std.Option<u64>>") == "Vec (Option u64)"
+    assert ml_type(known, "std.Map<str, (u64, bool)>") == "Map str (u64, bool)"
+    assert ml_type(known, "std.sys.Fs") == "Fs"
+    assert ml_type(known, "shop.Percent") == "Percent"
+    assert ml_type(known, "(u64) -> str") == "(u64) -> str"
+}
+
+test "only the server's last word on a file counts" {
+    let old = "{\"params\":{\"uri\":\"file:///a\",\"diagnostics\":[{\"range\":{\"start\":{\"line\":2,\"character\":4},\"end\":{\"line\":2,\"character\":5}},\"code\":\"x\",\"message\":\"rejected x: no\\nhint: yes\"}]}}"
+    let clear = "{\"params\":{\"uri\":\"file:///a\",\"diagnostics\":[]}}"
+    let first = "Content-Length: ${old.len()}\r\n\r\n$old"
+    let found = problems(first)
+    assert found.len() == 1
+    assert found[0].line == 2 && found[0].col == 4
+    assert found[0].refusal.message == "no" && found[0].refusal.hint == "hint: yes"
+    assert problems("${first}Content-Length: ${clear.len()}\r\n\r\n$clear").len() == 0
+}
+
+/// Deliberate mistakes. `-- !` marks the line Blood's refusal must land on, with words it must hold.
+priv const MISTAKES: str = r#"module oops
+
+import std.sys (Fs)
+import std.num (parse_u64)
+
+pub type Percent = u64 where self <= 100
+
+def want(p : Percent) -> u64 = p
+
+def unproved(n : u64) -> u64 =
+  let m = n
+  want(m) -- ! might not be a `Percent`
+
+def broken_rule() -> u64 =
+  want(200) -- ! breaks a rule
+
+def no_needs() -> str =
+  Fs.read_text("x") ?? "" -- ! this needs `Fs`
+
+def unhandled(s : str) -> u64 =
+  parse_u64(s) -- ! `parse_u64` can fail with
+
+def undeclared(s : str) -> u64 =
+  let n = s |> parse_u64? -- ! which the function doesn't say
+  n + 1
+
+def wrong_type(xs : Vec u64) -> Option str =
+  .Some(xs) -- ! should be `str`, but it is `Vec u64`
+
+def not_mut(xs : Vec u64) =
+  xs.push(1) -- ! only borrowed
+
+def no_method(xs : Vec u64) -> u64 =
+  xs.nope() -- ! no method `.nope` on `Vec u64`
+
+def moved(xs : Vec u64) -> u64 =
+  let ys = xs.clone()
+  let zs = move ys
+  ys.len() -- ! use of moved value `ys`
+
+def missing(o : Option u64) -> u64 =
+  case o of -- ! misses `.None`
+    .Some(x) -> x
+
+def given_away(x : a) -> a =
+  x -- ! `x` is only borrowed here
+
+def in_a_hole(n : u64) -> str =
+  "$n and ${want(n)}" -- ! might not be
+
+def in_a_loop(n : u64) -> u64 =
+  loop go(i = 0) = -- ! should be `u64`, but it is `str`
+    if i > n then
+      "done"
+    else
+      go(i + 1)
+"#
+
+/// A name nobody defined stops Blood before it looks at anything else, so it gets its own file.
+priv const UNKNOWN: str = r#"module oops
+
+def f(x : u64) -> u64 =
+  let y = x
+  foo(y) -- ! `foo` isn't defined here
+
+def g(x : Bogus) -> u64 = 1 -- ! `Bogus` isn't defined here
+"#
+
+/// Every marked line of `src` without its refusal, and every refusal without its mark.
+priv fn misplaced(src: str) -> Vec<str> needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError, std.Malformed, Occupied } {
+    let dir = std.r#test.TempDir.new()?
+    let problem: Vec<str> = []
+    {
+        defer dir.close_quiet()
+        let root = std.sys.Fs.resolve(dir.path())?
+        std.sys.write_text("$root/package.blood", "Package { name: \"oops\" }\n")?
+        std.sys.write_text("$root/a.mbl", src)?
+        let p = Package { root, src: "" }
+        let b = translate(p)?
+        for c in b.complaints { problem.push(c.clone()) }
+        write_build(p, b)?
+        let shown = refusals(p, b.made)?
+        let marks: u64 = 0
+        let number: u64 = 0
+        for line in src.split("\n") {
+            number += 1
+            let at = line.find("-- ! ") ?? continue
+            marks += 1
+            let hit = false
+            for s in shown { if s.contains("a.mbl:$number:") && s.contains(line[at + 5..line.len()]) { hit = true } }
+            if !hit { problem.push("line $number: $line") }
+        }
+        if shown.len() != marks { for s in shown { problem.push(s.clone()) } }
+    }
+    problem
+}
+
+test "Blood's refusals land on the .mbl line that caused them" {
+    provide { std.sys.Host } {
+        assert std.text.join(misplaced(MISTAKES)?, "\n") == ""
+        assert std.text.join(misplaced(UNKNOWN)?, "\n") == ""
+    }
+}

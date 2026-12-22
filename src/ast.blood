@@ -1,0 +1,158 @@
+/// The mlblood syntax tree. Nodes live in flat arenas and name their children by id.
+/// Nothing here mirrors the Blood compiler's own `Surface`: only `emit` knows the target.
+namespace mlblood
+
+@derive(Copy, Eq) pub struct ExprId { pub raw: u64 }
+@derive(Copy, Eq) pub struct TypeId { pub raw: u64 }
+@derive(Copy, Eq) pub struct PatId { pub raw: u64 }
+
+/// How a value is handed over: borrowed, borrowed for writing, or given away.
+@derive(Copy, Eq) pub enum Access { Read, Mut, Move }
+
+/// A name and where it is written.
+pub struct Name { pub text: str, pub span: Span }
+
+pub struct Ast {
+    pub exprs: Vec<Expr> = []
+    pub types: Vec<Type> = []
+    pub pats: Vec<Pat> = []
+}
+
+pub struct Expr { pub span: Span, pub kind: ExprKind }
+pub struct Type { pub span: Span, pub kind: TypeKind }
+pub struct Pat { pub span: Span, pub kind: PatKind }
+
+pub fn Ast.expr(mut a: Ast, span: Span, move kind: ExprKind) -> ExprId {
+    a.exprs.push(Expr { span, kind })
+    ExprId { raw: a.exprs.len() - 1 }
+}
+pub fn Ast.ty(mut a: Ast, span: Span, move kind: TypeKind) -> TypeId {
+    a.types.push(Type { span, kind })
+    TypeId { raw: a.types.len() - 1 }
+}
+pub fn Ast.pat(mut a: Ast, span: Span, move kind: PatKind) -> PatId {
+    a.pats.push(Pat { span, kind })
+    PatId { raw: a.pats.len() - 1 }
+}
+
+pub enum TypeKind {
+    /// `Vec a`, `std.sys.Fd`, or the type variable `a`.
+    Path { name: str, args: Vec<TypeId> }
+    Unit
+    Tuple { items: Vec<TypeId> }
+    Slice { elem: TypeId }
+    Array { elem: TypeId, len: str }
+    View { elem: TypeId }
+    Fn { params: Vec<FnInput>, ret: TypeId, fails: Vec<TypeId> }
+}
+@derive(Copy) pub struct FnInput { pub access: Access, pub ty: TypeId }
+
+pub enum StrPart {
+    /// Source text between holes, escapes and all.
+    Text { raw: str }
+    /// `$name`
+    Name { name: str }
+    /// `${ expr }`
+    Hole { expr: ExprId }
+}
+
+pub enum ExprKind {
+    /// A number, character, `true` or `false`, as written.
+    Lit { text: str }
+    Str { parts: Vec<StrPart> }
+    Unit
+    Name { name: str }
+    /// `.Some`: the type comes from context.
+    Variant { name: str }
+    Field { base: ExprId, name: str }
+    Call { callee: ExprId, args: Vec<Arg> }
+    Index { base: ExprId, index: ExprId }
+    Slice { base: ExprId, lo: Option<ExprId>, hi: Option<ExprId> }
+    /// `Line { sku = "tea", ..old }`
+    Construct { head: ExprId, fields: Vec<FieldInit>, rest: Option<ExprId> }
+    List { items: Vec<ExprId> }
+    Tuple { items: Vec<ExprId> }
+    Unary { op: str, operand: ExprId }
+    Binary { op: str, lhs: ExprId, rhs: ExprId }
+    Default { value: ExprId, fallback: ExprId }
+    Pipe { value: ExprId, into: ExprId }
+    Is { value: ExprId, pat: PatId }
+    /// Postfix `?`.
+    Propagate { operand: ExprId }
+    Move { operand: ExprId }
+    Lambda { params: Vec<LambdaParam>, body: ExprId }
+    If { cond: ExprId, then_: ExprId, else_: Option<ExprId> }
+    Case { subject: ExprId, arms: Vec<Arm> }
+    Block { stmts: Vec<ExprId> }
+    Let { pat: PatId, ty: Option<TypeId>, value: ExprId, otherwise: Option<ExprId> }
+    /// `op` is `=`, `+=` and so on.
+    Assign { place: ExprId, op: str, value: ExprId }
+    For { access: Access, pat: PatId, start: ExprId, end: Option<ExprId>, inclusive: bool, body: ExprId }
+    While { cond: ExprId, body: ExprId }
+    /// `loop go(i = 0) = ..`
+    Loop { name: Name, state: Vec<LoopVar>, body: ExprId }
+    Break
+    Continue
+    Return { value: Option<ExprId> }
+    Fail { value: ExprId }
+    Assert { cond: ExprId }
+    Defer { on_failure: bool, action: ExprId }
+    Provide { layers: Vec<ExprId>, body: ExprId }
+    TryCatch { body: ExprId, arms: Vec<Arm> }
+    /// `try f()` with no `catch`: the failure kept as a `Result`.
+    TryResult { operand: ExprId }
+    /// `rethrow`, the whole body of a `catch` arm.
+    Rethrow
+}
+@derive(Copy) pub struct Arg { pub access: Access, pub value: ExprId }
+pub struct FieldInit { pub name: Name, pub value: Option<ExprId> }
+pub struct LambdaParam { pub name: Name, pub access: Access, pub ty: Option<TypeId> }
+pub struct LoopVar { pub name: Name, pub ty: Option<TypeId>, pub value: ExprId }
+@derive(Copy) pub struct Arm { pub pat: PatId, pub guard: Option<ExprId>, pub body: ExprId }
+
+pub enum PatKind {
+    Wild
+    /// A lowercase name binds; an uppercase one names a constant or variant.
+    Name { name: str }
+    Lit { text: str }
+    Tuple { items: Vec<PatId> }
+    Or { alts: Vec<PatId> }
+    /// `.Some(x)` or `Shape.Circle(r)`; `items` is empty for a bare variant.
+    Variant { path: str, items: Vec<PatId> }
+    /// `.Paid { at, by = who, .. }`
+    Record { path: str, fields: Vec<PatField>, rest: bool }
+}
+pub struct PatField { pub name: Name, pub pat: Option<PatId> }
+
+pub struct Item { pub docs: Vec<str>, pub public: bool, pub span: Span, pub kind: ItemKind }
+pub enum ItemKind {
+    Refined { name: Name, base: TypeId, rule: ExprId }
+    Record { name: Name, linear_: bool, params: Vec<str>, fields: Vec<FieldDecl>, deriving_: Vec<TypeId> }
+    Data { name: Name, linear_: bool, params: Vec<str>, variants: Vec<VariantDecl>, deriving_: Vec<TypeId> }
+    Const { name: Name, ty: TypeId, value: ExprId }
+    Def { sig: Signature, body: ExprId }
+    Test { title: str, body: ExprId }
+}
+pub struct FieldDecl { pub docs: Vec<str>, pub public: bool, pub name: Name, pub ty: TypeId, pub default: Option<ExprId> }
+pub struct VariantDecl { pub docs: Vec<str>, pub name: Name, pub shape: VariantShape }
+pub enum VariantShape { Bare, Items { types: Vec<TypeId> }, Fields { fields: Vec<FieldDecl> } }
+pub struct Param { pub name: Name, pub access: Access, pub ty: TypeId, pub default: Option<ExprId> }
+/// `given Ord a`
+pub struct Given { pub bound: TypeId, pub var_: str }
+pub struct Signature {
+    pub name: Name
+    pub params: Vec<Param>
+    pub ret: Option<TypeId>
+    pub given_: Vec<Given>
+    /// Type variables that may hold linear values: `allows linear a`.
+    pub linear_vars: Vec<str>
+    pub needs_: Vec<TypeId>
+    pub fails_: Vec<TypeId>
+    pub requires_: Vec<ExprId>
+    pub ensures_: Vec<ExprId>
+}
+
+/// `import std.sys (Fs, IoError as Io)` or `import std.sys as sys`: `alias` stands for `path`.
+pub struct Import { pub alias: Name, pub path: str }
+
+pub struct Module { pub name: Name, pub imports: Vec<Import>, pub items: Vec<Item>, pub ast: Ast }

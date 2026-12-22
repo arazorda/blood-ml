@@ -1,0 +1,2 @@
+/// Every v0.1 form at least once, with tests that they mean what they should.
+Package { name: "forms" }

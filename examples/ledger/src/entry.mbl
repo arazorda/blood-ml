@@ -1,0 +1,100 @@
+--- One line of the ledger file: an entry, a budget, or nothing.
+module ledger
+
+import std.num (parse_u64)
+
+pub type Month = u64 where self >= 1 and self <= 12
+pub type Day = u64 where self >= 1 and self <= 31
+
+pub record Date
+  pub year  : u64
+  pub month : Month
+  pub day   : Day
+  deriving Copy, Eq
+
+pub record Entry
+  pub date     : Date
+  pub category : str
+  pub amount   : Money
+  pub note     : str = ""
+
+--- What one line of the file says.
+pub data Line
+  = Blank
+  | Spent(Entry)
+  | Budget { category : str, limit : Money }
+
+pub data LineError
+  = BadDate { text : str }
+  | BadAmount { text : str }
+  | TooShort
+  deriving Eq
+
+pub def LineError.explain(e : LineError) -> str =
+  case e of
+    .BadDate { text }   -> "`$text` isn't a date like 2026-01-31"
+    .BadAmount { text } -> "`$text` isn't an amount like -12.50"
+    .TooShort           -> "expected a date, a category and an amount"
+
+pub def parse_line(text : str) -> Line
+  fails LineError
+=
+  let line = text.trim()
+  if line.is_empty() or line.starts_with("#") then return .Blank
+  let words = words_of(line)
+  if words.len() < 3 then fail LineError.TooShort
+  if words[0] == "budget" then
+    let limit = amount_of(words[2])?
+    return .Budget { category = words[1].clone(), limit }
+  let date = parse_date(words[0])?
+  let amount = amount_of(words[2])?
+  .Spent(Entry { date, category = words[1].clone(), amount, note = rest_of(words, 3) })
+
+def amount_of(word : str) -> Money
+  fails LineError
+=
+  parse_money(word) ?? fail LineError.BadAmount { text = word.clone() }
+
+def words_of(line : str) -> Vec str =
+  let out : Vec str = []
+  for word in line.split(" ")
+    if not word.is_empty() then out.push("$word")
+  out
+
+def rest_of(words : Vec str, from : u64) -> str =
+  loop go(i = from, out = "") =
+    if i >= words.len() then out
+    else if out.is_empty() then go(i + 1, words[i].clone())
+    else go(i + 1, "$out ${words[i]}")
+
+pub def parse_date(text : str) -> Date
+  fails LineError
+=
+  let parts = text.split("-")
+  if parts.len() != 3 then fail LineError.BadDate { text = text.clone() }
+  let year = parse_u64(parts[0]) ?? 0
+  let month = parse_u64(parts[1]) ?? 0
+  let day = parse_u64(parts[2]) ?? 0
+  -- The checks below are what let `month` and `day` be a `Month` and a `Day`.
+  if month >= 1 and month <= 12 and day >= 1 and day <= 31 then
+    Date { year, month, day }
+  else
+    fail LineError.BadDate { text = text.clone() }
+
+test "a full line becomes an entry" =
+  case parse_line("2026-01-09  food  -18.25  lunch with Ana")? of
+    .Spent(e) ->
+      assert e.date == Date { year = 2026, month = 1, day = 9 }
+      assert e.category == "food"
+      assert e.amount.cents == -1825
+      assert e.note == "lunch with Ana"
+    _ -> assert false
+
+test "comments and blank lines say nothing" =
+  assert parse_line("   ")? is .Blank
+  assert parse_line("# hello")? is .Blank
+
+test "bad lines say why" =
+  assert (try parse_line("2026-13-01 food -1")) is .Err(.BadDate { text = "2026-13-01" })
+  assert (try parse_line("2026-01-01 food lots")) is .Err(.BadAmount { .. })
+  assert (try parse_line("2026-01-01 food")) is .Err(.TooShort)

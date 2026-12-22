@@ -1,0 +1,71 @@
+module shop.cart
+
+import std.sys (Fs, IoError, MemFs, write_text)
+import std.num (parse_u64)
+
+pub type Percent = u64 where self <= 100
+
+pub data Status
+  = Open
+  | Paid { at : u64 }
+  deriving Copy, Eq
+
+pub record Line
+  pub sku   : str
+  pub price : u64
+  pub qty   : u64 = 1
+
+pub def describe(status : Status) -> str =
+  case status of
+    .Open        -> "open"
+    .Paid { at } -> "paid at ${at}"
+
+pub def page_size() -> u64
+  needs Fs
+=
+  let text = Fs.read_text("page_size.txt") ?? ""
+  text.trim() |> parse_u64 ?? 25
+
+pub def discount(price : u64, off : Percent) -> u64
+  ensures result <= price
+=
+  price - price * off / 100
+
+pub def write_line(path, line : str)
+  needs Fs
+  fails IoError
+=
+  let fd = Fs.open(path, .Truncate)?
+  defer Fs.close_quiet(move fd)
+  Fs.write_all(fd, line)?
+
+pub def expensive(lines : Vec Line) -> Vec Line =
+  lines.filter(\line -> line.price > 100)
+
+pub def sum_to(n : u64) -> u64 =
+  loop go(i = 0, acc = 0) =
+    if i > n then acc else go(i + 1, acc + i)
+
+pub def each(xs : Vec a, f : a -> b fails e) -> Vec b
+  fails e
+=
+  let out : Vec b = []
+  for x in xs
+    out.push(f(x)?)
+  out
+
+pub def sort(mut xs : Vec a)
+  given Ord a
+=
+  xs.sort()
+
+pub def pass_on(move x : a) -> a
+  allows linear a
+= x
+
+test "page size comes from the file" =
+  provide MemFs
+    write_text("page_size.txt", "50\n")?
+    assert page_size() == 50
+
+pub def main() -> () = ()

@@ -1,0 +1,67 @@
+/// The command line.
+namespace mlblood
+
+priv const USAGE: str = "usage: mlblood check | test [blood test flags] | run [blood run flags] [-- args]\n\nTurns every .mbl file of this package into Blood under generated/, then runs `blood` on it.\nErrors point at the .mbl files.\n"
+
+pub fn main() -> () {
+    provide { std.sys.Host } {
+        let code = try { command(std.os.args())? } catch {
+            std.sys.IoError { kind, path } => {
+                complain(if path == "blood" { "mlblood: can't start `blood`; install it, or add its folder (usually ~/.blood/bin) to PATH\n" } else { "mlblood: $path: ${kind.message()}\n" })
+                1
+            }
+            std.Malformed { .. } => { complain("mlblood: a source file isn't valid UTF-8\n"); 1 }
+            Occupied { path } => { complain("mlblood: $path wasn't made by mlblood, so it was left alone; move it out of the generated folder\n"); 1 }
+        }
+        std.sys.Process.exit(code)
+    }
+}
+
+priv fn complain(s: str) needs { std.sys.Stdio } { std.sys.Stdio.write_err_bytes(s) ?? () }
+
+pub fn command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, Occupied } {
+    let verb = if args.len() > 0 { args[0].clone() } else { "" }
+    if verb != "check" && verb != "test" && verb != "run" {
+        complain(USAGE)
+        return if verb == "help" || verb == "--help" { 0 } else { 2 }
+    }
+    let p = match find_package(".")? {
+        .Some(p) => p
+        .None => { complain("mlblood: no package.blood here or above; `blood new NAME` makes one\n"); return 2 }
+    }
+    let b = translate(p)?
+    if !b.complaints.is_empty() { complain(std.text.join(b.complaints, "\n")); return 1 }
+    write_build(p, b)?
+
+    let checked = blood(p, ["--all-errors", "check"])?
+    if exit_code(checked.status) != 0 {
+        let report = "${checked.stdout}${checked.stderr}"
+        let shown = refusals(p, b.made)?
+        for h in move hand_written(report, b.made) { shown.push(h) }
+        // Never fail silently: if nothing could be placed, show what `blood` said.
+        if shown.is_empty() { shown.push(rewrite_places(report, b.made)) }
+        complain(std.text.join(shown, "\n"))
+        return 1
+    }
+    if verb == "check" {
+        std.sys.Stdio.write_out("ok: ${b.made.len()} file${if b.made.len() == 1 { "" } else { "s" }}\n")?
+        return 0
+    }
+    if verb == "test" {
+        let ran = blood(p, args)?
+        std.sys.Stdio.write_out(rewrite_places(ran.stdout, b.made))?
+        complain(rewrite_places(ran.stderr, b.made))
+        return exit_code(ran.status)
+    }
+    let argv: Vec<std.bytes.Bytes> = [bytes_of("blood")]
+    for w in args { argv.push(bytes_of(w)) }
+    exit_code(std.sys.run_raw_inherit(std.sys.RawCommand { argv, cwd: p.root.clone() }, std.sys.SpawnOptions {
+        stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: false
+    })?)
+}
+priv fn bytes_of(s: str) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_str(s)
+    b
+}
+

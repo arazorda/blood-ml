@@ -1,0 +1,187 @@
+/// Definitions as Blood.
+namespace mlblood
+
+pub fn Emitter.item(mut o: Emitter, a: Ast, it: Item) {
+    o.put("\n")
+    let lo = o.text.len()
+    o.docs(it.docs)
+    match it.kind {
+        .Refined { name, base, rule } => {
+            o.put("${vis(it.public)}type ")
+            o.named(name)
+            o.put(" = ")
+            o.ty(a, base)
+            o.put(" where ")
+            o.bind("self")
+            o.expr(a, rule)
+            o.unbind(1)
+            o.mark(lo, name.span)
+        }
+        .Record { name, linear_, params, fields, deriving_ } => {
+            o.head(a, it.public, linear_, "struct", name, params, deriving_)
+            if fields.len() == 0 { o.put(" {}") } else {
+                o.put(" {")
+                for f in fields {
+                    o.put("\n    ")
+                    for d in f.docs { o.put("/// $d\n    ") }
+                    o.put(if f.public { "pub " } else { "priv " })
+                    o.field(a, f)
+                }
+                o.put("\n}")
+            }
+            o.mark(lo, name.span)
+        }
+        .Data { name, linear_, params, variants, deriving_ } => {
+            o.head(a, it.public, linear_, "enum", name, params, deriving_)
+            o.put(" {")
+            for v in variants {
+                o.put("\n    ")
+                for d in v.docs { o.put("/// $d\n    ") }
+                o.named(v.name)
+                match v.shape {
+                    .Bare => ()
+                    .Items { types } => {
+                        o.put("(")
+                        for i in 0..types.len() { if i > 0 { o.put(", ") }; o.ty(a, types[i]) }
+                        o.put(")")
+                    }
+                    .Fields { fields } => {
+                        o.put(" { ")
+                        for i in 0..fields.len() { if i > 0 { o.put(", ") }; o.field(a, fields[i]) }
+                        o.put(" }")
+                    }
+                }
+            }
+            o.put("\n}")
+            o.mark(lo, name.span)
+        }
+        .Const { name, ty, value } => {
+            o.put("${vis(it.public)}const ")
+            o.named(name)
+            o.put(": ")
+            o.ty(a, ty)
+            o.put(" = ")
+            o.expr(a, value)
+            o.mark(lo, name.span)
+        }
+        .Def { sig, body } => {
+            o.put("${vis(it.public)}fn ")
+            o.signature(a, sig)
+            o.put(" ")
+            o.body(a, body, .None, true)
+            o.unbind(sig.params.len())
+            o.mark(lo, sig.name.span)
+        }
+        .Test { title, body } => {
+            o.put("test $title ")
+            o.body(a, body, .None, true)
+            o.mark(lo, it.span)
+        }
+    }
+    o.put("\n")
+}
+
+/// Blood treats an unmarked definition as public, so mlblood marks both kinds.
+priv fn vis(public: bool) -> str { if public { "pub " } else { "priv " } }
+
+priv fn Emitter.head(mut o: Emitter, a: Ast, public: bool, linear_: bool, word: str, name: Name, params: Vec<str>, deriving_: Vec<TypeId>) {
+    if deriving_.len() > 0 {
+        o.put("@derive(")
+        for i in 0..deriving_.len() { if i > 0 { o.put(", ") }; o.ty(a, deriving_[i]) }
+        o.put(")\n")
+    }
+    o.put("${vis(public)}${if linear_ { "linear " } else { "" }}$word ")
+    o.named(name)
+    if params.len() > 0 { o.put("<${std.text.join(params, ", ")}>") }
+}
+priv fn Emitter.field(mut o: Emitter, a: Ast, f: FieldDecl) {
+    o.named(f.name)
+    o.put(": ")
+    o.ty(a, f.ty)
+    if f.default is .Some(d) { o.put(" = "); o.expr(a, d) }
+}
+
+priv fn Emitter.signature(mut o: Emitter, a: Ast, sig: Signature) {
+    let lo = o.text.len()
+    o.put(o.def_name(sig.name.text))
+    o.mark(lo, sig.name.span)
+    let vars: Vec<str> = []
+    for p in sig.params { type_vars(a, p.ty, mut vars) }
+    if sig.ret is .Some(r) { type_vars(a, r, mut vars) }
+    for g in sig.given_ {
+        if !vars.contains(g.var_) { o.errors.push(bad(a.types[g.bound.raw].span, "`${g.var_}` isn't used in this function's types", "")) }
+    }
+    if vars.len() > 0 {
+        o.put("<")
+        for i in 0..vars.len() {
+            if i > 0 { o.put(", ") }
+            o.put(vars[i])
+            let sep = ": "
+            for g in sig.given_ { if g.var_ == vars[i] { o.put(sep); o.ty(a, g.bound); sep = " + " } }
+            if sig.linear_vars.contains(vars[i]) { o.put(sep); o.put("?Discard") }
+        }
+        o.put(">")
+    }
+    o.put("(")
+    for i in 0..sig.params.len() {
+        let p = sig.params[i]
+        if i > 0 { o.put(", ") }
+        o.put(access_word(p.access))
+        o.named(p.name)
+        o.put(": ")
+        o.ty(a, p.ty)
+        if p.default is .Some(d) { o.put(" = "); o.expr(a, d) }
+    }
+    o.put(")")
+    for p in sig.params { o.bind_always(p.name.text) }
+    if sig.ret is .Some(r) { o.put(" -> "); o.ty(a, r) }
+    if sig.needs_.len() > 0 {
+        o.put(" needs { ")
+        for i in 0..sig.needs_.len() { if i > 0 { o.put(", ") }; o.ty(a, sig.needs_[i]) }
+        o.put(" }")
+    }
+    if sig.fails_.len() == 1 && a.types[sig.fails_[0].raw].kind is .Path { name, .. } && is_type_var(name) {
+        o.put(" fails E")
+    } else if sig.fails_.len() > 0 {
+        o.put(" fails { ")
+        for i in 0..sig.fails_.len() { if i > 0 { o.put(", ") }; o.error_ty(a, sig.fails_[i]) }
+        o.put(" }")
+    }
+    if sig.requires_.len() > 0 { o.put(" requires "); o.all_of(a, sig.requires_) }
+    if sig.ensures_.len() > 0 {
+        o.put(" ensures { result => ")
+        o.bind("result")
+        o.all_of(a, sig.ensures_)
+        o.unbind(1)
+        o.put(" }")
+    }
+}
+/// `Line.total` keeps its owner; an imported owner is spelled in full.
+priv fn Emitter.def_name(o: Emitter, name: str) -> str { if name.contains(".") { o.type_path(name) } else { escape_name(name) } }
+
+priv fn Emitter.all_of(mut o: Emitter, a: Ast, rules: Vec<ExprId>) {
+    if rules.len() == 1 { o.header(a, rules[0]); return }
+    for i in 0..rules.len() {
+        if i > 0 { o.put(" && ") }
+        o.put("(")
+        o.expr(a, rules[i])
+        o.put(")")
+    }
+}
+
+/// Adds the type variables in `id` to `out`, in reading order. A callback's `fails e` isn't one.
+priv fn type_vars(a: Ast, id: TypeId, mut out: Vec<str>) {
+    match a.types[id.raw].kind {
+        .Path { name, args } => {
+            if is_type_var(name) && !out.contains(name) { out.push(name.clone()) }
+            for x in args { type_vars(a, x, mut out) }
+        }
+        .Unit => ()
+        .Tuple { items } => for x in items { type_vars(a, x, mut out) }
+        .Slice { elem } | .Array { elem, .. } | .View { elem } => type_vars(a, elem, mut out)
+        .Fn { params, ret, .. } => {
+            for x in params { type_vars(a, x.ty, mut out) }
+            type_vars(a, ret, mut out)
+        }
+    }
+}

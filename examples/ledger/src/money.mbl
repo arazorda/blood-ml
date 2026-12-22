@@ -1,0 +1,74 @@
+--- Amounts of money, kept as whole cents so that sums are exact.
+module ledger
+
+--- Cents. Negative means money going out.
+pub record Money
+  pub cents : i64
+  deriving Copy, Eq, Ord
+
+pub const ZERO : Money = Money { cents = 0 }
+
+pub def Money.add(a, b : Money) -> Money = Money { cents = a.cents + b.cents }
+
+pub def Money.size(m : Money) -> Money
+  ensures result.cents >= 0
+=
+  Money { cents = if m.cents < 0 then -m.cents else m.cents }
+
+pub def Money.is_spending(m : Money) -> bool = m.cents < 0
+
+--- `-42.50`, always with two decimals.
+pub def Money.show_plain(m : Money) -> str =
+  let whole = m.size().cents / 100
+  let rest = m.size().cents % 100
+  let sign = if m.is_spending() then "-" else ""
+  let gap = if rest < 10 then "0" else ""
+  "$sign$whole.$gap$rest"
+
+pub data MoneyError
+  = Empty
+  | TooPrecise
+  | NotANumber { text : str }
+  deriving Eq
+
+--- Reads `12`, `12.5`, `+12.50` or `-12.50`.
+pub def parse_money(text : str) -> Money
+  fails MoneyError
+=
+  let negative = text.starts_with("-")
+  let digits = if negative or text.starts_with("+") then text[1..].clone() else text.clone()
+  if digits.is_empty() then fail MoneyError.Empty
+  let dot = digits.find(".") ?? digits.len()
+  let whole = parse_part(digits[0..dot].clone())?
+  let rest = if dot < digits.len() then cents_after(digits[dot + 1..].clone())? else 0
+  let total = whole * 100 + rest
+  Money { cents = if negative then -total else total }
+
+def cents_after(text : str) -> i64
+  fails MoneyError
+=
+  case text.len() of
+    0 -> 0
+    1 -> parse_part(text)? * 10
+    2 -> parse_part(text)?
+    _ -> fail MoneyError.TooPrecise
+
+--- Digits only: a sign here would mean text such as `1.-5`.
+def parse_part(text : str) -> i64
+  fails MoneyError
+=
+  let clean = loop go(i = 0) =
+    if i == text.len() then true
+    else if text.byte(i) < '0' or text.byte(i) > '9' then false
+    else go(i + 1)
+  if not clean then fail MoneyError.NotANumber { text = text.clone() }
+  std.num.parse_i64(text) ?? fail MoneyError.NotANumber { text = text.clone() }
+
+test "money reads and prints" =
+  assert parse_money("-42.5")?.show_plain() == "-42.50"
+  assert parse_money("+7")? == Money { cents = 700 }
+  assert parse_money("0.05")?.show_plain() == "0.05"
+
+test "bad money is refused" =
+  for text in ["", "-", "1.234", "1.-5", "ten"]
+    assert (try parse_money(text)) is .Err(_)
