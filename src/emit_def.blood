@@ -19,6 +19,8 @@ pub struct Helper {
     pub full: str
     /// The outer parameters it reads, itself or through other helpers.
     pub reads: Vec<str>
+    /// Those of them that it might change.
+    pub changes: Vec<str>
     pub calls: Vec<str>
     pub inputs: Vec<(str, Access)>
     pub fails_: bool
@@ -54,7 +56,7 @@ priv fn Emitter.plan_helpers(mut o: Emitter, a: Ast, sig: Signature, body: Optio
         while o.defines(full) { full.push("_") }
         o.names.defs.push("${o.home}.$full")
         o.helpers.push(Helper {
-            name: h.sig.name.text.clone(), full, reads: [], calls: []
+            name: h.sig.name.text.clone(), full, reads: [], changes: [], calls: []
             inputs: [ (p.name.text.clone(), p.access) for p in h.sig.params ], fails_: h.sig.fails_.len() > 0
         })
     }
@@ -64,12 +66,14 @@ priv fn Emitter.plan_helpers(mut o: Emitter, a: Ast, sig: Signature, body: Optio
         o.scope = hidden.clone()
         for p in sig.params { o.scope.push(Bound { name: p.name.text.clone(), kind: .Outer }) }
         o.seen = []
+        o.changed = []
         o.called = []
         for p in helpers[k].sig.params { if p.default is .Some(d) { o.expr(a, d) }; o.bind_always(p.name.text) }
         for r in helpers[k].sig.requires_ { o.expr(a, r) }
         for r in helpers[k].sig.ensures_ { o.expr(a, r) }
         if helpers[k].body is .Some(b) { o.braces(a, b) }
         o.helpers[k].reads = [ p.name.text.clone() for p in sig.params if o.seen.contains(p.name.text) ]
+        o.helpers[k].changes = [ n.clone() for n in o.changed if o.changeable.contains(n) ]
         o.helpers[k].calls = o.called.clone()
         o.text = o.text[0..text].clone()
         o.segs.truncate(segs)
@@ -80,12 +84,20 @@ priv fn Emitter.plan_helpers(mut o: Emitter, a: Ast, sig: Signature, body: Optio
     o.scope = move kept
     hidden
 }
-/// Gives every helper the reads of those it calls, until nothing changes.
+/// Gives every helper the reads and changes of those it calls, until nothing is new.
 priv fn Emitter.share_reads(mut o: Emitter, sig: Signature, helpers: Vec<Member>) {
     for _ in 0..helpers.len() {
         for k in 0..helpers.len() {
             let more = o.helpers[k].reads.clone()
-            for c in o.helpers[k].calls { for h in o.helpers { if h.name == c { for r in h.reads { if !more.contains(r) { more.push(r.clone()) } } } } }
+            let changes = o.helpers[k].changes.clone()
+            for c in o.helpers[k].calls {
+                for h in o.helpers {
+                    if h.name != c { continue }
+                    for r in h.reads { if !more.contains(r) { more.push(r.clone()) } }
+                    for r in h.changes { if !changes.contains(r) { changes.push(r.clone()) } }
+                }
+            }
+            o.helpers[k].changes = changes
             o.helpers[k].reads = [ p.name.text.clone() for p in sig.params if more.contains(p.name.text) ]
         }
     }
@@ -146,7 +158,7 @@ priv fn Emitter.write_helpers(mut o: Emitter, a: Ast, outer: Signature, helpers:
 priv fn Emitter.whole_signature(o: Emitter, outer: Signature, own: Signature, k: u64, around: Around) -> Signature {
     let s = own.clone()
     s.name = Name { text: o.helpers[k].full.clone(), span: own.name.span }
-    s.params = [ Param { name: p.name.clone(), access: lent(p.access), ty: p.ty, default: .None } for p in outer.params if o.helpers[k].reads.contains(p.name.text) ]
+    s.params = [ Param { name: p.name.clone(), access: if o.helpers[k].changes.contains(p.name.text) { .Mut } else { .Read }, ty: p.ty, default: .None } for p in outer.params if o.helpers[k].reads.contains(p.name.text) ]
     for p in own.params { s.params.push(p.clone()) }
     for g in outer.given_ { s.inherited.push(g.clone()) }
     for g in around.given_ { s.inherited.push(g.clone()) }
@@ -155,12 +167,8 @@ priv fn Emitter.whole_signature(o: Emitter, outer: Signature, own: Signature, k:
     s
 }
 
-/// How a helper gets a parameter of the `def` above it: changeable if it is, but never to keep.
-priv fn lent(a: Access) -> Access { if a is .Read { .Read } else { .Mut } }
-/// `reads` as arguments.
-priv fn Emitter.lent_names(o: Emitter, reads: Vec<str>) -> Vec<str> {
-    [ "${if o.changeable.contains(r) { "mut " } else { "" }}${escape_name(r)}" for r in reads ]
-}
+/// What `h` reads, as arguments: lent, and to change only if it might.
+priv fn lent_names(h: Helper) -> Vec<str> { [ "${if h.changes.contains(r) { "mut " } else { "" }}${escape_name(r)}" for r in h.reads ] }
 
 /// Puts the finished helpers after the item they came from.
 pub fn Emitter.flush_side(mut o: Emitter) {
@@ -194,7 +202,7 @@ pub fn Emitter.call_helper(mut o: Emitter, a: Ast, k: u64, span: Span, first: Op
     let lo = o.text.len()
     let h = o.reach(k, span)
     o.mark(lo, span)
-    o.args(a, o.lent_names(h.reads), first, args)
+    o.args(a, lent_names(h), first, args)
 }
 /// `cost` handed over by name: `{ line => invoice_cost(off, line) }`.
 pub fn Emitter.helper_lambda(mut o: Emitter, a: Ast, k: u64, span: Span) {
@@ -203,7 +211,7 @@ pub fn Emitter.helper_lambda(mut o: Emitter, a: Ast, k: u64, span: Span) {
     let names = std.text.join(words, ", ")
     o.put(if names.is_empty() { "{ => " } else { "{ $names => " })
     let h = o.reach(k, span)
-    let all_ = o.lent_names(h.reads)
+    let all_ = lent_names(h)
     for w in words { all_.push(w.clone()) }
     o.put("(${std.text.join(all_, ", ")})${if h.fails_ { "?" } else { "" }} }")
     o.mark(lo, span)

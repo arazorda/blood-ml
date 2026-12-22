@@ -15,6 +15,7 @@ pub fn Emitter.group(mut o: Emitter, a: Ast, it: Item) {
                 for v in own {
                     if !params.contains(v) { o.errors.push(bad(m.sig.name.span, "a trait's functions can't have type variables of their own, and `$v` is one", "give it to the trait: `trait ${name.text}${std.text.join([ " $x" for x in params ], "")} $v`")) }
                 }
+                o.check_promise(a, m.sig, "trait")
                 if m.helpers.len() > 0 { o.errors.push(bad(m.sig.name.span, "a trait's functions can't have `where` helpers", "make the helper a `def` of its own")) }
                 if m.sig.needs_.len() > 0 { o.errors.push(bad(a.types[m.sig.needs_[0].raw].span, "a trait's functions can't need a service", "make this a `service`")) }
             }
@@ -40,6 +41,7 @@ pub fn Emitter.group(mut o: Emitter, a: Ast, it: Item) {
             o.put("${vis(it.public)}${if shareable { "shareable " } else { "" }}service ")
             o.path_name(name)
             if fallback is .Some(t) { o.put(" default "); o.ty(a, t) }
+            for m in members { o.check_promise(a, m.sig, "service") }
             o.members(a, members, [], Around {}, name.text)
             o.mark(lo, name.span)
         }
@@ -65,6 +67,14 @@ pub fn Emitter.group(mut o: Emitter, a: Ast, it: Item) {
             o.mark(lo, name.span)
         }
         _ => ()
+    }
+}
+/// Blood wants the errors of a `place`'s functions by name.
+priv fn Emitter.check_promise(mut o: Emitter, a: Ast, sig: Signature, place: str) {
+    for id in sig.fails_ {
+        if a.types[id.raw].kind is .Path { name, .. } && is_type_var(name) {
+            o.errors.push(bad(a.types[id.raw].span, "a $place's functions can't pass on whatever a callback fails with", "name the errors, or make this a `def` of its own"))
+        }
     }
 }
 priv fn Emitter.path_name(mut o: Emitter, name: Name) {

@@ -194,6 +194,10 @@ pub fn advice(name: str, guesses: Vec<str>) -> str {
     let near: Vec<str> = []
     for g in guesses {
         if g.is_empty() { continue }
+        let home = g[0..g.rfind(".") ?? 0].clone()
+        if last_part(g) == last_part(name) && starts_upper(last_part(home)) && !starts_upper(last_part(g)) {
+            return "if it is a method, call it on its value: `x.${last_part(name)}(..)`"
+        }
         if last_part(g) == last_part(name) && g.contains(".") { return "it may be the one you get with `import ${g[0..g.rfind(".") ?? 0]} (${last_part(g)})`" }
         if !g.starts_with("std.") { near.push("`$g`") }
     }

@@ -253,5 +253,6 @@ test "terse refusals are explained" {
 test "a guess is only passed on when it is close" {
     assert advice("Clock", ["std.sys.Clock"]) == "it may be the one you get with `import std.sys (Clock)`"
     assert advice("nope", ["std.perf.HwCounters.none"]) == "check the spelling, or import it: `import some.module (nope)`"
+    assert advice("len", ["std.BTreeMap.len"]) == "if it is a method, call it on its value: `x.len(..)`"
     assert advice("helpr", ["helper", "std.x.help"]) == "did you mean `helper`?"
 }

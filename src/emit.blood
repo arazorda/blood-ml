@@ -26,8 +26,10 @@ pub struct Emitter {
     pub names: Names = Names {}
     /// The `where` helpers in reach, and what the code written since they were set has used.
     pub helpers: Vec<Helper> = []
-    /// The parameters of the `def` being written that it may change, and so may its helpers.
+    /// The parameters of the `def` being written that it may change, and those of them that the code
+    /// written since `seen` was set might.
     pub changeable: Vec<str> = []
+    pub changed: Vec<str> = []
     pub seen: Vec<str> = []
     pub called: Vec<str> = []
     /// Helper definitions, kept until the item above them is done.
@@ -74,7 +76,16 @@ pub struct Names {
     pub defs: Vec<str> = []
     /// These are built and matched like `OrderId(5)`.
     pub newtypes: Vec<str> = []
+    /// Methods, without their types: those that only read what they are called on, and those that don't.
+    pub reading: Vec<str> = []
+    pub changing: Vec<str> = []
 }
+/// The commonest methods of Blood's own types that only read.
+priv const READS: [str; 44] = [
+    "len", "is_empty", "contains", "get", "get_view", "get_cloned", "lookup", "clone", "slice", "view_of", "map", "filter", "fold", "any", "all",
+    "find", "find_from", "rfind", "starts_with", "ends_with", "trim", "split", "lines", "replace", "byte", "chars", "keys_view", "values_view",
+    "items_view", "for_each", "cmp", "is_some", "is_none", "is_ok", "is_err", "join", "to_str", "to_u64", "to_i64", "to_f64", "to_f32", "to_u8", "to_u32", "to_owned",
+]
 pub fn Names.add(mut n: Names, m: Module) {
     for it in m.items {
         if item_name(it) is .Some(name) {
@@ -82,7 +93,17 @@ pub fn Names.add(mut n: Names, m: Module) {
             if it.kind is .Newtype { .. } { n.newtypes.push(full.clone()) }
             n.defs.push(full)
         }
+        match it.kind {
+            .Def { sig, .. } if sig.name.text.contains(".") => n.add_method(sig)
+            .Trait { members, .. } | .Impl { members, .. } => for m in members { n.add_method(m.sig) }
+            _ => ()
+        }
     }
+}
+priv fn Names.add_method(mut n: Names, sig: Signature) {
+    if sig.params.is_empty() { return }
+    let name = last_part(sig.name.text)
+    if sig.params[0].access is .Read { n.reading.push(name) } else { n.changing.push(name) }
 }
 
 /// `names` are those of the whole package; the helpers written here are added to them.
@@ -321,6 +342,7 @@ pub fn Emitter.header(mut o: Emitter, a: Ast, id: ExprId) {
 /// in Blood; or anything else.
 priv fn Emitter.call(mut o: Emitter, a: Ast, id: ExprId, first: Option<Arg>, args: Vec<Arg>) {
     let span = a.exprs[id.raw].span
+    if a.exprs[id.raw].kind is .Field { base, name } && !o.only_reads(name) { o.touch(a, base) }
     if o.helper_at(a, id) is .Some(k) { o.call_helper(a, k, span, first, args); return }
     let path = dotted(a, id)
     if o.newtype_path(path) is .None { o.operand(a, id); o.args(a, [], first, args); return }
@@ -329,6 +351,20 @@ priv fn Emitter.call(mut o: Emitter, a: Ast, id: ExprId, first: Option<Arg>, arg
     o.put("${o.type_path(path)} { raw: ")
     if first is .Some(x) { o.arg(a, x) } else { o.arg(a, args[0]) }
     o.put(" }")
+}
+/// Whether a method called `name` can't change what it is called on.
+priv fn Emitter.only_reads(o: Emitter, name: str) -> bool {
+    if o.names.changing.contains(name) { return false }
+    for r in READS { if r == name { return true } }
+    o.names.reading.contains(name)
+}
+/// Notes that `id` might be changed, for the parameter it is part of.
+priv fn Emitter.touch(mut o: Emitter, a: Ast, id: ExprId) {
+    match a.exprs[id.raw].kind {
+        .Name { name } => if o.lookup(name) == .Some(.Outer) && !o.changed.contains(name) { o.changed.push(name.clone()) }
+        .Field { base, .. } | .Index { base, .. } | .Slice { base, .. } => o.touch(a, base)
+        _ => ()
+    }
 }
 /// Whether `path` names a newtype of this package.
 priv fn Emitter.newtype_path(o: Emitter, path: str) -> Option<str> {
@@ -363,6 +399,7 @@ priv fn Emitter.arg(mut o: Emitter, a: Ast, x: Arg) {
     if o.helper_at(a, x.value) is .Some(k) { o.helper_lambda(a, k, span); return }
     let path = dotted(a, x.value)
     if o.newtype_path(path) is .Some(_) { o.put("{ raw => ${o.type_path(path)} { raw } }"); return }
+    if x.access is .Mut { o.touch(a, x.value) }
     o.put(access_word(x.access))
     o.expr(a, x.value)
 }
@@ -457,9 +494,10 @@ pub fn Emitter.expr(mut o: Emitter, a: Ast, id: ExprId) {
             o.scope.truncate(mark)
             o.rebind(move bound)
         }
-        .Assign { place, op, value } => { o.expr(a, place); o.put(" $op "); o.expr(a, value) }
+        .Assign { place, op, value } => { o.touch(a, place); o.expr(a, place); o.put(" $op "); o.expr(a, value) }
         .For { access, pat, start, end, inclusive, body } => {
             let mark = o.scope.len()
+            if access is .Mut { o.touch(a, start) }
             o.put("for ")
             o.pat(a, pat)
             let bound = o.unbind_since(mark)

@@ -53,10 +53,29 @@ test "what follows from a mistake isn't shown beside it" {
     assert !excused(drafts, Placed { file: 0, code: "unbound_name", diag: Diag { span: there, message: "`other` isn't defined here" } })
 }
 
+test "a method being typed isn't also missing" {
+    let src = "module m\nimpl T for U\n  def one(it : U -> u64 = 1\n"
+    let drafts: Vec<Draft> = [draft_of(src)]
+    assert excused(drafts, Placed { file: 0, code: "trait_impl", diag: Diag { span: Span { lo: 9, hi: 13 }, message: "impl is missing required method `one` of trait `T`" } })
+    assert !excused(drafts, Placed { file: 0, code: "trait_impl", diag: Diag { span: Span { lo: 9, hi: 13 }, message: "impl is missing required method `two` of trait `T`" } })
+}
+
 test "a definition is shown as it was written, up to its body" {
     let src = "--- Adds.\n--- Twice.\npub def f(a, b : u64 = 1) -> u64\n  needs Fs\n  ensures result >= a =\n  a + b\n\nrecord R\n  x : u64\n"
     assert headline(src, src.find("f(")?) == "```mbl\npub def f(a, b : u64 = 1) -> u64\n  needs Fs\n  ensures result >= a\n```\n\nAdds.\nTwice."
     assert headline(src, src.find("R")?) == "```mbl\nrecord R\n```"
+}
+
+test "only files of the package itself are read, saved or not" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/p/inner")?
+        std.sys.write_text("/p/package.blood", "Package { name: \"p\" }\n")?
+        std.sys.write_text("/p/inner/package.blood", "Package { name: \"q\" }\n")?
+        let open: Map<str, str> = Map.new()
+        for f in ["new.mbl", "inner/i.mbl", ".hidden/h.mbl", "generated/g.mbl", "sub/s.mbl"] { open.insert(f.clone(), "module m\n") }
+        let p = find_project("/p")? ?? fail NotFound {}
+        assert std.text.join([ d.made.from_.clone() for d in drafts(p, open)? ], " ") == "new.mbl sub/s.mbl"
+    }
 }
 
 test "a copy holds the unsaved text, what others wrote, and nothing old" {
@@ -67,6 +86,9 @@ test "a copy holds the unsaved text, what others wrote, and nothing old" {
         std.sys.write_text("/p/src/b.blood", "namespace m\nfn g() {}\n")?
         std.sys.Fs.make_dir_all("/c/src/generated")?
         std.sys.write_text("/c/src/generated/old.blood", "namespace m\n")?
+        std.sys.Fs.make_dir_all("/c/moved/.blood")?
+        std.sys.write_text("/c/moved/package.blood", "Package { name: \"p\" }\n")?
+        std.sys.write_text("/c/moved/.blood/kept", "")?
         let p = find_project("/p/src")? ?? fail NotFound {}
         let open: Map<str, str> = Map.new()
         open.insert("src/a.mbl", "module m\ndef f() -> u64 =\n  2 +\n")
@@ -75,5 +97,6 @@ test "a copy holds the unsaved text, what others wrote, and nothing old" {
         assert made.contains("$GAP()\n") && made.contains("fn $GAP<")
         assert std.sys.Fs.read_text("/c/src/b.blood")? == "namespace m\nfn g() {}\n"
         assert !std.sys.Fs.exists("/c/src/generated/old.blood")? && !std.sys.Fs.exists("/p/src/generated")?
+        assert !std.sys.Fs.exists("/c/moved/package.blood")? && std.sys.Fs.exists("/c/moved/.blood/kept")?
     }
 }

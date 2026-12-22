@@ -43,6 +43,7 @@ These hold in hand-written `.blood` files too.
 |---|---|
 | Traits can't require other traits, hold constants, or say `needs`. | Ask for both traits where they are used; use a `service` for effects. |
 | A trait's function can't have type variables of its own. | Put the variable on the trait: `trait Into a`. |
+| A function in a trait or service can't pass on a callback's errors with `fails e`. | Name the errors, or write a plain `def`. |
 | A function in an `impl` can't ask more of the `impl`'s type variables. | Move the `given` up, under the `impl` line. |
 | A layer's state can only be a plain value or one call to a `def`. Even `k + 1` is refused, and so is a service call. | Put the work in a `def` and call that. |
 | A layer's values can't have defaults, and its state needs written types. | Make a second layer; write `let count : u64 = ..`. |
@@ -67,7 +68,7 @@ These hold in hand-written `.blood` files too.
 | A line can't start with `.`, because `.Some(x)` is also a value. | End the line above with the dot, or name the step with `let`. |
 | A `\|>` that starts a line takes everything above it in that value, so under `if a then b else c` it pipes either result. On the same line it takes only `c`. | Under a `let`, indent it, or it would pipe the `let` itself. |
 | A named loop's call must be the last thing a step does: `1 + go(i)` is refused. | Carry the work in the loop's values. |
-| A `where` helper sees its function's parameters, not its `let`s. It may change the `mut` and `move` ones, but not give them away. It can't have helpers, and a trait's functions can't have any. | Pass the value in. |
+| A `where` helper sees its function's parameters, not its `let`s. It may change the `mut` and `move` ones, but not give them away. One it calls an unfamiliar method on counts as changed, so that helper can't run inside `all` or `fork`. It can't have helpers, and a trait's functions can't have any. | Pass the value in. |
 | Newtypes are only built and matched like functions when they come from `.mbl` files of the same package or workspace. | Elsewhere: `OrderId { raw = 5 }`. |
 | `xs.map(OrderId)` only works where the input is lent and is a simple value. | `\(move x) -> OrderId(move x)`, or `\x -> OrderId(x.clone())`. |
 | `id is OrderId(n)` is refused because it always matches; `is (OrderId(1) \| OrderId(2))` is refused too. | `.raw` or `case`; `is OrderId(1 \| 2)`. |

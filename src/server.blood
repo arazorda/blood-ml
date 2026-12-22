@@ -15,12 +15,16 @@ pub struct Checked { pub project: Project, pub folder: str, pub drafts: Vec<Draf
 pub struct Server {
     /// Whether columns are bytes, not UTF-16 units.
     bytes: bool = false
-    /// The text of every open file, by its path.
+    /// The text of every open file, by its real path.
     open: Map<str, str> = Map.new()
+    /// Real paths of what the editor has opened, by the path it uses, and the other way round. They
+    /// differ behind a symbolic link.
+    real: Map<str, str> = Map.new()
+    called: Map<str, str> = Map.new()
     /// Files that changed since the last check.
     stale: Vec<str> = []
-    /// Files the editor shows problems in.
-    shown: Set<str> = Set.new()
+    /// Files the editor shows problems in, and the project each was checked with.
+    shown: Map<str, str> = Map.new()
     checked: Vec<Checked> = []
     /// The last message shown on its own, so that it is shown once.
     told: str = ""
@@ -61,7 +65,7 @@ priv fn Server.receive(mut s: Server, mut asker: Asker, body: str) needs { std.s
     let v = std.json.Value.parse(body) ?? return
     let method = text_at(v, "method")
     let id = match field_at(v, "id") { .Some(x) => x.encode(), .None => "" }
-    let path = uri_path(text_at(v, "params.textDocument.uri"))
+    let path = s.real_path(uri_path(text_at(v, "params.textDocument.uri")))
     match method {
         "initialize" => {
             if field_at(v, "params.capabilities.general.positionEncodings") is .Some(list) { s.bytes = list.encode().contains("\"utf-8\"") }
@@ -85,6 +89,18 @@ priv fn Server.receive(mut s: Server, mut asker: Asker, body: str) needs { std.s
         _ => if !id.is_empty() && !method.is_empty() { send("\"id\":$id,\"error\":{\"code\":-32601,\"message\":\"blood-ml doesn't answer $method\"}")? }
     }
 }
+/// `path` without the links on its way.
+priv fn Server.real_path(mut s: Server, path: str) -> str needs { std.sys.Fs } {
+    if s.real.get_cloned(path) is .Some(known) { return known }
+    let cut = path.rfind("/") ?? return path.clone()
+    let folder = std.sys.Fs.resolve(path[0..cut].clone()) ?? return path.clone()
+    let real = "$folder${path[cut..path.len()]}"
+    s.real.insert(path.clone(), real.clone())
+    s.called.insert(real.clone(), path.clone())
+    real
+}
+/// The address the editor knows `path` by.
+priv fn Server.address(s: Server, path: str) -> str { file_uri(s.called.get_cloned(path) ?? path.clone()) }
 /// The offset a question is about.
 priv fn Server.asked_at(s: Server, v: std.json.Value, path: str) -> u64 {
     let text = s.open.get_cloned(path) ?? return 0
@@ -99,20 +115,21 @@ priv fn Server.settle(mut s: Server) needs { std.sys.Fs, std.sys.Process, std.sy
 priv fn Server.check_stale(mut s: Server) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
     let paths = std.mem.take(mut s.stale)
     let roots: Vec<str> = []
+    let troubles: Vec<str> = []
     for path in paths {
         let folder = path[0..path.rfind("/") ?? continue].clone()
         let trouble = try {
             match find_project(folder)? {
-                .Some(p) => if !roots.contains(p.root) { roots.push(p.root.clone()); s.check(move p)? }
-                .None => s.check_alone(path)?
+                .Some(p) => if roots.contains(p.root) { "" } else { roots.push(p.root.clone()); s.check(move p)? }
+                .None => { s.check_alone(path)?; "" }
             }
-            ""
         } catch {
             std.sys.IoError { path: at, kind } => "blood-ml: $at: ${kind.message()}"
             std.Malformed { .. } => "blood-ml: a file in this project isn't valid UTF-8"
         }
-        s.tell(trouble)?
+        if !trouble.is_empty() && !troubles.contains(trouble) { troubles.push(trouble) }
     }
+    s.tell(std.text.join(troubles, "\n"))?
 }
 /// Shows a message that belongs to no file, once.
 priv fn Server.tell(mut s: Server, message: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
@@ -124,7 +141,8 @@ priv fn Server.tell(mut s: Server, message: str) needs { std.sys.Stdio } fails {
 /// One thing wrong at `span` of a file, ready to show.
 priv struct Problem { code: str, diag: Diag }
 
-priv fn Server.check(mut s: Server, move p: Project) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, std.Malformed } {
+/// Checks `p` and shows what is wrong. Returns what is wrong with no file in particular.
+priv fn Server.check(mut s: Server, move p: Project) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, std.Malformed } {
     let ours: Map<str, str> = Map.new()
     let within = "${p.root}/"
     for path in s.open.keys_view() { if path.starts_with(within) { ours.insert(path[within.len()..path.len()].clone(), s.open.get_cloned(path) ?? "") } }
@@ -154,7 +172,7 @@ priv fn Server.check(mut s: Server, move p: Project) needs { std.sys.Fs, std.sys
     }
     let now: Set<str> = Set.new()
     for i in 0..drafts.len() {
-        if !problems[i].is_empty() { s.publish(mut now, "${p.root}/${drafts[i].made.from_}", drafts[i].made.src, problems[i])? }
+        if !problems[i].is_empty() { s.publish(mut now, p.root, "${p.root}/${drafts[i].made.from_}", drafts[i].made.src, problems[i])? }
     }
     for f in theirs {
         let path = "${p.root}/${f.path}"
@@ -166,19 +184,19 @@ priv fn Server.check(mut s: Server, move p: Project) needs { std.sys.Fs, std.sys
             let at = offset_of(text, r.line - 1, r.col - 1)
             list.push(Problem { code: r.refusal.code.clone(), diag: Diag { span: Span { lo: at, hi: at }, message: if r.refusal.message.is_empty() { r.refusal.code.clone() } else { r.refusal.message.clone() } } })
         }
-        s.publish(mut now, path, text, list)?
+        s.publish(mut now, p.root, path, text, list)?
     }
-    s.clear(now, within)?
-    s.tell(trouble)?
+    s.clear(now, p.root)?
     s.checked = [ c.clone() for c in s.checked if c.project.root != p.root ]
     s.checked.push(Checked { project: p, folder, drafts })
+    trouble
 }
 /// Whether a refusal only follows from a mistake already shown: on its line, about a definition that
 /// couldn't be read, or about what the rest of a function would have done.
 pub fn excused(drafts: Vec<Draft>, f: Placed) -> bool {
     let d = drafts[f.file]
     let line = place_of(d.made.src, f.diag.span.lo).line
-    if f.code == "unbound_name" || f.code == "dot_call" {
+    if f.code == "unbound_name" || f.code == "dot_call" || f.diag.message.contains("missing required") {
         for other in drafts { for name in other.lost { if f.diag.message.contains("`${last_part(name)}`") || f.diag.message.contains("`$name`") { return true } } }
     }
     for e in d.errors {
@@ -193,26 +211,28 @@ priv fn Server.check_alone(mut s: Server, path: str) needs { std.sys.Stdio } fai
     let now: Set<str> = Set.new()
     if s.open.get_cloned(path) is .Some(text) {
         let list = [ Problem { code: "", diag: e.clone() } for e in parse(text).errors ]
-        if !list.is_empty() { s.publish(mut now, path, text, list)? }
+        if !list.is_empty() { s.publish(mut now, path, path, text, list)? }
     }
     s.clear(now, path)?
 }
 
-priv fn Server.publish(mut s: Server, mut now: Set<str>, path: str, src: str, list: Vec<Problem>) needs { std.sys.Stdio } fails { std.sys.IoError } {
+/// Shows `list` in the file at `path`, as part of the project at `root`.
+priv fn Server.publish(mut s: Server, mut now: Set<str>, root: str, path: str, src: str, list: Vec<Problem>) needs { std.sys.Stdio } fails { std.sys.IoError } {
     let shown = [ {
         let help = if p.diag.help.is_empty() { "" } else { "\n${p.diag.help}" }
         "{\"range\":${range_json(src, visible_span(src, p.diag.span), s.bytes)},\"severity\":1,\"source\":\"blood-ml\",\"message\":${std.json.encode("${p.diag.message}$help")}}"
     } for p in list ]
     let _ = now.insert(path.clone())
-    let _ = s.shown.insert(path.clone())
-    send("\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":${std.json.encode(file_uri(path))},\"diagnostics\":[${std.text.join(shown, ",")}]}")?
+    s.shown.insert(path.clone(), root.clone())
+    send("\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":${std.json.encode(s.address(path))},\"diagnostics\":[${std.text.join(shown, ",")}]}")?
 }
-/// Takes back what was shown in files under `within` that have nothing wrong `now`.
-priv fn Server.clear(mut s: Server, now: Set<str>, within: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
-    for path in s.shown.items() {
-        if now.contains(path) || !path.starts_with(within) { continue }
+/// Takes back what was shown in files of the project at `root` that have nothing wrong `now`.
+priv fn Server.clear(mut s: Server, now: Set<str>, root: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let shown = [ path.clone() for path in s.shown.keys_view() ]
+    for path in shown {
+        if now.contains(path) || (s.shown.get_cloned(path) ?? "") != root { continue }
         let _ = s.shown.remove(path)
-        send("\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":${std.json.encode(file_uri(path))},\"diagnostics\":[]}")?
+        send("\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":${std.json.encode(s.address(path))},\"diagnostics\":[]}")?
     }
 }
 
@@ -265,7 +285,7 @@ priv fn Server.target(s: Server, mut asker: Asker, path: str, at: u64) -> Option
 }
 priv fn Server.definition(s: Server, mut asker: Asker, path: str, at: u64) -> Option<str> needs { std.sys.Fs, std.sys.Process } {
     let (file, text, span) = s.target(mut asker, path, at)?
-    .Some("{\"uri\":${std.json.encode(file_uri(file))},\"range\":${range_json(text, span, s.bytes)}}")
+    .Some("{\"uri\":${std.json.encode(s.address(file))},\"range\":${range_json(text, span, s.bytes)}}")
 }
 /// What is at `at`: the first lines of its definition when that is in a `.mbl` file, else what `blood`
 /// says about it.

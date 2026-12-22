@@ -38,10 +38,19 @@ pub fn mirror(p: Project, folder: str, drafts: Vec<Draft>) needs { std.sys.Fs, s
         if fill { filled.push(d.home.clone()) }
         put(folder, d.made.to_, if fill { "${d.made.text}$GAP_DEF" } else { d.made.text }, mut kept)?
     }
-    for src in p.srcs {
-        for old in blood_files(folder, src)? { if !kept.contains(old) { std.sys.Fs.remove("$folder/$old")? } }
-    }
+    // A package that moved would otherwise be there twice.
+    for old in all_files(folder, "")? { if !kept.contains(old) { std.sys.Fs.remove("$folder/$old")? } }
     copy_packages(p.root, folder)?
+}
+
+/// Every file under `folder/rel` but those in hidden folders, which are `blood`'s own.
+priv fn all_files(folder: str, rel: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<str> = []
+    for e in std.sys.Fs.list(joined(folder, rel))? {
+        if e.name.starts_with(".") { continue }
+        if e.kind is .Dir { for f in move all_files(folder, joined(rel, e.name))? { out.push(f) } } else { out.push(joined(rel, e.name)) }
+    }
+    out
 }
 
 /// Copies the packages `blood pkg` fetched, once for each change of the lock.

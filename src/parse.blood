@@ -150,8 +150,10 @@ pub fn Parser.record(mut p: Parser, move d: Diag) { if p.here().kind != .Bad { p
 /// Moves on to the next line that starts in column `col` or before it, past at least one token from
 /// `from_`.
 pub fn Parser.skip_past(mut p: Parser, from_: u64, col: u64) {
+    // A `where` below a step belongs to the `def` around it, but one below a `def` is its own.
+    let is_def = p.text_at(from_) == "def"
     if p.pos == from_ && p.here().kind != .End { p.pos += 1 }
-    while p.here().kind != .End && !p.at_where() {
+    while p.here().kind != .End && !(p.at_where() && !(is_def && p.here().line_start && p.here().col > col)) {
         let t = p.here()
         if t.line_start && (t.col < col || (t.col == col && !carries_on(p))) { break }
         p.pos += 1
