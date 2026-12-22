@@ -144,7 +144,7 @@ priv fn parse_test(mut p: Parser) -> ItemKind fails { Diag } {
     let title = p.here_text()
     let _ = p.take()
     let _ = p.expect("=")?
-    .Test { title, body: p.body()? }
+    .Test { title, body: p.body_or_gap() }
 }
 
 /// `x, y : u64` and `mut xs : Vec a`: names before one `:` share its type.
@@ -184,15 +184,16 @@ priv fn parse_def(mut p: Parser) -> ItemKind fails { Diag } {
 pub fn parse_helpers(mut p: Parser) -> Vec<Member> fails { Diag } {
     if !p.at_where() { return [] }
     let _ = p.take()
-    p.lines("the helpers", { mut p =>
-        let docs = p.docs_here()
-        if !p.at("def") { fail p.unexpected("a helper's `def`") }
-        let (sig, col) = parse_signature(mut p)?
-        if sig.name.text.contains(".") { fail bad(sig.name.span, "a helper has a plain name", "") }
-        let body = p.def_body(col)? ?? fail p.unexpected("`=` and the helper's body")
-        if p.at_where() { fail bad(p.here().span, "a helper can't have helpers of its own", "put them all under one `where`") }
-        Member { docs, sig, body: .Some(body), helpers: [] }
-    })?
+    p.members("the helpers", { mut p => let m = p.mark(); let got: Result<Option<Member>, Diag> = try { Option<Member>.Some(parse_helper(mut p)?) }; p.kept(m, move got) })?
+}
+priv fn parse_helper(mut p: Parser) -> Member fails { Diag } {
+    let docs = p.docs_here()
+    if !p.at("def") { fail p.unexpected("a helper's `def`") }
+    let (sig, col) = parse_signature(mut p)?
+    if sig.name.text.contains(".") { fail bad(sig.name.span, "a helper has a plain name", "") }
+    let body = p.def_body(col)? ?? fail p.unexpected("`=` and the helper's body")
+    if p.at_where() { fail bad(p.here().span, "a helper can't have helpers of its own", "put them all under one `where`") }
+    Member { docs, sig, body: .Some(body), helpers: [] }
 }
 
 /// What a `def` does, if it says: what follows the `=` that ends its last line. `col` is the column of
@@ -205,7 +206,7 @@ pub fn Parser.def_body(mut p: Parser, col: u64) -> Option<ExprId> fails { Diag }
     if p.here().line_start { fail bad(p.here().span, "a line can't start with this `=`", "put it at the end of the line above") }
     let _ = p.take()
     if col > 0 && p.at_block() && p.here().col != col { fail bad(p.here().span, "the body doesn't line up with the lines above it", "start it in the same column as they do") }
-    .Some(p.body()?)
+    .Some(p.body_or_gap())
 }
 
 /// A `def` without its body, and the column of the lines under it that say what it needs, or 0.

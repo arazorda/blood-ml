@@ -109,6 +109,8 @@ pub enum ExprKind {
     WithTimeout { limit: ExprId, body: ExprId }
     /// `rethrow`, the whole body of a `catch` arm.
     Rethrow
+    /// Where a mistake was. The block it is in ends here, so what comes before it can still be checked.
+    Gap
 }
 @derive(Copy) pub struct Arg { pub access: Access, pub value: ExprId }
 pub struct FieldInit { pub name: Name, pub value: Option<ExprId> }

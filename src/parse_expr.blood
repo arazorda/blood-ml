@@ -8,9 +8,33 @@ pub fn Parser.body(mut p: Parser) -> ExprId fails { Diag } {
 
 pub fn Parser.block(mut p: Parser) -> ExprId fails { Diag } {
     let lo = p.here().span.lo
-    let stmts = p.lines("the body", { mut p => p.step()? })?
+    let stmts = p.lines("the body", { mut p =>
+        let step = p.step_or_gap()
+        // Whatever is left on a finished step's line is a mistake too, unless a bracket or branch ends here.
+        let t = p.here()
+        let ends = p.at(")") || p.at("]") || p.at("}") || p.at(",") || p.at("then") || p.at("else") || p.at("of") || p.at("catch")
+        if t.kind != .End && !p.at_where() && !ends && (!t.line_start || t.col > p.limit || (t.col == p.limit && carries_on(p))) {
+            let from_ = p.pos
+            let d = p.stray(if t.line_start { "line this up with the rest of the block, or finish the line above" } else { "" })
+            p.record(d)
+            p.skip_past(from_, p.limit)
+            step = p.ast.expr(t.span, .Gap)
+        }
+        step
+    })?
     let span = p.span_from(lo)
     p.ast.expr(span, .Block { stmts })
+}
+priv fn Parser.step_or_gap(mut p: Parser) -> ExprId {
+    let at = p.here().span
+    let m = p.mark()
+    match (try p.step()) { .Ok(e) => e, .Err(d) => { p.recover(m, d); p.ast.expr(at, .Gap) } }
+}
+/// A body that is a whole definition's or arm's, so that a mistake in it stays in it.
+pub fn Parser.body_or_gap(mut p: Parser) -> ExprId {
+    let at = p.here().span
+    let m = p.mark()
+    match (try p.body()) { .Ok(e) => e, .Err(d) => { p.recover(m, d); p.ast.expr(at, .Gap) } }
 }
 
 priv fn Parser.step(mut p: Parser) -> ExprId fails { Diag } {
@@ -226,7 +250,7 @@ priv fn Parser.starts_argument(p: Parser) -> bool {
     if p.in_clause && is_clause(p.here_text()) { return false }
     match p.here().kind {
         .Word => { let w = p.here_text(); !is_reserved(w) || w == "true" || w == "false" }
-        .Number | .Text | .Char => true
+        .Number | .Text | .Char | .Bad => true
         .Op => p.at("(") || p.at("[") || p.at("\\") || (p.at(".") && p.toks[p.pos + 1].kind == .Word && !p.toks[p.pos + 1].space_before)
         .End => false
     }
@@ -331,7 +355,7 @@ priv fn Parser.primary(mut p: Parser) -> ExprId fails { Diag } {
         .Number | .Char => { let text = p.here_text(); let _ = p.take(); return p.ast.expr(t.span, .Lit { text }) }
         .Text => return p.text_literal()?
         .Word => return p.word()?
-        .Op | .End => ()
+        .Op | .Bad | .End => ()
     }
     if p.at("\\") {
         fail bad(t.span, "Blood can't store a function in a value yet", "pass the lambda straight to a call, as in `xs.map(\\x -> x + 1)`")
@@ -465,8 +489,7 @@ priv fn Parser.arms(mut p: Parser) -> Vec<Arm> fails { Diag } {
         let guard: Option<ExprId> = if p.eat("if") { .Some(p.expression()?) } else { .None }
         if p.at("=>") || (p.at("=") && p.next_is(">")) { fail bad(p.here().span, "cases use `->`", "") }
         let _ = p.expect("->")?
-        let body = p.body()?
-        Arm { pat, guard, body }
+        Arm { pat, guard, body: p.body_or_gap() }
     })?
 }
 
@@ -537,7 +560,8 @@ priv fn Parser.text_literal(mut p: Parser) -> ExprId fails { Diag } {
     p.ast.expr(t.span, .Str { parts })
 }
 priv fn Parser.hole(mut p: Parser, lo: u64, hi: u64) -> ExprId fails { Diag } {
-    let Lexed { tokens, .. } = lex_range(p.src, lo, hi, false)?
+    let Lexed { tokens, errors, .. } = lex_range(p.src, lo, hi, false)
+    if errors.len() > 0 { fail errors[0].clone() }
     let outer = std.mem.replace(mut p.toks, move tokens)
     let (pos, limit, start, branch) = (p.pos, p.limit, p.start, p.in_branch)
     p.pos = 0

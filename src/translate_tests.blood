@@ -5,7 +5,8 @@ priv fn translated(src: str) -> Result<Made, Vec<Diag>> {
     let parsed = parse(src)
     let names = Names {}
     names.add(parsed.module)
-    translate_one("a.mbl", src, "generated/a.blood", parsed, mut names)
+    let d = translate_one("a.mbl", src, "generated/a.blood", parsed, mut names)
+    if d.errors.is_empty() { .Ok(d.made) } else { .Err(d.errors) }
 }
 /// The Blood for `body` in a module `m`, without the first lines every file shares.
 priv fn blood_of(body: str) -> str {
@@ -132,7 +133,7 @@ test "newtypes are built and matched like functions" {
 test "a newtype from another file is known through its import" {
     let parsed = parse("module m\nimport shop (Id)\ndef f() -> Id = Id(1)")
     let names = Names { newtypes: ["shop.Id"] }
-    match translate_one("a.mbl", "", "a.blood", parsed, mut names) { .Ok(m) => { assert m.text.contains("shop.Id { raw: 1 }") }, .Err(_) => { assert false } }
+    assert translate_one("a.mbl", "", "a.blood", parsed, mut names).made.text.contains("shop.Id { raw: 1 }")
 }
 
 test "a word for tasks takes the block below it" {
@@ -219,9 +220,9 @@ test "a module's other files count when naming helpers" {
     add_blood_names("namespace m; // here\n// fn no()\n@derive(Copy) pub struct S { x: u64 }\npub fn rate(n: u64) -> u64 { n }\nfn f_g() {}\n", mut names.defs)
     assert std.text.join(names.defs, " ") == "m.S m.rate m.f_g"
     let one = parse("module m\ndef f(n : u64) -> u64 =\n  let rate = 2\n  g() + rate\n  where\n    def g() -> u64 = rate(1)")
-    match translate_one("a.mbl", "", "a.blood", one, mut names) { .Ok(m) => { assert m.text.contains("priv fn f_g_() -> u64 {\n    rate(1)") }, .Err(_) => { assert false } }
+    assert translate_one("a.mbl", "", "a.blood", one, mut names).made.text.contains("priv fn f_g_() -> u64 {\n    rate(1)")
     let two = parse("module m\ndef f() -> u64 = g()\n  where\n    def g() -> u64 = 1")
-    match translate_one("b.mbl", "", "b.blood", two, mut names) { .Ok(m) => { assert m.text.contains("priv fn f_g__()") }, .Err(_) => { assert false } }
+    assert translate_one("b.mbl", "", "b.blood", two, mut names).made.text.contains("priv fn f_g__()")
 }
 
 test "refused, on the right line" {
@@ -240,7 +241,7 @@ test "refused, on the right line" {
         ("trait A\n  def x() -> u64\n    fails E\n    1", "5: this body has no `=` before it"),
         ("def f() -> u64\n  fails E =\n    1", "4: the body doesn't line up with the lines above it"),
         ("def f() -> u64\n  fails E\n    needs Fs =\n  1", "4: this doesn't line up with the line above"),
-        ("def f() -> u64\n  fails E\n\ndef g() = ()", "5: expected `=` and the function's body, found the end of this block"),
+        ("def f() -> u64\n  fails E\n\ndef g() = ()", "3: expected `=` and the function's body, found the end of this block"),
         ("def f(g : u64 -> u64 fails e, h : u64 -> u64 fails d) = ()", "2: Blood allows one variable for errors, and `e` is already it"),
         ("def f(r : Result u64 e) -> u64\n  fails e =\n  1", "3: `e` stands for a type here, so it can't also be the errors"),
         ("def f(a : u64) = ()\ndef g(x : b) -> u64\n  given Ord =\n  1", "4: `given` ends with a type variable"),
@@ -282,4 +283,20 @@ test "one mistake doesn't hide the next definition's" {
     let p = parse(src)
     assert p.errors.len() == 2
     assert place_of(src, p.errors[1].span.lo).line == 3
+}
+
+/// Every complaint about `src`, as `line: message`.
+priv fn complaints(src: str) -> str { std.text.join([ "${place_of(src, d.span.lo).line}: ${d.message}" for d in parse(src).errors ], "\n") }
+
+test "a mistake costs its own step, and the rest is still read" {
+    let src = "module m\ndef f(n : u64) -> u64 =\n  let a = n\n  g(a\n  let b = h(\n  b\ndef g() -> u64 =\n  if true then\n    1 +\n  else\n    2 2\n  let c = )\n  c\ndef h() = \"open\n"
+    assert complaints(src) == "5: expected `)`, found `let`\n5: this `(` never closes\n9: expected a value, found the end of this block\n11: I didn't expect `2` here\n12: expected a value, found `)`\n14: this string never ends"
+    let out = translate_one("a.mbl", src, "a.blood", parse(src), mut Names {}).made.text
+    assert out.contains("let a = n\n    $GAP()\n}") && out.contains("else {\n        $GAP()\n    }\n    $GAP()\n}")
+}
+
+test "a definition nobody can read is left out by name" {
+    let p = parse("module m\ndef one( = 1\nimpl T for U\n  def two(\n  def three() = ()\npub record = 3\n")
+    assert std.text.join(p.lost, " ") == "one two"
+    assert p.module.items.len() == 1
 }

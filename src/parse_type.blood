@@ -186,6 +186,6 @@ priv fn Parser.at_pattern_atom(p: Parser) -> bool {
         .Word => { let w = p.here_text(); !is_reserved(w) || w == "true" || w == "false" }
         .Number | .Char | .Text => true
         .Op => p.at(".") && p.toks[p.pos + 1].kind == .Word
-        .End => false
+        .Bad | .End => false
     }
 }

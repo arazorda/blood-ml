@@ -16,6 +16,13 @@ priv fn parse_member(mut p: Parser, wants_body: bool) -> Member fails { Diag } {
     Member { docs, sig, body, helpers: parse_helpers(mut p)? }
 }
 
+/// A `def` whose body may be left out.
+priv fn promised(mut p: Parser) -> Option<Member> {
+    let m = p.mark()
+    let got: Result<Option<Member>, Diag> = try { Option<Member>.Some(parse_member(mut p, false)?) }
+    p.kept(m, move got)
+}
+
 /// `trait Priced` or `trait Into a`, then its functions; one with a body is a default.
 pub fn parse_trait(mut p: Parser) -> ItemKind fails { Diag } {
     let _ = p.take()
@@ -23,7 +30,7 @@ pub fn parse_trait(mut p: Parser) -> ItemKind fails { Diag } {
     let params = type_params(mut p)
     if p.at("given") { fail bad(p.here().span, "Blood's traits can't require other traits", "ask for both where they are used: `given Ord a, ${name.text} a`") }
     // One with no functions only marks types.
-    let members: Vec<Member> = if p.at_block() { p.lines("the trait's functions", { mut p => parse_member(mut p, false)? })? } else { [] }
+    let members: Vec<Member> = if p.at_block() { p.members("the trait's functions", { mut p => promised(mut p) })? } else { [] }
     .Trait { name, params, members }
 }
 
@@ -40,17 +47,19 @@ pub fn parse_impl(mut p: Parser, public: bool) -> ItemKind fails { Diag } {
     let members: Vec<Member> = []
     // A trait with no functions, or only defaults, needs no block.
     if p.at_block() {
-        let found = p.lines("the functions", { mut p =>
-            if p.eat("given") { parse_given(mut p, mut given_)?; Option<Member>.None }
-            else if p.eat("allows") {
-                let _ = p.expect("linear")?
-                for v in type_params(mut p) { linear_vars.push(v.clone()) }
-                Option<Member>.None
-            } else { Option<Member>.Some(parse_member(mut p, true)?) }
-        })?
-        for m in move found { if move m is .Some(m) { members.push(m) } }
+        members = p.members("the functions", { mut p => let m = p.mark(); let got = try impl_line(mut p, mut given_, mut linear_vars); p.kept(m, move got) })?
     }
     .Impl { trait_, for_, given_, linear_vars, members }
+}
+
+priv fn impl_line(mut p: Parser, mut given_: Vec<Given>, mut linear_vars: Vec<str>) -> Option<Member> fails { Diag } {
+    if p.eat("given") { parse_given(mut p, mut given_)?; return .None }
+    if p.eat("allows") {
+        let _ = p.expect("linear")?
+        for v in type_params(mut p) { linear_vars.push(v.clone()) }
+        return .None
+    }
+    .Some(parse_member(mut p, true)?)
 }
 
 /// `service Rates default Rates.Live`, then its operations.
@@ -59,7 +68,7 @@ pub fn parse_service(mut p: Parser) -> ItemKind fails { Diag } {
     let _ = p.take()
     let name = p.path("a service's name")?
     let fallback: Option<TypeId> = if p.eat("default") { .Some(p.plain_type()?) } else { .None }
-    .Service { name, shareable, fallback, members: p.lines("the service's operations", { mut p => parse_member(mut p, false)? })? }
+    .Service { name, shareable, fallback, members: p.members("the service's operations", { mut p => promised(mut p) })? }
 }
 
 /// `layer Rates.Fixed(value : u64) provides Rates`, then `needs`/`fails`, its state, and its operations.
@@ -80,19 +89,20 @@ pub fn parse_layer(mut p: Parser) -> ItemKind fails { Diag } {
     let steps: Vec<ExprId> = []
     let members: Vec<Member> = []
     if p.at_block() {
-        let found = p.lines("the layer's operations", { mut p =>
-            if p.at("needs") || p.at("fails") { layer_clause(mut p, mut needs_, mut fails_)?; Option<Member>.None }
-            else if p.at("let") || p.at("defer") || p.at("errdefer") {
-                let step = p.statement()?
-                let e = p.ast.exprs[step.raw]
-                if e.kind is .Let { ty, .. } && ty is .None { fail bad(e.span, "a layer's state needs its type", "write `let count : u64 = ..`") }
-                steps.push(step)
-                Option<Member>.None
-            } else { Option<Member>.Some(parse_member(mut p, true)?) }
-        })?
-        for m in move found { if move m is .Some(m) { members.push(m) } }
+        members = p.members("the layer's operations", { mut p => let m = p.mark(); let got = try layer_line(mut p, mut needs_, mut fails_, mut steps); p.kept(m, move got) })?
     }
     .Layer { name, params, provides, needs_, fails_, steps, members }
+}
+priv fn layer_line(mut p: Parser, mut needs_: Vec<TypeId>, mut fails_: Vec<TypeId>, mut steps: Vec<ExprId>) -> Option<Member> fails { Diag } {
+    if p.at("needs") || p.at("fails") { layer_clause(mut p, mut needs_, mut fails_)?; return .None }
+    if p.at("let") || p.at("defer") || p.at("errdefer") {
+        let step = p.statement()?
+        let e = p.ast.exprs[step.raw]
+        if e.kind is .Let { ty, .. } && ty is .None { fail bad(e.span, "a layer's state needs its type", "write `let count : u64 = ..`") }
+        steps.push(step)
+        return .None
+    }
+    .Some(parse_member(mut p, true)?)
 }
 priv fn layer_clause(mut p: Parser, mut needs_: Vec<TypeId>, mut fails_: Vec<TypeId>) fails { Diag } {
     if p.eat("needs") { for t in move p.type_row()? { needs_.push(t) }; return }

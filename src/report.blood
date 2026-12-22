@@ -1,0 +1,108 @@
+/// Reads what `blood check` refused out of what it printed.
+namespace blood_ml
+
+/// A refusal, and its place in the file it is about, with a 1-based line and column.
+pub struct Refused { pub path: str, pub line: u64, pub col: u64, pub refusal: Refusal }
+
+/// Every refusal in `report`. They look like
+/// `[check] rejected CODE: MESSAGE (DEFINITION) at PATH:LINE:COLUMN (expr N)`, or for what it can't compile
+/// yet, `[check] unsupported construct: WHAT (DEFINITION) at ..`.
+pub fn read_report(report: str) -> Vec<Refused> {
+    let out: Vec<Refused> = []
+    for part in report.split("\n") {
+        let line = part.trim()
+        if !line.starts_with("[") { continue }
+        let lead = if line.contains("] rejected ") { "] rejected " } else { "] unsupported construct: " }
+        let from_ = (line.find(lead) ?? continue) + lead.len()
+        let (at, place) = last_place(line) ?? continue
+        if at < from_ { continue }
+        let said = without_owner(line[from_..at].trim())
+        if lead != "] rejected " {
+            out.push(Refused { path: place.0.clone(), line: place.1, col: place.2, refusal: Refusal { code: "not_built_yet", message: said, hint: "" } })
+            continue
+        }
+        let colon = said.find(": ") ?? said.len()
+        let code = if said[0..colon].contains(" ") { said[0..said.find(" ") ?? colon].clone() } else { said[0..colon].clone() }
+        let message = if colon < said.len() { said[colon + 2..said.len()].clone() } else { "" }
+        out.push(Refused { path: place.0.clone(), line: place.1, col: place.2, refusal: Refusal { code, message, hint: "" } })
+    }
+    out
+}
+
+/// The last ` at PATH:LINE:COLUMN` or `(in PATH:LINE:COLUMN)` in `line`, and where it begins.
+priv fn last_place(line: str) -> Option<(u64, (str, u64, u64))> {
+    for lead in [" (in ", " at "] {
+        let end = line.len()
+        while end > 0 {
+            let at = line[0..end].rfind(lead) ?? break
+            if place_at(line, at + lead.len()) is .Some(p) { return .Some((at, p)) }
+            end = at
+        }
+    }
+    .None
+}
+/// `PATH:LINE:COLUMN` at `lo`.
+priv fn place_at(line: str, lo: u64) -> Option<(str, u64, u64)> {
+    let colon = lo + (line[lo..line.len()].find(".blood:") ?? return .None) + 6
+    let i = colon + 1
+    let numbers: Vec<u64> = []
+    while numbers.len() < 2 {
+        let from_ = i
+        let n: u64 = 0
+        while i < line.len() && is_digit(line.byte(i)) { n = n * 10 + (line.byte(i) - '0').to_u64(); i += 1 }
+        if i == from_ { return .None }
+        numbers.push(n)
+        if numbers.len() == 1 { if i < line.len() && line.byte(i) == ':' { i += 1 } else { return .None } }
+    }
+    .Some((line[lo..colon].clone(), numbers[0], numbers[1]))
+}
+/// `s` without the bracketed name of the definition it ends with.
+priv fn without_owner(s: str) -> str {
+    if !s.ends_with(")") { return s.clone() }
+    let depth: u64 = 0
+    let i = s.len()
+    while i > 0 {
+        i -= 1
+        if s.byte(i) == ')' { depth += 1 }
+        if s.byte(i) == '(' { depth -= 1; if depth == 0 { return s[0..i].trim() } }
+    }
+    s.clone()
+}
+
+/// The source of what is refused at `line` and `col` of `m`'s Blood. Blood only says where it starts, so
+/// this is the longest piece that starts there and stays on a line.
+pub fn spot(m: Made, r: Refused) -> Span {
+    let at = offset_of(m.text, r.line - 1, r.col - 1)
+    let best: Option<Span> = .None
+    for s in m.segs {
+        if s.lo != at || m.src[s.src.lo..s.src.hi].contains("\n") { continue }
+        let size = s.src.hi - s.src.lo
+        let better = match best { .None => true, .Some(b) => if r.refusal.code == "unbound_name" { size < b.hi - b.lo } else { size > b.hi - b.lo } }
+        if better { best = .Some(s.src) }
+    }
+    best ?? source_of(m, at, at) ?? Span { lo: 0, hi: 0 }
+}
+
+/// A refusal about a `.mbl` file: which of `made` it is in, and what to say.
+pub struct Placed { pub file: u64, pub code: str, pub diag: Diag }
+
+/// What `report` refuses in `made`, once each.
+pub fn placed(report: str, root: str, made: Vec<Made>) -> Vec<Placed> {
+    let out: Vec<Placed> = []
+    for r in read_report(report) {
+        for i in 0..made.len() {
+            if place_in("${r.path}:", root, made[i]) is .None { continue }
+            // Whoever provides a layer with a mistake in its state is refused as well.
+            let at = offset_of(made[i].text, r.line - 1, r.col - 1)
+            if r.refusal.message.contains("layer_step") && made[i].text[at..made[i].text.len()].starts_with("provide ") { break }
+            // A refusal can name a second place, which may be in another file.
+            let told = Refusal { code: r.refusal.code.clone(), message: rewrite_places(r.refusal.message, root, made), hint: "" }
+            let diag = explain(made[i], told, spot(made[i], r))
+            let twice = false
+            for p in out { if p.file == i && p.diag == diag { twice = true } }
+            if !twice { out.push(Placed { file: i, code: r.refusal.code.clone(), diag }) }
+            break
+        }
+    }
+    out
+}

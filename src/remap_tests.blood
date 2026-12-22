@@ -1,14 +1,14 @@
 /// Positions and wording carried back from Blood.
 namespace blood_ml
 
-priv fn sample() -> Made fails { NotFound } {
+priv fn sample() -> Made {
     let src = "module shop\n\ndef add(a, b : u64) -> u64 =\n  a + b\n"
     let names = Names {}
-    match translate_one("src/a.mbl", src, "src/generated/a.blood", parse(src), mut names) { .Ok(m) => m, .Err(_) => fail NotFound {} }
+    translate_one("src/a.mbl", src, "src/generated/a.blood", parse(src), mut names).made
 }
 
 test "a generated place becomes the source's" {
-    let m = sample()?
+    let m = sample()
     let line = place_of(m.text, m.text.find("a + b")?).line
     let made: Vec<Made> = [move m]
     assert rewrite_places("trap at src/generated/a.blood:$line:9: overflow", "/w/shop", made) == "trap at src/a.mbl:4:7: overflow"
@@ -17,7 +17,7 @@ test "a generated place becomes the source's" {
 }
 
 test "another workspace member's file of the same name is left alone" {
-    let made: Vec<Made> = [move sample()?]
+    let made: Vec<Made> = [move sample()]
     let theirs = "at two/src/generated/a.blood:4:5"
     assert rewrite_places(theirs, "/w/one", made) == theirs
     assert rewrite_places("at one/src/generated/a.blood:5:5", "/w/one", made) == "at src/a.mbl:4:3"
@@ -34,15 +34,13 @@ test "types are shown as the file would write them" {
     assert ml_type(known, "é.shop.Percent → ü") == "é.shop.Percent → ü"
 }
 
-test "only the server's last word on a file counts" {
-    let old = "{\"params\":{\"uri\":\"file:///a\",\"diagnostics\":[{\"range\":{\"start\":{\"line\":2,\"character\":4},\"end\":{\"line\":2,\"character\":5}},\"code\":\"x\",\"message\":\"rejected x: no\\nhint: yes\"}]}}"
-    let clear = "{\"params\":{\"uri\":\"file:///a\",\"diagnostics\":[]}}"
-    let first = "Content-Length: ${old.len()}\r\n\r\n$old"
-    let found = problems(first)
-    assert found.len() == 1
-    assert found[0].line == 2 && found[0].col == 4
-    assert found[0].refusal.message == "no" && found[0].refusal.hint == "hint: yes"
-    assert problems("${first}Content-Length: ${clear.len()}\r\n\r\n$clear").len() == 0
+test "refusals are read out of a report" {
+    let found = read_report("[check] rejected type_mismatch: expected `str`, found `u64` (m.f) at src/a.blood:3:14 (expr 1)\n --> src/a.blood:3:14\n[check] rejected privacy_violation: priv struct pattern (b.h (x)) (in b.blood:12:1)\n[load] rejected dup: x (first at a.blood:1:2, second at a.blood:3:4) (a.blood) at a.blood:3:4\nerror: 3 definition(s) refused")
+    let shown = [ "${r.path} ${r.line} ${r.col} ${r.refusal.code}: ${r.refusal.message}" for r in found ]
+    assert shown[0] == "src/a.blood 3 14 type_mismatch: expected `str`, found `u64`"
+    assert shown[1] == "b.blood 12 1 privacy_violation: priv struct pattern"
+    assert shown[2] == "a.blood 3 4 dup: x (first at a.blood:1:2, second at a.blood:3:4)"
+    assert shown.len() == 3
 }
 
 /// Deliberate mistakes. `-- !` marks the line Blood's refusal must land on, with words it must hold.
@@ -124,16 +122,6 @@ def by_name_kept(xs : Vec str) -> Vec (Boxed str) =
 service Rates
   def rate(code : str) -> u64
 
-layer Rates.File(path : str) provides Rates
-  needs Fs
-  fails std.sys.IoError, Malformed
-  let text : str = Fs.read_text(path)? -- ! can only be a plain value
-  def rate(code : str) -> u64 = text.len()
-
-layer Rates.Sum(k : u64) provides Rates
-  let c : u64 = k + 1 -- ! can only be a plain value
-  def rate(code : str) -> u64 = c
-
 layer Rates.Empty provides Rates -- ! missing required op `rate`
   def other(code : str) -> u64 = 2
 
@@ -182,6 +170,25 @@ def twice() -> u64 = 1
 def twice() -> u64 = 2 -- ! `twice` is already defined, at a.mbl:8
 "#
 
+/// Blood only looks at a layer's state once everything else is right.
+priv const STATE: str = r#"module oops
+
+import std.sys (Fs)
+
+service Rates
+  def rate(code : str) -> u64
+
+layer Rates.File(path : str) provides Rates
+  needs Fs
+  fails std.sys.IoError, Malformed
+  let text : str = Fs.read_text(path)? -- ! can only be a plain value
+  def rate(code : str) -> u64 = text.len()
+
+layer Rates.Sum(k : u64) provides Rates
+  let c : u64 = k + 1 -- ! can only be a plain value
+  def rate(code : str) -> u64 = c
+"#
+
 /// Every marked line of `src` without its refusal, and every refusal without its mark.
 priv fn misplaced(src: str) -> Vec<str> needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError, std.Malformed, Occupied } {
     let dir = std.r#test.TempDir.new()?
@@ -191,11 +198,12 @@ priv fn misplaced(src: str) -> Vec<str> needs { std.sys.Fs, std.sys.Process, std
         let root = std.sys.Fs.resolve(dir.path())?
         std.sys.write_text("$root/package.blood", "Package { name: \"oops\" }\n")?
         std.sys.write_text("$root/a.mbl", src)?
-        let p = Project { root: root.clone(), home: root, srcs: [""] }
+        let p = Project { root: root.clone(), home: root, packages: [""], srcs: [""] }
         let b = translate(p)?
         for c in b.complaints { problem.push(c.clone()) }
         write_build(p, b)?
-        let shown = refusals(p, b.made)?
+        let ran = blood(p, ["--all-errors", "check"])?
+        let shown = [ render(x.diag, b.made[x.file].from_, b.made[x.file].src) for x in placed("${ran.stdout}${ran.stderr}", p.root, b.made) ]
         let marks: u64 = 0
         let number: u64 = 0
         for line in src.split("\n") {
@@ -216,11 +224,12 @@ test "Blood's refusals land on the .mbl line that caused them" {
         assert std.text.join(misplaced(MISTAKES)?, "\n") == ""
         assert std.text.join(misplaced(UNKNOWN)?, "\n") == ""
         assert std.text.join(misplaced(TWICE)?, "\n") == ""
+        assert std.text.join(misplaced(STATE)?, "\n") == ""
     }
 }
 
 test "terse refusals are explained" {
-    let m = sample()?
+    let m = sample()
     let clone = explain(m, Refusal { code: "derive_attr", message: "remove Clone; non-linear types implement Clone automatically by their fields", hint: "" }, Span { lo: 0, hi: 6 })
     assert clone.message == "`Clone` can't be derived"
     let private = explain(m, Refusal { code: "privacy_violation", message: "priv struct literal", hint: "" }, Span { lo: 0, hi: 6 })

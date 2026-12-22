@@ -36,7 +36,7 @@ pub fn command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, std.sy
     let checked = blood(p, ["--all-errors", "check"])?
     if exit_code(checked.status) != 0 {
         let report = "${checked.stdout}${checked.stderr}"
-        let shown = refusals(p, b.made)?
+        let shown = [ render(x.diag, b.made[x.file].from_, b.made[x.file].src) for x in placed(report, p.root, b.made) ]
         for h in move hand_written(p, report, b.made) { shown.push(h) }
         // Never fail silently: if nothing could be placed, show what `blood` said.
         if shown.is_empty() { shown.push(rewrite_places(report, p.root, b.made)) }

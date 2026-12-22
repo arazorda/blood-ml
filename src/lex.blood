@@ -3,7 +3,7 @@
 namespace blood_ml
 
 @derive(Copy, Eq)
-pub enum Tok { Word, Number, Text, Char, Op, End }
+pub enum Tok { Word, Number, Text, Char, Op, Bad, End }
 
 @derive(Copy)
 pub struct Token {
@@ -18,7 +18,7 @@ pub struct Token {
 /// One `---` line, documenting the token at index `before`.
 pub struct DocLine { pub text: str, pub before: u64 }
 
-pub struct Lexed { pub tokens: Vec<Token>, pub docs: Vec<DocLine> }
+pub struct Lexed { pub tokens: Vec<Token>, pub docs: Vec<DocLine>, pub errors: Vec<Diag> }
 
 priv const OPS3: [str; 1] = ["..="]
 priv const OPS2: [str; 17] = ["->", "|>", "??", "==", "!=", "<=", ">=", "+=", "-=", "*=", "/=", "%=", "..", "<<", ">>", "&&", "||"]
@@ -98,13 +98,15 @@ priv fn op_len(src: str, at: u64, end: u64) -> u64 {
     0
 }
 
-pub fn lex(src: str) -> Lexed fails { Diag } { lex_range(src, 0, src.len(), true)? }
+pub fn lex(src: str) -> Lexed { lex_range(src, 0, src.len(), true) }
 
 /// Tokens of `src[lo..hi]`, with spans into the whole of `src`. `layout` is false inside a string's
-/// `${ .. }` hole, where line breaks mean nothing.
-pub fn lex_range(src: str, lo: u64, hi: u64, layout: bool) -> Lexed fails { Diag } {
+/// `${ .. }` hole, where line breaks mean nothing. Whatever can't be read is one `Bad` token, up to the
+/// end of its line, and an error.
+pub fn lex_range(src: str, lo: u64, hi: u64, layout: bool) -> Lexed {
     let tokens: Vec<Token> = []
     let docs: Vec<DocLine> = []
+    let errors: Vec<Diag> = []
     let i = lo
     let line = lo
     let fresh = layout
@@ -120,8 +122,9 @@ pub fn lex_range(src: str, lo: u64, hi: u64, layout: bool) -> Lexed fails { Diag
         }
         if b == ' ' || b == '\r' { i += 1; space = true; continue }
         if b == '\t' {
-            if fresh { fail oops(i, i + 1, "indentation must use spaces, not tabs", "replace this tab with spaces") }
-            i += 1
+            let from_ = i
+            while i < hi && src.byte(i) == '\t' { i += 1 }
+            if fresh { errors.push(oops(from_, i, "indentation must use spaces, not tabs", "replace this tab with spaces")) }
             space = true
             continue
         }
@@ -133,25 +136,13 @@ pub fn lex_range(src: str, lo: u64, hi: u64, layout: bool) -> Lexed fails { Diag
             continue
         }
         let after_dot = tokens.len() > 0 && !space && src[tokens[tokens.len() - 1].span.lo..tokens[tokens.len() - 1].span.hi] == "."
-        let (kind, end): (Tok, u64) = if is_word_start(b) {
-            let e = i
-            while e < hi && is_word_byte(src.byte(e)) { e += 1 }
-            (Tok.Word, e)
-        } else if is_digit(b) {
-            (Tok.Number, number_end(src, i, hi, after_dot))
-        } else if b == '"' {
-            if i + 2 < hi && src.byte(i + 1) == '"' && src.byte(i + 2) == '"' {
-                fail oops(i, i + 3, "triple-quoted strings aren't supported yet", "use `\"` with `\\n`")
+        let (kind, end) = match (try token_at(src, i, hi, after_dot)) {
+            .Ok(found) => found
+            .Err(e) => {
+                errors.push(e)
+                let stop = line_end(src, i)
+                (Tok.Bad, if stop < hi { stop } else { hi })
             }
-            (Tok.Text, text_end(src, i, hi)?)
-        } else if b == '\'' {
-            let e = if i + 1 < hi && src.byte(i + 1) == '\\' { i + 3 } else { i + 2 }
-            if e >= hi || src.byte(e) != '\'' { fail oops(i, i + 1, "a character is one ASCII letter in quotes, like `'a'`", "use `\"..\"` for text") }
-            (Tok.Char, e + 1)
-        } else {
-            let n = op_len(src, i, hi)
-            if n == 0 { fail oops(i, char_end(src, i, hi), "this character isn't part of blood-ml", "") }
-            (Tok.Op, i + n)
         }
         tokens.push(Token { kind, span: Span { lo: i, hi: end }, col: i - line + 1, line_start: fresh, space_before: space })
         fresh = false
@@ -159,7 +150,31 @@ pub fn lex_range(src: str, lo: u64, hi: u64, layout: bool) -> Lexed fails { Diag
         i = end
     }
     tokens.push(Token { kind: .End, span: Span { lo: hi, hi }, col: 0, line_start: layout, space_before: true })
-    Lexed { tokens, docs }
+    Lexed { tokens, docs, errors }
+}
+/// The kind of the token at `i`, and where it ends.
+priv fn token_at(src: str, i: u64, hi: u64, after_dot: bool) -> (Tok, u64) fails { Diag } {
+    let b = src.byte(i)
+    if is_word_start(b) {
+        let e = i
+        while e < hi && is_word_byte(src.byte(e)) { e += 1 }
+        return (Tok.Word, e)
+    }
+    if is_digit(b) { return (Tok.Number, number_end(src, i, hi, after_dot)) }
+    if b == '"' {
+        if i + 2 < hi && src.byte(i + 1) == '"' && src.byte(i + 2) == '"' {
+            fail oops(i, i + 3, "triple-quoted strings aren't supported yet", "use `\"` with `\\n`")
+        }
+        return (Tok.Text, text_end(src, i, hi)?)
+    }
+    if b == '\'' {
+        let e = if i + 1 < hi && src.byte(i + 1) == '\\' { i + 3 } else { i + 2 }
+        if e >= hi || src.byte(e) != '\'' { fail oops(i, i + 1, "a character is one ASCII letter in quotes, like `'a'`", "use `\"..\"` for text") }
+        return (Tok.Char, e + 1)
+    }
+    let n = op_len(src, i, hi)
+    if n == 0 { fail oops(i, char_end(src, i, hi), "this character isn't part of blood-ml", "") }
+    (Tok.Op, i + n)
 }
 
 pub fn char_end(src: str, at: u64, end: u64) -> u64 {
