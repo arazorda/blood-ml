@@ -51,7 +51,7 @@ pub def total(prices : Vec u64, off : Percent) -> u64 =
     def cut(price : u64) -> u64 = discount(price, off)
 ```
 
-This is v0.2. The syntax, what comes later and why are in [FUTURE.md](FUTURE.md); what to watch out for is in [LIMITS.md](LIMITS.md).
+This is v0.3. The syntax, what comes later and why are in [FUTURE.md](FUTURE.md); what to watch out for is in [LIMITS.md](LIMITS.md).
 
 ## Use it
 
@@ -61,7 +61,7 @@ You need `blood` on your `PATH` (tested with 0.0.19).
 blood build -o blood-ml      # in this folder
 ```
 
-Then, in any Blood package that holds `.mbl` files:
+Then, in any Blood package or workspace that holds `.mbl` files:
 
 ```sh
 blood-ml check
@@ -99,4 +99,4 @@ blood check && blood test && blood lint
 examples/check.sh
 ```
 
-`src/lex.blood` → `parse*.blood` → `ast.blood` → `emit*.blood` is the translation. `lsp.blood` and `remap.blood` bring errors back, and `project.blood` handles files.
+`src/lex.blood` → `parse*.blood` → `ast.blood` → `emit*.blood` is the translation. `lsp.blood` and `remap.blood` bring errors back, `relay.blood` those of a running program, and `project.blood` handles files.

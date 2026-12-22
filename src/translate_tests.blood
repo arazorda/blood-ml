@@ -255,6 +255,7 @@ test "refused, on the right line" {
         ("def f(k : u64) -> u64 =\n  let k = 3\n  g()\n  where\n    def g() -> u64 = k", "4: `g` reads the parameter `k`, which another `k` hides here"),
         ("def f(k : u64) -> u64 = g(1)\n  where\n    def g(k : u64) -> u64 = h()\n    def h() -> u64 = k", "4: this `k` hides the one a helper called here reads"),
         ("newtype Id = u64\ndef f() -> Id = Id(1, 2)", "3: `Id` wraps one value"),
+        ("trait A a\n  def x(s : Self, y : b) -> a", "3: a trait's functions can't have type variables of their own, and `b` is one"),
         ("trait A\n  pub def x() = ()", "3: members have no `pub` of their own"),
         ("trait A given Ord a\n  def x() = ()", "2: Blood's traits can't require other traits"),
         ("trait A\n  def x()\n    needs Fs", "4: a trait's functions can't need a service"),

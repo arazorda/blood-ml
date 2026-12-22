@@ -131,8 +131,8 @@ Stages are in order, not dated. From v0.3 on, stages only **add** syntax; code f
 |---|---|---|---|
 | **v0.1** Everyday code | types, functions, effects, loops, tests | stock Blood | **Built** (`src/`, see `README.md`) |
 | **v0.2** Abstractions | traits, services, layers, helpers, concurrency | stock Blood | **Built** |
-| **v0.3** Errors and tools | nothing | stock Blood | **Next** |
-| **v0.4** Editor support | nothing | stock Blood | Planned |
+| **v0.3** Errors and tools | nothing | stock Blood | **Built** |
+| **v0.4** Editor support | nothing | stock Blood | **Next** |
 | **v0.5** Formatter | nothing; goes last, once the syntax has settled | stock Blood | Planned |
 | **v1** Native frontend | nothing — same source, native errors | fork | Dropped; see §2 |
 | **v2** Proofs | `proved` | fork of Blood, still through blood-ml | Design; opens the fork |
@@ -257,10 +257,10 @@ The rest of v0.2, as built:
 
 ### v0.3 — Errors and tools (stock Blood)
 
-No new syntax. In order:
-1. Our own wording for the refusals that are still terse: `trait_call`, "priv struct literal", a test title that clashes with a function, `deriving Clone`.
-2. Crashes under `blood-ml run` that name the `.mbl` line, as `blood-ml test` does. `run` hands the program our own terminal so that windows, colours and prompts work. Rewriting its errors means reading them through a pipe, which must stream, and which stops the program seeing a terminal there. Line directives from upstream would avoid all this.
-3. Translating every member of a workspace at once.
+No new syntax:
+* Our own wording for the refusals that were terse: private records, a test named like a function, `deriving Clone`, operators, and what Blood can't compile yet. A guess at a misspelt name is only shown when it is close.
+* Crashes under `blood-ml run` name the `.mbl` line, as they do under `test`. The program's errors stream through blood-ml to do this, so it sees no terminal there. Line directives in Blood ([anomalyco/blood#292](https://github.com/anomalyco/blood/issues/292)) would make that unnecessary.
+* Every member of a workspace is translated at once, from anywhere in it, and members can use each other's newtypes as functions.
 
 ### v0.4 — Editor support (stock Blood)
 

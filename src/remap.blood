@@ -118,8 +118,7 @@ pub fn explain(m: Made, r: Refusal, span: Span) -> Diag {
         }
         "unbound_name" => {
             let name = if q.len() > 0 { q[0].clone() } else { message[0..message.find(" ") ?? message.len()].clone() }
-            let close = std.text.join([ "`$n`" for n in between("$message ", "did you mean ", "? ").split(" or ") if !n.is_empty() ], " or ")
-            bad(span, "`$name` isn't defined here", if close.is_empty() { "check the spelling, or import it: `import some.module ($name)`" } else { "did you mean $close? If it lives in another module, import it" })
+            bad(span, "`$name` isn't defined here", advice(name, [ ml_type(m.known, "$g") for g in between("$message ", "did you mean ", "? ").split(" or ") ]))
         }
         "unhandled_failure" if q.len() > 0 => {
             let errors = raised(q)
@@ -160,11 +159,40 @@ pub fn explain(m: Made, r: Refusal, span: Span) -> Diag {
             bad(span, "this has to take its input over", if starts_upper(wrote) && !wrote.contains("(") { "write `\\(move x) -> $wrote(move x)`" } else { "hand the value over with `move`; for a lambda, write `\\(move x) -> ..`" })
         }
         "convention_mismatch" if message.contains("expects `view`") || message.contains("the callee only reads") => bad(span, "this only gets to read its input", "drop the `move` or `mut`")
+        "duplicate_definition" if message.contains("first declared at ") => {
+            let head = message[0..message.find(" (") ?? message.len()].clone()
+            let name = last_part(head)
+            let first = between(message, "first declared at ", ", ")
+            if m.src[span.lo..span.hi].starts_with("test ") {
+                bad(span, "this test has the same name as `$name`, at $first", "give the test a title of two words or more")
+            } else { bad(span, "`$name` is already defined, at $first", "rename one of them") }
+        }
+        "privacy_violation" if message.starts_with("priv struct ") => {
+            let wrote = m.src[span.lo..span.hi].clone()
+            let name = if wrote.contains("{") && starts_upper(wrote) { "`${wrote[0..wrote.find("{") ?? 0].trim()}`" } else { "a record" }
+            if message.contains("pattern") { bad(span, "this takes $name apart, but not all of its fields are public here", "read the public ones by name, as in `x.field`") }
+            else { bad(span, "$name can't be built here, because not all of its fields are public", "call a function its module offers for this, or make the fields `pub`") }
+        }
+        "derive_attr" if message.contains("remove Clone") => bad(span, "`Clone` can't be derived", "leave it out: anything that isn't `linear` can already be cloned")
+        "invalid_operator" if q.len() > 0 && message.starts_with("found ") => bad(span, "this operator doesn't work on `${q[0]}`", "`<` and `>` need `Ord`, which a type can derive; arithmetic only works on numbers")
+        "not_built_yet" if !message.contains("layer_step") => bad(span, "Blood can't compile this yet", "Blood calls what is missing `$message`")
         _ if message.contains("layer_step") => bad(span, "a layer's state can only be a plain value or one call to a `def`", "put the work in a `def`, and call that here")
         "untyped_literal" => bad(span, "this number needs a type", "write it where the value is first bound, such as `let n : u64 = 1`")
         "non_exhaustive_match" => bad(span, "this `case` misses ${variants(q)}", "add a branch for each, or `_ -> ...`")
         _ => bad(span, if message.is_empty() { "Blood refuses this: ${r.code}" } else { ml_types(m.known, message) }, "")
     }
+}
+priv fn last_part(path: str) -> str { let at = path.rfind(".") ?? return path.clone(); path[at + 1..path.len()].clone() }
+/// What to do about an unknown `name`. Of Blood's guesses, those from `std` only help when they have the
+/// very name.
+pub fn advice(name: str, guesses: Vec<str>) -> str {
+    let near: Vec<str> = []
+    for g in guesses {
+        if g.is_empty() { continue }
+        if last_part(g) == last_part(name) && g.contains(".") { return "it may be the one you get with `import ${g[0..g.rfind(".") ?? 0]} (${last_part(g)})`" }
+        if !g.starts_with("std.") { near.push("`$g`") }
+    }
+    if near.is_empty() { "check the spelling, or import it: `import some.module (${last_part(name)})`" } else { "did you mean ${std.text.join(near, " or ")}?" }
 }
 /// The errors in "`f` raises `A`, `B`, which are not handled here": all but the first and the advice.
 priv fn raised(q: Vec<str>) -> Vec<str> {

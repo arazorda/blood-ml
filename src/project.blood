@@ -1,42 +1,90 @@
-/// Finds a package's `.mbl` files, writes their Blood next to them, and runs `blood` over the result.
+/// Finds the `.mbl` files of a package, or of every package in its workspace, writes their Blood next to
+/// them, and runs `blood` over the result.
 namespace blood_ml
 
-pub struct Package { pub root: str, pub src: str }
+pub struct Project {
+    /// The workspace's folder, or the package's when it is in none. Every other path starts here, as in
+    /// what `blood` prints.
+    pub root: str
+    /// Where `blood` runs.
+    pub home: str
+    /// Each package's source folder; "" is `root` itself.
+    pub srcs: Vec<str>
+}
 
 /// Everything one build produced: files to write, and what to tell the user about the rest.
 pub struct Build { pub made: Vec<Made>, pub complaints: Vec<str> }
 
 priv const FOLDER: str = "generated"
 
-/// The nearest folder at or above `from_` with a `package.blood`.
-pub fn find_package(from_: str) -> Option<Package> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+/// What `blood` would work on from `from_`: the nearest package and its workspace, if it has one.
+/// Like `blood`, a package the workspace doesn't list is on its own.
+pub fn find_project(from_: str) -> Option<Project> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     let dir = std.sys.Fs.resolve(from_)?
+    let package = ""
     while true {
-        if std.sys.Fs.exists("$dir/package.blood")? {
-            let manifest = std.sys.Fs.read_text("$dir/package.blood")?
-            let named = src_field(manifest)
-            let src = if !named.is_empty() { named } else if std.sys.Fs.exists("$dir/src")? { "src" } else { "" }
-            return .Some(Package { root: dir, src })
+        if package.is_empty() && std.sys.Fs.exists("$dir/package.blood")? { package = dir.clone() }
+        if std.sys.Fs.exists("$dir/workspace.blood")? {
+            let members = find_members(dir)?
+            let here = if package.len() > dir.len() { package[dir.len() + 1..package.len()].clone() } else { "" }
+            if package.is_empty() || members.contains(here) {
+                let srcs: Vec<str> = []
+                for m in members { srcs.push(source_folder(dir, m)?) }
+                return .Some(Project { root: dir.clone(), home: if package.is_empty() { dir } else { package }, srcs })
+            }
+            break
         }
         let cut = dir.rfind("/") ?? 0
-        if cut == 0 { return .None }
+        if cut == 0 { break }
         dir = dir[0..cut].clone()
     }
-    .None
+    if package.is_empty() { return .None }
+    .Some(Project { root: package.clone(), home: package.clone(), srcs: [source_folder(package, "")?] })
 }
-/// The `src: ".."` field of a manifest's own braces, or "".
-pub fn src_field(manifest: str) -> str {
+/// The source folder of the package in `root/rel`, relative to `root`.
+priv fn source_folder(root: str, rel: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let dir = joined(root, rel)
+    let named = field_texts(std.sys.Fs.read_text("$dir/package.blood")?, "src")
+    let src = if named.len() > 0 { named[0].clone() } else if std.sys.Fs.exists("$dir/src")? { "src" } else { "" }
+    if src.is_empty() { rel.clone() } else { joined(rel, src) }
+}
+/// The packages `root/workspace.blood` lists, relative to `root`.
+priv fn find_members(root: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let out: Vec<str> = []
+    for m in field_texts(std.sys.Fs.read_text("$root/workspace.blood")?, "members") {
+        if m.ends_with("/**") { packages_in(root, m[0..m.len() - 3].clone(), true, mut out)? }
+        else if m.ends_with("/*") { packages_in(root, m[0..m.len() - 2].clone(), false, mut out)? }
+        else {
+            let rel = if m == "." { "" } else { m.clone() }
+            if !out.contains(rel) && std.sys.Fs.exists("${joined(root, rel)}/package.blood")? { out.push(rel) }
+        }
+    }
+    out
+}
+priv fn packages_in(root: str, rel: str, deep: bool, mut out: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists("$root/$rel")? { return }
+    let entries = std.sys.Fs.list("$root/$rel")?
+    entries.sort_by { a, b => a.name.cmp(b.name) }
+    for e in entries {
+        if !(e.kind is .Dir) || e.name.starts_with(".") || e.name == FOLDER { continue }
+        let path = "$rel/${e.name}"
+        if !out.contains(path) && std.sys.Fs.exists("$root/$path/package.blood")? { out.push(path.clone()) }
+        if deep { packages_in(root, path, true, mut out)? }
+    }
+}
+/// The strings given to `field` inside a manifest's own braces: one, or a list.
+pub fn field_texts(manifest: str, field: str) -> Vec<str> {
+    let out: Vec<str> = []
     let i: u64 = 0
     let depth: u64 = 0
-    // The last word, once its `:` is read; a string straight after it is its value.
+    // The last field named; the strings before the next one are its own.
     let word = ""
     while i < manifest.len() {
         let b = manifest.byte(i)
         if b == '/' && i + 1 < manifest.len() && manifest.byte(i + 1) == '/' { i = line_end(manifest, i); continue }
         if b == '"' {
-            let end = text_end(manifest, i, manifest.len()) ?? return ""
-            if word == "src" && depth == 1 { return manifest[i + 1..end - 1].clone() }
-            word = ""
+            let end = text_end(manifest, i, manifest.len()) ?? return out
+            if word == field && depth == 1 { out.push(manifest[i + 1..end - 1].clone()) }
             i = end
             continue
         }
@@ -50,7 +98,7 @@ pub fn src_field(manifest: str) -> str {
         if b == '}' && depth > 0 { depth -= 1 }
         i += 1
     }
-    ""
+    out
 }
 
 priv fn joined(a: str, b: str) -> str { if a.is_empty() { b.clone() } else { "$a/$b" } }
@@ -71,23 +119,29 @@ priv fn find_files(root: str, rel: str, ext: str, mut out: Vec<str>) needs { std
 }
 
 /// Translates every `.mbl` file of `p` without writing anything.
-pub fn translate(p: Package) -> Build needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
-    let files: Vec<str> = []
-    find_files(p.root, p.src, ".mbl", mut files)?
+pub fn translate(p: Project) -> Build needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    // Each file, and where its Blood goes.
+    let files: Vec<(str, str)> = []
+    let names = Names {}
+    for src in p.srcs {
+        let found: Vec<str> = []
+        find_files(p.root, src, ".mbl", mut found)?
+        for f in found {
+            let below = if src.is_empty() { f.clone() } else { f[src.len() + 1..f.len()].clone() }
+            files.push((f.clone(), joined(src, "$FOLDER/${below[0..below.len() - 4]}.blood")))
+        }
+        let ours: Vec<str> = []
+        find_files(p.root, src, ".blood", mut ours)?
+        for f in ours { add_blood_names(std.sys.Fs.read_text("${p.root}/$f")?, mut names.defs) }
+    }
     let b = Build { made: [], complaints: [] }
     let sources: Vec<str> = []
-    for f in files { sources.push(std.sys.Fs.read_text("${p.root}/$f")?) }
+    for (f, _) in files { sources.push(std.sys.Fs.read_text("${p.root}/$f")?) }
     let parsed = [ parse(src) for src in sources ]
     // Any file may use or clash with a name from another, so all are known before the first is written.
-    let names = Names {}
     for q in parsed { names.add(q.module) }
-    let ours: Vec<str> = []
-    find_files(p.root, p.src, ".blood", mut ours)?
-    for f in ours { add_blood_names(std.sys.Fs.read_text("${p.root}/$f")?, mut names.defs) }
     for i in 0..files.len() {
-        let f = files[i]
-        let below = if p.src.is_empty() { f.clone() } else { f[p.src.len() + 1..f.len()].clone() }
-        let to = joined(p.src, "$FOLDER/${below[0..below.len() - 4]}.blood")
+        let (f, to) = files[i]
         match translate_one(f, sources[i], to, parsed[i], mut names) {
             .Ok(m) => b.made.push(m)
             .Err(errors) => for d in errors { b.complaints.push(render(d, f, sources[i])) }
@@ -133,10 +187,12 @@ pub fn translate_one(from_: str, src: str, to_: str, parsed: Parsed, mut names: 
 
 /// Writes what changed, and deletes generated files whose source is gone. A file is only ever
 /// replaced or deleted when it carries our first line.
-pub fn write_build(p: Package, b: Build) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, Occupied } {
-    let folder = joined(p.src, FOLDER)
+pub fn write_build(p: Project, b: Build) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, Occupied } {
     let old: Vec<str> = []
-    if std.sys.Fs.exists("${p.root}/$folder")? { find_files(p.root, folder, ".blood", mut old)? }
+    for src in p.srcs {
+        let folder = joined(src, FOLDER)
+        if std.sys.Fs.exists("${p.root}/$folder")? { find_files(p.root, folder, ".blood", mut old)? }
+    }
     for f in old {
         if any_made(b, f) { continue }
         if std.sys.Fs.read_text("${p.root}/$f")?.starts_with(BANNER) { std.sys.Fs.remove("${p.root}/$f")? }
@@ -159,20 +215,20 @@ priv fn any_made(b: Build, f: str) -> bool {
     false
 }
 
-/// `blood VERB ARGS..` in the package, with its output kept.
-pub fn blood(p: Package, words: Vec<str>) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
+/// `blood VERB ARGS..`, with its output kept.
+pub fn blood(p: Project, words: Vec<str>) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
     let cmd = std.sys.command("blood")
     for w in words { std.sys.arg(mut cmd, w) }
-    std.sys.in_dir(mut cmd, p.root)
+    std.sys.in_dir(mut cmd, p.home)
     std.sys.Process.run_status(cmd)?
 }
 pub fn exit_code(e: std.sys.Exit) -> u8 { match e { .Code { code } => code, .Signal { number } => 128 + (number & 127), .Unknown => 1 } }
 
 /// Every refusal `blood` has for the generated files, placed and worded for their sources.
-pub fn refusals(p: Package, made: Vec<Made>) -> Vec<str> needs { std.sys.Process } fails { std.sys.IoError } {
+pub fn refusals(p: Project, made: Vec<Made>) -> Vec<str> needs { std.sys.Process } fails { std.sys.IoError } {
     let cmd = std.sys.command("blood")
     std.sys.arg(mut cmd, "lsp")
-    std.sys.in_dir(mut cmd, p.root)
+    std.sys.in_dir(mut cmd, p.home)
     let child = std.sys.spawn_stdin(cmd)?
     child.write_all(session(p.root, made)) ?? ()
     let out = child.close()?
@@ -183,14 +239,16 @@ pub fn refusals(p: Package, made: Vec<Made>) -> Vec<str> needs { std.sys.Process
             let lo = offset_of(m.text, q.line, q.col)
             let hi = offset_of(m.text, q.end_line, q.end_col)
             let span = source_of(m, lo, hi) ?? source_of(m, lo, lo) ?? Span { lo: 0, hi: 0 }
-            shown.push(render(explain(m, q.refusal, span), m.from_, m.src))
+            // A refusal can name a second place, which may be in another file.
+            let r = Refusal { code: q.refusal.code.clone(), message: rewrite_places(q.refusal.message, p.root, made), hint: q.refusal.hint.clone() }
+            shown.push(render(explain(m, r, span), m.from_, m.src))
         }
     }
     shown
 }
 
 /// The parts of `blood check`'s report about hand-written files.
-pub fn hand_written(p: Package, report: str, made: Vec<Made>) -> Vec<str> {
+pub fn hand_written(p: Project, report: str, made: Vec<Made>) -> Vec<str> {
     let out: Vec<str> = []
     let part = ""
     for line in "$report\n[".split("\n") {

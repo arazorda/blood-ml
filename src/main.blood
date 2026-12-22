@@ -1,7 +1,7 @@
 /// The command line.
 namespace blood_ml
 
-priv const USAGE: str = "usage: blood-ml check | test [blood test flags] | run [blood run flags] [-- args]\n\nTurns every .mbl file of this package into Blood under generated/, then runs `blood` on it.\nErrors point at the .mbl files.\n"
+priv const USAGE: str = "usage: blood-ml check | test [blood test flags] | run [blood run flags] [-- args]\n\nTurns every .mbl file of this package, or of its whole workspace, into Blood under generated/, then runs `blood` on it.\nErrors point at the .mbl files.\n"
 
 pub fn main() -> () {
     provide { std.sys.Host } {
@@ -25,9 +25,9 @@ pub fn command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, std.sy
         complain(USAGE)
         return if verb == "help" || verb == "--help" { 0 } else { 2 }
     }
-    let p = match find_package(".")? {
+    let p = match find_project(".")? {
         .Some(p) => p
-        .None => { complain("blood-ml: no package.blood here or above; `blood new NAME` makes one\n"); return 2 }
+        .None => { complain("blood-ml: no package.blood or workspace.blood here or above; `blood new NAME` makes a package\n"); return 2 }
     }
     let b = translate(p)?
     if !b.complaints.is_empty() { complain(std.text.join(b.complaints, "\n")); return 1 }
@@ -53,16 +53,5 @@ pub fn command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, std.sy
         complain(rewrite_places(ran.stderr, p.root, b.made))
         return exit_code(ran.status)
     }
-    let argv: Vec<std.bytes.Bytes> = [bytes_of("blood")]
-    for w in args { argv.push(bytes_of(w)) }
-    // The program's relative paths are the caller's, so it starts in the caller's folder.
-    exit_code(std.sys.run_raw_inherit(std.sys.RawCommand { argv, cwd: "" }, std.sys.SpawnOptions {
-        stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: false
-    })?)
+    exit_code(run_program(p, b.made, args)?)
 }
-priv fn bytes_of(s: str) -> std.bytes.Bytes {
-    let b = std.bytes.Bytes.new()
-    b.push_str(s)
-    b
-}
-

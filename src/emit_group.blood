@@ -9,6 +9,12 @@ pub fn Emitter.group(mut o: Emitter, a: Ast, it: Item) {
             o.named(name)
             o.generics(a, params, [], [])
             for m in members {
+                let own: Vec<str> = []
+                for q in m.sig.params { type_vars(a, q.ty, .None, mut own) }
+                if m.sig.ret is .Some(t) { type_vars(a, t, .None, mut own) }
+                for v in own {
+                    if !params.contains(v) { o.errors.push(bad(m.sig.name.span, "a trait's functions can't have type variables of their own, and `$v` is one", "give it to the trait: `trait ${name.text}${std.text.join([ " $x" for x in params ], "")} $v`")) }
+                }
                 if m.helpers.len() > 0 { o.errors.push(bad(m.sig.name.span, "a trait's functions can't have `where` helpers", "make the helper a `def` of its own")) }
                 if m.sig.needs_.len() > 0 { o.errors.push(bad(a.types[m.sig.needs_[0].raw].span, "a trait's functions can't need a service", "make this a `service`")) }
             }

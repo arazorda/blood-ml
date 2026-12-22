@@ -75,6 +75,8 @@ def undeclared(s : str) -> u64 =
 def wrong_type(xs : Vec u64) -> Option str =
   .Some(xs) -- ! should be `str`, but it is `Vec u64`
 
+def no_order(a, b : Line) -> bool = a < b -- ! this operator doesn't work on `Line`
+
 def not_mut(xs : Vec u64) =
   xs.push(1) -- ! only borrowed
 
@@ -168,6 +170,18 @@ def f(x : u64) -> u64 =
 def g(x : Bogus) -> u64 = 1 -- ! `Bogus` isn't defined here
 "#
 
+/// So does a name used twice.
+priv const TWICE: str = r#"module oops
+
+def total() -> u64 = 1
+
+test "total" = -- ! this test has the same name as `total`, at a.mbl:3
+  assert total() == 1
+
+def twice() -> u64 = 1
+def twice() -> u64 = 2 -- ! `twice` is already defined, at a.mbl:8
+"#
+
 /// Every marked line of `src` without its refusal, and every refusal without its mark.
 priv fn misplaced(src: str) -> Vec<str> needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError, std.Malformed, Occupied } {
     let dir = std.r#test.TempDir.new()?
@@ -177,7 +191,7 @@ priv fn misplaced(src: str) -> Vec<str> needs { std.sys.Fs, std.sys.Process, std
         let root = std.sys.Fs.resolve(dir.path())?
         std.sys.write_text("$root/package.blood", "Package { name: \"oops\" }\n")?
         std.sys.write_text("$root/a.mbl", src)?
-        let p = Package { root, src: "" }
+        let p = Project { root: root.clone(), home: root, srcs: [""] }
         let b = translate(p)?
         for c in b.complaints { problem.push(c.clone()) }
         write_build(p, b)?
@@ -201,5 +215,20 @@ test "Blood's refusals land on the .mbl line that caused them" {
     provide { std.sys.Host } {
         assert std.text.join(misplaced(MISTAKES)?, "\n") == ""
         assert std.text.join(misplaced(UNKNOWN)?, "\n") == ""
+        assert std.text.join(misplaced(TWICE)?, "\n") == ""
     }
+}
+
+test "terse refusals are explained" {
+    let m = sample()?
+    let clone = explain(m, Refusal { code: "derive_attr", message: "remove Clone; non-linear types implement Clone automatically by their fields", hint: "" }, Span { lo: 0, hi: 6 })
+    assert clone.message == "`Clone` can't be derived"
+    let private = explain(m, Refusal { code: "privacy_violation", message: "priv struct literal", hint: "" }, Span { lo: 0, hi: 6 })
+    assert private.message == "a record can't be built here, because not all of its fields are public"
+}
+
+test "a guess is only passed on when it is close" {
+    assert advice("Clock", ["std.sys.Clock"]) == "it may be the one you get with `import std.sys (Clock)`"
+    assert advice("nope", ["std.perf.HwCounters.none"]) == "check the spelling, or import it: `import some.module (nope)`"
+    assert advice("helpr", ["helper", "std.x.help"]) == "did you mean `helper`?"
 }
