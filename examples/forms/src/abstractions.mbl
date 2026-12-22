@@ -188,9 +188,6 @@ def in_time() -> u64
   with_timeout(seconds(5))
     checked(9)?
 
--- These stay ordinary names when no block follows.
-def ordinary(all, fork, scope : u64) -> u64 = all + fork + scope
-
 -- ---------- What it all means ----------
 
 test "newtypes wrap, unwrap and match" =
@@ -238,4 +235,3 @@ test "tasks run together" =
   provide PoolTasks, Clock.Live
     assert together()? == 3 + 3 + 4 + 12 + 8
     assert in_time()? == 9
-  assert ordinary(1, 2, 3) == 6

@@ -15,14 +15,13 @@ pub struct Parser {
     pub start: u64 = 0
     /// Inside a `requires` or `ensures`, where the next clause's word can't be an argument.
     pub in_clause: bool = false
-    /// Inside a `for`, `while` or `provide` line, where the block below belongs to that word.
-    pub in_header: bool = false
     pub ast: Ast = Ast {}
 }
 
-priv const RESERVED: [str; 32] = [
+priv const RESERVED: [str; 38] = [
     "let", "if", "then", "else", "case", "of", "for", "in", "while", "loop", "try", "catch", "provide", "defer", "errdefer", "assert",
     "fail", "return", "break", "continue", "and", "or", "not", "is", "mut", "move", "where", "def", "rethrow", "true", "false", "pub",
+    "all", "race", "race_ok", "scope", "fork", "with_timeout",
 ]
 
 pub fn is_reserved(word: str) -> bool {
@@ -86,8 +85,8 @@ pub fn Parser.unexpected(p: Parser, wanted: str) -> Diag { bad(p.here().span, "e
 priv fn Parser.stray(p: Parser, otherwise: str) -> Diag {
     let before = if p.pos == 0 { "" } else { p.text_at(p.pos - 1) }
     let first = p.text_at(p.start)
-    let help = if first == "match" { "write `case x of` with a `pattern -> value` line for each branch" } else if before == "do" { "drop the `do`: an indented block needs no word before it" } else if p.here().line_start && (p.here_text() == "." || p.here_text() == "|>") {
-        "a line can't start with `${p.here_text()}`; keep it at the end of the line above, or name the step with `let`"
+    let help = if first == "match" { "write `case x of` with a `pattern -> value` line for each branch" } else if before == "do" { "drop the `do`: an indented block needs no word before it" } else if p.here().line_start && p.here_text() == "." {
+        "a line can't start with `.`; keep it at the end of the line above, or name the step with `let`"
     } else { otherwise.clone() }
     let word = p.here_text()
     bad(p.here().span, if p.here().kind == .End { "the file ends too early" } else { "I didn't expect `$word` here" }, help)
@@ -103,6 +102,16 @@ pub fn Parser.name(mut p: Parser, what: str) -> Name fails { Diag } {
     if is_reserved(text) { fail bad(p.here().span, "`$text` is a keyword, so it can't be $what", "choose another name") }
     let t = p.take()
     Name { text, span: t.span }
+}
+/// A name that a Blood file may have chosen, so it can be a word that is reserved here.
+pub fn Parser.foreign_name(mut p: Parser, what: str) -> Name fails { Diag } {
+    if !p.at_kind(.Word) { fail p.unexpected(what) }
+    let text = p.here_text()
+    Name { text, span: p.take().span }
+}
+/// A field to fill or take apart. Only `name = ..` can be a reserved word: alone it is also a local.
+pub fn Parser.field_name(mut p: Parser) -> Name fails { Diag } {
+    if p.next_is("=") { p.foreign_name("a field")? } else { p.name("a field")? }
 }
 /// `shop.cart` or `Line.total`: names joined by tight dots.
 pub fn Parser.path(mut p: Parser, what: str) -> Name fails { Diag } {
@@ -130,7 +139,6 @@ pub fn Parser.at_block(p: Parser) -> bool {
 pub fn Parser.lines<T>(mut p: Parser, what: str, one: (mut Parser) -> T fails E) -> Vec<T> fails { E, Diag } {
     if !p.at_block() { fail p.unexpected("$what, indented on the next line") }
     let saved = p.limit
-    let header = std.mem.replace(mut p.in_header, false)
     let col = p.here().col
     p.limit = col
     let out: Vec<T> = []
@@ -142,7 +150,6 @@ pub fn Parser.lines<T>(mut p: Parser, what: str, one: (mut Parser) -> T fails E)
         if t.col > col || carries_on(p) { fail p.stray("line this up with the rest of the block, or finish the line above") }
     }
     p.limit = saved
-    p.in_header = header
     out
 }
 
@@ -150,7 +157,6 @@ pub fn Parser.lines<T>(mut p: Parser, what: str, one: (mut Parser) -> T fails E)
 pub fn Parser.listed<T>(mut p: Parser, close: str, one: (mut Parser) -> T fails E) -> Vec<T> fails { E, Diag } {
     let open = p.toks[p.pos - 1].span
     let saved = p.limit
-    let header = std.mem.replace(mut p.in_header, false)
     p.limit = 0
     let out: Vec<T> = []
     while !p.at(close) {
@@ -163,7 +169,6 @@ pub fn Parser.listed<T>(mut p: Parser, close: str, one: (mut Parser) -> T fails 
     }
     let _ = p.expect(close)?
     p.limit = saved
-    p.in_header = header
     out
 }
 
@@ -183,7 +188,6 @@ pub fn parse(src: str) -> Parsed {
     while p.here().kind != .End {
         p.start = p.pos
         p.limit = 1
-        p.in_header = false
         try {
             if p.here().col != 1 { fail bad(p.here().span, "I didn't expect ${p.found()} here", "definitions start in the first column") }
             if p.at("module") {
@@ -232,8 +236,11 @@ priv fn parse_import(mut p: Parser, mut out: Vec<Import>) fails { Diag } {
     }
     let _ = p.take()
     let names = p.listed(")", { mut p =>
-        let name = p.name("a name to import")?
+        let name = p.foreign_name("a name to import")?
         let full = "${path.text}.${name.text}"
+        if is_reserved(name.text) && !p.at("as") {
+            fail bad(name.span, "`${name.text}` is a keyword here", "give it another name: `${name.text} as other`")
+        }
         if p.eat("as") { Import { alias: p.name("a new name")?, path: full } } else { Import { alias: name, path: full } }
     })?
     for i in move names { out.push(i) }

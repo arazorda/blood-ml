@@ -60,13 +60,14 @@ These hold in hand-written `.blood` files too.
 | What happens | Do this |
 |---|---|
 | `f(a, b)` has no space. `f a` works for one simple argument only. | Use brackets when in doubt. |
-| A line can't start with `.` or `\|>`. | End the line above with it, or name the step with `let`. |
+| A line can't start with `.`, because `.Some(x)` is also a value. | End the line above with the dot, or name the step with `let`. |
+| Where a line starting with `\|>` sits matters. In the block's own column it takes everything the step above gives; further in, it carries on that step's last expression. | Under `if a then b else c`, keep it in the column to pipe either result. Under a `let`, indent it. |
 | A named loop's call must be the last thing a step does: `1 + go(i)` is refused. | Carry the work in the loop's values. |
 | A `where` helper sees its function's parameters, not its `let`s. It can't have helpers, and a trait's functions can't have any. | Pass the value in. |
 | Newtypes are only built and matched like functions for those defined in the package's own `.mbl` files. | Elsewhere: `OrderId { raw = 5 }`. |
 | `xs.map(OrderId)` only works where the input is lent and is a simple value. | `\(move x) -> OrderId(move x)`, or `\x -> OrderId(x.clone())`. |
 | `id is OrderId(n)` is refused because it always matches; `is (OrderId(1) \| OrderId(2))` is refused too. | `.raw` or `case`; `is OrderId(1 \| 2)`. |
-| `all`, `race`, `scope` and the like are ordinary names on a `for`, `while` or `provide` line. | To run tasks there, put them in brackets or in a `let` above. |
+| `all`, `race`, `race_ok`, `scope`, `fork` and `with_timeout` are keywords, though Blood lets you use them as names. | Rename on import: `import a.b (all as every)`. After a dot they are fine: `xs.all(f)`, `P { scope = s }`. |
 | There is no `extern`, `quote`, `open` or proof. | Write it in a `.blood` file beside; see [FUTURE.md](FUTURE.md). |
 
 ### Errors

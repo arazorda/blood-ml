@@ -135,23 +135,26 @@ test "a newtype from another file is known through its import" {
     match translate_one("a.mbl", "", "a.blood", parsed, mut names) { .Ok(m) => { assert m.text.contains("shop.Id { raw: 1 }") }, .Err(_) => { assert false } }
 }
 
-test "the words for tasks are ordinary names without a block" {
-    let out = blood_of("def f(all, fork : u64) -> u64 =\n  let x = all\n  let y = fork + scope(x)\n  y")
-    assert out.contains("let x = r#all") && out.contains("r#fork + r#scope(x)")
+test "a word for tasks takes the block below it" {
     assert blood_of("def f() -> u64 =\n  let x = all\n    g()?\n    h()\n  x").contains("let x = all {\n        g()?,\n        h()\n    }")
 }
 
-test "names shared with the words for tasks work wherever a value does" {
-    let same = blood_of("def f(xs : Vec u64) -> u64 =\n  for x in xs\n    g(x)\n  if xs is .Some(3) then xs\n    else 0")
-    for word in ["all", "race", "scope", "fork"] {
-        let out = blood_of("def f($word : Vec u64) -> u64 =\n  for x in $word\n    g(x)\n  if $word is .Some(3) then $word\n    else 0")
-        assert out.replace("r#$word", "xs") == same
-    }
-    assert blood_of("def f(all : u64) -> u64 = g(\n  1,\n  all\n  )").contains("g(1, r#all)")
-    assert blood_of("def f(fork, b : bool) -> bool = fork and b").contains("r#fork && b")
-    assert blood_of("def f(fork : u64) -> u64 =\n  case fork of\n    _ -> 1").contains("match r#fork {")
-    assert blood_of("def f() -> u64 = with_timeout(3)").contains("r#with_timeout(3)")
-    assert blood_of("def f(all : bool) -> u64\n  requires all\n  needs Fs\n= 1").contains("needs { Fs } requires r#all")
+test "a word reserved here can still name what Blood code defines" {
+    assert blood_of("import a.b (all as every)\ndef f(xs : Vec u64) -> bool = every(xs) and xs.all(g)").contains("a.b.r#all(xs) && xs.r#all(g)")
+    assert blood_of("def f(x : P) -> P =\n  let P { scope = s } = x\n  P { scope = s }").contains("let P { r#scope: s } = x\n    P { r#scope: s }")
+}
+
+test "a line can start with a pipe" {
+    assert blood_of("def f(s : str) -> str =\n  s\n  |> g\n  |> h(1) ?? 2").contains("h(g(s), 1) ?? 2")
+    assert blood_of("def f(s : str) -> str =\n  let t = s\n    |> g\n  t").contains("let t = g(s)")
+}
+
+test "a pipe in the block's column takes the whole step above" {
+    let whole = blood_of("def f(a : bool) -> str =\n  if a then 1 else 2\n  |> g")
+    assert whole.contains("g(if a { 1 } else { 2 })")
+    assert blood_of("def f(a : bool) -> str =\n  if a then 1 else 2\n    |> g").contains("else { g(2) }")
+    assert blood_of("def f(a : u64) -> str =\n  case a of\n    1 -> 2\n    _ -> 3\n  |> g").contains("g(match a")
+    assert blood_of("def f(a : u64) -> u64 =\n  a ?? 1\n  |> g").contains("g(a ?? 1)")
 }
 
 test "a task block can sit in brackets and in a loop's body" {
@@ -207,6 +210,11 @@ test "refused, on the right line" {
         ("newtype Id = u64\ndef f(id : Id) -> bool = id is Id(n)", "3: this always matches, so `is` has nothing to test"),
         ("layer A provides B\n  let x = 3", "3: a layer's state needs its type"),
         ("def f() =\n  for x in xs\n    scope\n      break", "5: `break` only works inside `for` and `while`"),
+        ("def f(all : u64) = ()", "2: `all` is a keyword, so it can't be a parameter"),
+        ("def f() -> u64 =\n  let x = race\n  1", "3: `race` has nothing to run"),
+        ("def f() -> u64 =\n  scope(3)\n    1", "3: expected `max_concurrency = ..`, found `3`"),
+        ("def f(s : str) -> str =\n  let t = s\n  |> g\n  t", "4: the step above gives nothing to pipe"),
+        ("import a.b (all)", "2: `all` is a keyword here"),
         ("import a.b (x)\nimport c.d (x)", "3: `x` is imported twice"),
     ]
     provide { std.r#test.RecordAsserts } {

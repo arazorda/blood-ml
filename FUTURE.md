@@ -1,6 +1,6 @@
 # blood-ml — Architecture, Roadmap & Future Direction
 
-> ML / Haskell / PureScript-style syntax for [Blood](https://github.com/anomalyco/blood). It starts as a standalone transpiler (**Option B**) and later becomes an integrated compiler frontend with stronger types and proofs (**Option A**, on the `arazorda/blood` fork).
+> ML / Haskell / PureScript-style syntax for [Blood](https://github.com/anomalyco/blood). It is a standalone transpiler (**Option B**). An integrated compiler frontend (**Option A**, on the `arazorda/blood` fork) comes only if we want proofs, which can't be done from outside.
 
 Claims marked **[tested]** were checked by compiling and running small Blood programs on stock `blood 0.0.19` (`macos-arm64`). Claims marked **[read]** come from reading the fork at `b7f7e95`. Everything else is design intent. What trips people up in practice is in [LIMITS.md](LIMITS.md).
 
@@ -29,9 +29,11 @@ What we build on:
 
 ---
 
-## 2. Two-Phase Strategy: Option B → Option A
+## 2. Strategy: stay a transpiler, fork only for proofs
 
-### Phase 1 — Option B: standalone transpiler (this repo)
+**Decided 2026-12-23.** The fork used to be the next stage after v0.2. Building real programs changed that: most of what [LIMITS.md](LIMITS.md) lists is Blood's own rules, which a new frontend wouldn't lift. A fork would fix only what needs types (choosing `move` or borrow in a lambda, handing over a newtype by name, `where` helpers that see `let`s) and some error positions. In return we would track a compiler that arrives as snapshots of thousands of files. So Option B carries on until we want `proved` (v2).
+
+### Option B: standalone transpiler (this repo)
 
 `*.mbl` → lexer + layout → **ML syntax tree** → scope resolution + desugaring → `.blood` text + span map → stock `blood`
 
@@ -39,7 +41,7 @@ What we build on:
 * Emitted `.blood` is readable, so there is no lock-in.
 * `.mbl` and hand-written `.blood` files can share a package. `blood check` ignored a stray `.mbl` file. **[tested]**
 
-### Phase 2 — Option A: integrated frontend (`arazorda/blood`)
+### Option A: integrated frontend (`arazorda/blood`), if we want proofs
 
 `*.mbl` → lexer + layout → **same ML syntax tree** → same desugaring → `blood.Surface` → `resolve` / `check` / `own` / `prove` / `emit`
 
@@ -88,13 +90,13 @@ An app *inside* the fork can use the real parser: a probe that called `blood.par
 | `where` | Only two jobs: refinements (`u64 where self <= 100`) and local helpers | It had four |
 | Contracts | `requires lo <= hi`, `ensures result <= hi` | `result` replaces the `r ->` binder |
 | Variants | `.Open` — a space before the dot means a variant, no space means a member. No chains that start a line with a dot. | `f .None` and `f.None` stay distinct |
-| Pipes | `x \|> f(a)` means `f(x, a)`. Binds tighter than `??`. | Blood's library takes the subject **first**, unlike OCaml and F# |
+| Pipes | `x \|> f(a)` means `f(x, a)`. Binds tighter than `??`. A line may start with `\|>`: in the block's own column it takes the whole step above, further in only its last expression. | Blood's library takes the subject **first**, unlike OCaml and F# |
 | Logic | `and`, `or`, `not`. `not x == y` means `not (x == y)`. | Blood's `!x == y` means `(!x) == y` |
 | Records | `:` for types, `=` for values: `Line { sku = "tea", price = 200 }` | One colon, one meaning |
 | Loops | `loop go(i = 0, acc = 0) = ...`; a non-tail `go` is an error | See below |
 | Unit | Functions get no argument; constructors get unit: `.Ok ()` emits `.Ok(())` | Blood refuses `.Ok()`. **[tested]** |
 | Layers | `layer Fixed(value : u64) provides Rates` | Keeps `:` for types |
-| Keywords | Contextual wherever possible | `data` is used as a name thousands of times in `std/` and `pkg/` |
+| Keywords | Contextual wherever possible, except in expressions: `all`, `race`, `race_ok`, `scope`, `fork` and `with_timeout` are reserved | `data` is used as a name thousands of times in `std/` and `pkg/`. Blood can tell `all {` from a name `all`; indentation can't: `for x in all` followed by a block could mean either. |
 | Names | `snake_case` | Matches every library call |
 | Comments | `--` for notes, `---` for docs (Blood's `///`) | One comment sign |
 | Catching | Arms name the error's type (`Er.Bad { why } -> ..`); `rethrow` passes the error on (Blood's `_ => ?`) | Blood refuses `.Bad` there. **[tested]** |
@@ -120,14 +122,17 @@ A named loop maps directly onto Blood's `loop`/`continue`, and outer values can 
 
 ## 4. How the Syntax Grows
 
-Stages are in order, not dated. Later stages only **add** syntax; code from an earlier stage keeps working.
+Stages are in order, not dated. From v0.3 on, stages only **add** syntax; code from an earlier stage keeps working.
 
 | Stage | Adds | Runs on | Status |
 |---|---|---|---|
 | **v0.1** Everyday code | types, functions, effects, loops, tests | stock Blood | **Built** (`src/`, see `README.md`) |
-| **v0.2** Abstractions | traits, services, layers, helpers, concurrency | stock Blood | **Syntax built**; formatter and editor support still to do |
-| **v1** Native frontend | nothing — same source, native errors and editor support | fork | Design |
-| **v2** Proofs | `proved` | fork | Design |
+| **v0.2** Abstractions | traits, services, layers, helpers, concurrency | stock Blood | **Built** |
+| **v0.3** Errors and tools | nothing | stock Blood | **Next** |
+| **v0.4** Editor support | nothing | stock Blood | Planned |
+| **v0.5** Formatter | nothing; goes last, once the syntax has settled | stock Blood | Planned |
+| **v1** Native frontend | nothing — same source, native errors | fork | Not a stage of its own any more; comes with v2 |
+| **v2** Proofs | `proved` | fork | Design; opens the fork |
 | **v3** Associated types | `type Item` in traits | fork | Design |
 | **v4** Stored closures | `needs r` in function types | fork | Design; check upstream's Rule 15 plans first |
 | **v5** Undecided | GADTs, sized arrays, `theorem` | fork | Sketch only |
@@ -252,9 +257,26 @@ The rest of v0.2, as built:
 * **Traits** can take types (`trait Into a`, `impl Into u64 for Line`) and have default functions. An `impl` for a generic type says what it needs with `given`. Blood has no supertraits, constants or `needs` in traits. **[tested]**
 * **Services** can be `shareable` and name a `default` layer. **Layers** can hold state: `let count : u64 = ..` (the type is required), then `defer`. `bundle AtPar = Rates.Unit` groups layers that take no values.
 * **A layer's state is a plain value or one call to a `def`.** Blood refuses anything else there, even `k + 1`, as `layer_step`. **[tested]**
-* **Concurrency**: `all`, `race` and `race_ok` run each line of their block together. `scope`, `scope(max_concurrency = 2)`, `with_timeout(d)` and `fork` take a block, and `fork f(x)?` takes one expression. These words stay ordinary names when no block follows.
+* **Concurrency**: `all`, `race` and `race_ok` run each line of their block together. `scope`, `scope(max_concurrency = 2)`, `with_timeout(d)` and `fork` take a block, and `fork f(x)?` takes one expression. These words are keywords, though Blood code that uses them as names can still be reached: `xs.all(f)`, `import a.b (all as every)`.
+
+### v0.3 — Errors and tools (stock Blood)
+
+No new syntax. In order:
+1. Our own wording for the refusals that are still terse: `trait_call`, "priv struct literal", a test title that clashes with a function, `deriving Clone`.
+2. Crashes under `blood-ml run` that name the `.mbl` line, as `blood-ml test` does.
+3. Translating every member of a workspace at once.
+
+### v0.4 — Editor support (stock Blood)
+
+Errors as you type, from a language server that wraps `blood lsp`, and syntax highlighting.
+
+### v0.5 — Formatter (stock Blood)
+
+One layout for everything, keeping comments.
 
 ### v1 — Native frontend (fork)
+
+Done as the first part of v2, not on its own.
 
 No new syntax. The same `.mbl` files compile directly, next to `.blood` files, with native error underlines, editor support and an ML printer for `blood show`.
 
@@ -373,7 +395,7 @@ Laziness, higher-kinded `Monad` stacks and overloaded arithmetic. `needs`/`fails
 * `blood-ml check`, `test` and `run`, writing to a generated folder
 * Remapped errors, with custom wording for the five most common, starting with `moved_read_param`
 
-**v0.2**: traits, impls, services, layers, `where` helpers, `newtype` and concurrency are built. Next: formatter, editor support.
+**v0.2**: traits, impls, services, layers, `where` helpers, `newtype` and concurrency are built. What comes next is in §4.
 
 **Not in the transpiler**: `open` (needs export lists), `newtype` method forwarding (needs types), `quote`/`$splice`, and everything from v1 onward in §4.
 

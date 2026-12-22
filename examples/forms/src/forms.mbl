@@ -95,6 +95,14 @@ def update(p : Pair u64 u64) -> Pair u64 u64 = Pair { left = 5, ..p }
 def pipes(s : str) -> u64 =
   s.trim() |> number ?? 0
 
+--- A pipe in the block's own column takes everything the step above gives.
+def pipe_lines(s : str, twice : bool) -> u64 =
+  let n = s
+    |> number ?? 0
+  if twice then n * 2 else n
+  |> max_with(3)
+  |> max_with(4)
+
 def pipe_question(s : str) -> u64
   fails std.Overflow, Malformed
 =
@@ -177,6 +185,7 @@ test "every form means what it should" =
   assert slices("(x)") == "x"
   assert update(Pair { left = 1, right = 2 }).left == 5
   assert pipes(" 12 ") == 12
+  assert pipe_lines("5", true) == 10 and pipe_lines("1", false) == 4
   assert pipe_question("2")? == 3
   assert errors("x") == 2
   assert negate(true, true) == false

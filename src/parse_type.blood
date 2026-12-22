@@ -160,7 +160,7 @@ pub fn Parser.pattern_one(mut p: Parser) -> PatId fails { Diag } {
         p.limit = 0
         while !p.at("}") {
             if p.eat("..") { rest = true; break }
-            let name = p.name("a field")?
+            let name = p.field_name()?
             let pat: Option<PatId> = if p.eat("=") { .Some(p.pattern()?) } else { .None }
             fields.push(PatField { name, pat })
             if !p.eat(",") { break }
