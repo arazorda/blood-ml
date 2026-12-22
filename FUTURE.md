@@ -54,7 +54,7 @@ The lexer, layout engine, parser and most of the desugaring move over. The emitt
 2. **Own the syntax tree; do not mirror `blood.Surface`.** A copied `Surface` drifts, and it has no place for `where` helpers, imports or theorems. Only the last step (text now, `Surface` later) should be swappable.
 3. **Desugaring may use names and scopes, but never types.** If a feature needs type information, it waits for the fork.
 4. **Track byte spans from day one**, and emit a span map with every file.
-5. **Read errors from the text of `blood check`.** It only says where each one starts, but it reuses what it has checked before: 0.03 to 0.5 s, against about 2 s for `blood lsp`, which has exact ranges. The JSON output is the same text, wrapped. **[tested]**
+5. **Read errors from the text of `blood check`.** It only says where each one starts, but it reuses what it has checked before: 0.03 to 0.5 s, against up to 2 s for `blood lsp`, which has exact ranges. The JSON output is the same text, wrapped. **[tested]**
 6. **Parenthesize every emitted operator.** In Blood, `x ?? 1 + 2` means `x ?? (1 + 2)`. **[tested]**
 
 An app *inside* the fork can use the real parser: a probe that called `blood.parse` built and ran. A standalone package can't, because the package name `blood` is reserved. **[tested]** Use the first as a test oracle if it helps.
@@ -267,7 +267,7 @@ No new syntax:
 No new syntax:
 * `blood-ml lsp`, a language server: errors as you type, definitions on hover, go to definition.
 * Parsing goes on after a mistake. A half-typed line costs itself and the rest of its block; what comes before it, and every other function, is still checked. `blood-ml check` reports several mistakes at once for the same reason.
-* Errors come from `blood check` in a copy of the project, which takes 0.1 to 0.5 s after an edit. `blood lsp` checks everything afresh each time (about 2 s), so it only answers questions about names. **[tested]**
+* Errors come from `blood check` in a copy of the project, which takes 0.1 to 0.5 s after an edit. `blood lsp` checks everything afresh each time (0.1 s for a tiny package, about 2 s for the examples), so it only answers questions about names. **[tested]**
 * A Zed extension (`editors/zed`) and a tree-sitter grammar (`editors/tree-sitter`). The grammar knows words, not layout, so it can't disagree with blood-ml about what is right.
 
 ### v0.5 — Formatter (stock Blood)

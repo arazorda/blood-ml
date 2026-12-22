@@ -95,7 +95,7 @@ These hold in hand-written `.blood` files too.
 ### In the editor
 
 * Hover and go to definition know functions, records and other definitions, but not local variables, fields, imports, or names in a type. `blood lsp` doesn't answer for those.
-* The first question after an edit takes about two seconds, because `blood lsp` checks everything afresh. Errors don't wait for it.
+* The first question after an edit can take two seconds in a bigger package, because `blood lsp` checks everything afresh. Errors don't wait for it.
 * `blood lsp` can take 600 MB for a project that uses `ui`. It only starts with the first question, and stops after five minutes without one.
 * There is no completion: `blood lsp` has none to pass on.
 * After a mistake in a function, the lines below it in the same block aren't checked until it is fixed.
