@@ -1,4 +1,4 @@
-/// A small budget report, written in mlblood. Try `mlblood run -- sample.txt` here.
+/// A small budget report, written in blood-ml. Try `blood-ml run -- sample.txt` here.
 Package {
     name: "ledger"
     entry: "ledger.main"

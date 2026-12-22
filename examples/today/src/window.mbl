@@ -1,0 +1,131 @@
+--- What the window shows, and what each click does.
+module today.window
+
+import std.sys (IoError, MemFs)
+import ui (View, Box, Style, Font, Insets)
+import today.tasks (Tasks, Task, TaskId, Filter, parse)
+import today.store (Store)
+
+pub data Msg
+  = Typed str
+  | Add
+  | Toggle TaskId
+  | Remove TaskId
+  | Show Filter
+  | ClearDone
+
+pub record App
+  pub tasks   : Tasks = Tasks.new()
+  pub draft   : str = ""
+  pub filter  : Filter = .All
+  --- The last thing that went wrong.
+  pub problem : str = ""
+
+const PAGE : f32 = 372.0
+
+pub def draw(app : App, mut v : View Msg) =
+  let t = ui.Theme.dark()
+  let root = v.style(Style { bg = .Some(t.bg), pad = Insets { left = 24.0, top = 40.0, right = 24.0, bottom = 16.0 } })
+  -- One column in the middle, however wide the window gets.
+  v.col("root", Box { h = .Fill, align = .Center, style = root }, \(mut v) ->
+    v.col("page", Box { h = .Fill, max_w = PAGE, gap = 16.0 }, \(mut v) ->
+      heading(app, mut v)
+      entry(app, mut v)
+      ui.kit.segments_of(mut v, "filter", app.filter, PAGE, .Dark, \f -> Msg.Show(f))
+      v.scroll("list", Box { h = .Fill, gap = 2.0 }, \(mut v) -> rows(app, mut v))
+      footer(app, mut v)))
+
+def heading(app : App, mut v : View Msg) =
+  let t = ui.Theme.dark()
+  let title = v.style(Style { font = Font.sized(22.0, ui.FACE_SEMIBOLD) })
+  let muted = v.style(Style { color = .Some(t.muted) })
+  let all_ = app.tasks.items.len()
+  let done = app.tasks.count_done()
+  v.row("heading", Box { align = .Center }, \(mut v) ->
+    v.text("title", "Today", title)
+    v.space()
+    v.text("count", "$done of $all_ done", muted))
+  let part : f32 = if all_ == 0 then 0.0 else done.to_f32() / all_.to_f32()
+  ui.kit.progress_bar(mut v, "progress", part, PAGE, .Dark)
+
+def entry(app : App, mut v : View Msg) =
+  let t = ui.Theme.dark()
+  let box_ = v.style(Style { bg = .Some(t.surface), border = .Some(t.border), border_w = 1.0, radius = 8.0, pad = Insets.xy(10.0, 6.0) })
+  let add = ui.kit.ButtonStyle { kind = .Primary, disabled = app.draft.trim().is_empty() }
+  v.key(ui.KeyIn.Enter, ui.Mods {}, .Add)
+  v.row("entry", Box { gap = 8.0, align = .Center }, \(mut v) ->
+    v.field("draft", "New task", app.draft, ui.FieldSpec { style = box_ }, \(move text) -> Msg.Typed(move text))
+    ui.kit.button(mut v, "add", "Add", add, .Dark, .Add))
+
+def rows(app : App, mut v : View Msg) =
+  let shown = app.tasks.shown(app.filter)
+  if shown.is_empty() then
+    let muted = v.style(Style { color = .Some(ui.Theme.dark().muted), pad = Insets.xy(0.0, 12.0) })
+    v.text("empty", "Nothing here.", muted)
+  for task in shown
+    v.row("task ${task.id.raw}", Box { gap = 8.0, align = .Center }, \(mut v) -> row(task, mut v))
+
+def row(task : Task, mut v : View Msg) =
+  let state = if task.done then ui.kit.CheckState.Checked else ui.kit.CheckState.Unchecked
+  ui.kit.checkbox(mut v, "done", task.title, state, .Toggle(task.id), .Dark)
+  ui.kit.icon_button(mut v, "remove", "Remove ${task.title}", "xmark", .Sm, .Ghost, .Dark, .Remove(task.id))
+
+def footer(app : App, mut v : View Msg) =
+  let red = v.style(Style { color = .Some(ui.Color.from_rgb(0xff6b6b, 1.0)) })
+  let clear = ui.kit.ButtonStyle { kind = .Ghost, disabled = app.tasks.count_done() == 0 }
+  v.row("footer", Box { align = .Center }, \(mut v) ->
+    v.text("problem", app.problem, red)
+    v.space()
+    ui.kit.button(mut v, "clear", "Clear done", clear, .Dark, .ClearDone))
+
+--- Changes the list, and saves it if it did.
+pub def update(mut app : App, move msg : Msg)
+  needs Store
+=
+  let changed = true
+  case move msg of
+    .Typed(text) ->
+      app.draft = text
+      changed = false
+    .Show(f) ->
+      app.filter = f
+      changed = false
+    .Add ->
+      app.tasks.add(app.draft)
+      app.draft = ""
+    .Toggle(id) -> app.tasks.toggle(id)
+    .Remove(id) -> app.tasks.remove(id)
+    .ClearDone -> app.tasks.clear_done()
+  if changed then app.problem = saved(app.tasks)
+
+--- Saves `ts` and says what went wrong, or "".
+def saved(ts : Tasks) -> str
+  needs Store
+=
+  try
+    Store.save(ts)?
+    ""
+  catch
+    IoError { path, kind } -> "Can't save $path: ${kind.message()}"
+
+test "typing and pressing Enter adds a task" =
+  provide MemFs
+    provide Store.File("list.md")
+      let app = App { tasks = parse("- [ ] a\n") }
+      update(mut app, .Typed("Buy milk"))
+      update(mut app, .Add)
+      assert app.draft == "" and app.problem == ""
+      assert Store.load()?.items.len() == 2
+
+test "clicking a task in the window ticks it" =
+  let app = App { tasks = parse("- [ ] a\n- [ ] b\n") }
+  let scene = ui.Scene.open(64, 420.0, 520.0)
+  let shell = ui.FakeShell {}
+  let _ = scene.step_with(app, mut shell, ui.OutlineText {}, draw)
+  let tick = ui.key("root").child("page").child("list").child("task 2").child("done").child("action")
+  provide MemFs
+    provide Store.File("list.md")
+      scene.input_with(mut app, .Activate { id = tick }, draw, \(mut app, move msg, move cmds) ->
+        update(mut app, move msg)
+        move cmds)
+  assert app.tasks.count_done() == 1 and app.tasks.items[1].done

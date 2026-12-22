@@ -1,0 +1,9 @@
+/// A to-do list in a native window, written in blood-ml. Try `blood pkg fetch`, then `blood-ml run` here.
+Package {
+    name: "today"
+    entry: "today.main"
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+    ]
+}

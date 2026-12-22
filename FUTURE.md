@@ -1,8 +1,8 @@
-# mlblood — Architecture, Roadmap & Future Direction
+# blood-ml — Architecture, Roadmap & Future Direction
 
 > ML / Haskell / PureScript-style syntax for [Blood](https://github.com/anomalyco/blood). It starts as a standalone transpiler (**Option B**) and later becomes an integrated compiler frontend with stronger types and proofs (**Option A**, on the `arazorda/blood` fork).
 
-Claims marked **[tested]** were checked by compiling and running small Blood programs on stock `blood 0.0.19` (`macos-arm64`). Claims marked **[read]** come from reading the fork at `b7f7e95`. Everything else is design intent.
+Claims marked **[tested]** were checked by compiling and running small Blood programs on stock `blood 0.0.19` (`macos-arm64`). Claims marked **[read]** come from reading the fork at `b7f7e95`. Everything else is design intent. What trips people up in practice is in [LIMITS.md](LIMITS.md).
 
 ---
 
@@ -46,7 +46,7 @@ What we build on:
 The lexer, layout engine, parser and most of the desugaring move over. The emitter and command wrapper do not. The hard part of A is the compiler integration below, not the parser.
 
 ### Rules for Option B
-1. **Write mlblood in Blood**, so the frontend can move into `compiler/syntax/ml/`.
+1. **Write blood-ml in Blood**, so the frontend can move into `compiler/syntax/ml/`.
 2. **Own the syntax tree; do not mirror `blood.Surface`.** A copied `Surface` drifts, and it has no place for `where` helpers, imports or theorems. Only the last step (text now, `Surface` later) should be swappable.
 3. **Desugaring may use names and scopes, but never types.** If a feature needs type information, it waits for the fork.
 4. **Track byte spans from day one**, and emit a span map with every file.
@@ -251,7 +251,7 @@ The rest of v0.2, as built:
 * **Newtypes** are records with one field, `raw`, but are built and matched like functions: `OrderId(5)`, `case id of OrderId(n) -> ..`, `ids.map(OrderId)`. This works across the `.mbl` files of one package; elsewhere write `OrderId { raw = 5 }`. Passing one by name only suits a function that lends its input, as `Vec.map` does; for `Option.map`, write `\(move x) -> OrderId(move x)`. **[tested]**
 * **Traits** can take types (`trait Into a`, `impl Into u64 for Line`) and have default functions. An `impl` for a generic type says what it needs with `given`. Blood has no supertraits, constants or `needs` in traits. **[tested]**
 * **Services** can be `shareable` and name a `default` layer. **Layers** can hold state: `let count : u64 = ..` (the type is required), then `defer`. `bundle AtPar = Rates.Unit` groups layers that take no values.
-* **A layer's state can't call a service directly**; call a `def` that does. Blood refuses the direct call as `layer_step`. **[tested]**
+* **A layer's state is a plain value or one call to a `def`.** Blood refuses anything else there, even `k + 1`, as `layer_step`. **[tested]**
 * **Concurrency**: `all`, `race` and `race_ok` run each line of their block together. `scope`, `scope(max_concurrency = 2)`, `with_timeout(d)` and `fork` take a block, and `fork f(x)?` takes one expression. These words stay ordinary names when no block follows.
 
 ### v1 — Native frontend (fork)
@@ -370,7 +370,7 @@ Laziness, higher-kinded `Monad` stacks and overloaded arithmetic. `needs`/`fails
 * `case`, `if`, `let`, `for`, named `loop`, inline lambdas
 * `|>`, `?`, `??`, `mut`, `move`, `defer`, `try`/`catch`, `provide`, `test`
 * String interpolation and doc comments
-* `mlblood check`, `test` and `run`, writing to a generated folder
+* `blood-ml check`, `test` and `run`, writing to a generated folder
 * Remapped errors, with custom wording for the five most common, starting with `moved_read_param`
 
 **v0.2**: traits, impls, services, layers, `where` helpers, `newtype` and concurrency are built. Next: formatter, editor support.
@@ -390,7 +390,7 @@ Laziness, higher-kinded `Monad` stacks and overloaded arithmetic. `needs`/`fails
 
 ## 7. Repos & Workflow
 
-* **`~/Development/mlblood`** (this repo): transpiler, commands, grammar and examples, targeting stock `blood`.
+* **`arazorda/blood-ml`** (this repo): transpiler, commands, grammar and examples, targeting stock `blood`.
 * **`~/Development/blood`** (`origin`: `arazorda/blood`, `upstream`: `anomalyco/blood`): the compiler fork for Option A, type-system work and prover/Lean experiments.
   * Import each upstream release as a snapshot and keep fork changes modular.
   * Report bugs and ideas as **Issues** on `anomalyco/blood`; land compiler work on `arazorda/blood`.

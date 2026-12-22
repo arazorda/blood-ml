@@ -1,5 +1,5 @@
 /// Positions and wording carried back from Blood.
-namespace mlblood
+namespace blood_ml
 
 priv fn sample() -> Made fails { NotFound } {
     let src = "module shop\n\ndef add(a, b : u64) -> u64 =\n  a + b\n"

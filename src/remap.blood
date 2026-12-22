@@ -1,5 +1,5 @@
 /// Carries positions and wording from generated Blood back to the `.mbl` source.
-namespace mlblood
+namespace blood_ml
 
 /// One generated file and where its text came from.
 pub struct Made {
@@ -88,7 +88,7 @@ priv fn digit(s: str, i: u64) -> u64 { (s.byte(i) - '0').to_u64() }
 /// A refusal from `blood`, before translation.
 pub struct Refusal { pub code: str, pub message: str, pub hint: str }
 
-/// The refusal in mlblood's words. The commonest get wording of their own; the rest keep Blood's,
+/// The refusal in blood-ml's words. The commonest get wording of their own; the rest keep Blood's,
 /// with types written side by side.
 pub fn explain(m: Made, r: Refusal, span: Span) -> Diag {
     let message = without_note(r.message, " (moved at expr ")
@@ -213,7 +213,7 @@ priv fn ml_types(known: Vec<Known>, s: str) -> str {
     out
 }
 
-/// `std.Vec<std.Option<u64>>` as mlblood writes it: `Vec (Option u64)`. Other text is unchanged.
+/// `std.Vec<std.Option<u64>>` as blood-ml writes it: `Vec (Option u64)`. Other text is unchanged.
 pub fn ml_type(known: Vec<Known>, s: str) -> str {
     let at: u64 = 0
     let out = ""

@@ -1,6 +1,6 @@
-/// The mlblood syntax tree. Nodes live in flat arenas and name their children by id.
+/// The blood-ml syntax tree. Nodes live in flat arenas and name their children by id.
 /// Nothing here mirrors the Blood compiler's own `Surface`: only `emit` knows the target.
-namespace mlblood
+namespace blood_ml
 
 @derive(Copy, Eq) pub struct ExprId { pub raw: u64 }
 @derive(Copy, Eq) pub struct TypeId { pub raw: u64 }

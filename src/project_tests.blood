@@ -1,5 +1,5 @@
 /// Which files are read, written and left alone.
-namespace mlblood
+namespace blood_ml
 
 priv fn build(root: str) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, Occupied, NotFound } {
     match find_package("$root/src")? {

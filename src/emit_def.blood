@@ -2,7 +2,7 @@
 ///
 /// Blood has no nested functions, so a helper becomes a private one of its own, named after the `def`
 /// it serves. The parameters of that `def` which it reads are passed to it first.
-namespace mlblood
+namespace blood_ml
 
 /// What a trait or impl already gives the functions in it.
 pub struct Around {

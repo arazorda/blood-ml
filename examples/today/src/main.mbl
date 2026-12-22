@@ -1,0 +1,22 @@
+--- A to-do list in a native window: `blood-ml run -- list.md`.
+module today
+
+import std.sys (Host, IoError, Stdio)
+import today.store (Store)
+import today.window (App, draw, update)
+
+pub def main() -> u8 =
+  provide Host, ui.WindowHost
+    let args = std.os.args()
+    let path = if args.is_empty() then "today.md" else args[0].clone()
+    provide Store.File(path)
+      try
+        let app = App { tasks = Store.load()? }
+        ui.app.run("Today", 420.0, 520.0, move app, draw, \(mut app, move msg, mut cmds) -> update(mut app, move msg))
+      catch
+        IoError { path, kind } ->
+          Stdio.eprintln("can't read $path: ${kind.message()}")
+          1
+        Malformed { .. } ->
+          Stdio.eprintln("$path isn't text")
+          1

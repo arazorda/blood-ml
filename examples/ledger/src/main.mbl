@@ -1,4 +1,4 @@
---- The command line: `mlblood run -- FILE`.
+--- The command line: `blood-ml run -- FILE`.
 module ledger
 
 import std.sys (Fs, IoError, MemFs, Stdio, Host, write_text)

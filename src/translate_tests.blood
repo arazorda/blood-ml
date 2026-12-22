@@ -1,5 +1,5 @@
 /// What `.mbl` source becomes, and what is refused before Blood ever sees it.
-namespace mlblood
+namespace blood_ml
 
 priv fn translated(src: str) -> Result<Made, Vec<Diag>> {
     let parsed = parse(src)
@@ -182,7 +182,7 @@ test "refused, on the right line" {
     let cases: Vec<(str, str)> = [
         ("def f(a : u64) -> u64 = g (a, 1)", "2: a call has no space before its brackets"),
         ("def f(a : u64) -> u64 = g a 1", "2: only one argument can go without brackets"),
-        ("def f(a : u64) -> bool = a == 1 && true", "2: mlblood spells `&&` as a word"),
+        ("def f(a : u64) -> bool = a == 1 && true", "2: blood-ml spells `&&` as a word"),
         ("def f(xs : Vec<u64>) = ()", "2: types go side by side, without `<..>`"),
         ("def f(a) = ()", "2: `a` has no type"),
         ("def f(a : u64) =\n  g(a\n\ndef h() = ()", "3: this `(` never closes"),
@@ -192,7 +192,7 @@ test "refused, on the right line" {
         ("def f(n : u64) -> u64 =\n  loop go(i = 0) =\n    1 + go(i)", "4: `go` must be the last thing its loop does"),
         ("def f(n : u64) =\n  let g = \\x -> x\n  g(n)", "3: Blood can't store a function in a value yet"),
         ("type Row = u64", "2: `type` needs a rule"),
-        ("theorem x", "2: `theorem` isn't part of mlblood"),
+        ("theorem x", "2: `theorem` isn't part of blood-ml"),
         ("def f() -> P = P { x : 2 }", "2: `:` gives a type; a value uses `=`"),
         ("def f() -> u64 =\n  let k = 3\n  g()\n  where\n    def g() -> u64 =\n      k", "7: a `where` helper can't see `k`, only the parameters of the `def` above it"),
         ("def f(k : u64) -> u64 =\n  let k = 3\n  g()\n  where\n    def g() -> u64 = k", "4: `g` reads the parameter `k`, which another `k` hides here"),

@@ -3,7 +3,7 @@
 /// Layout: a block's column is `limit`. A token that opens a line at or left of `limit` belongs to
 /// the next statement or an outer block, so the current one can't see it. Inside brackets `limit`
 /// is 0, which turns layout off.
-namespace mlblood
+namespace blood_ml
 
 pub struct Parser {
     pub src: str

@@ -1,5 +1,5 @@
 /// Definitions: types, constants, functions and tests. `parse_group` has those that hold members.
-namespace mlblood
+namespace blood_ml
 
 pub fn parse_item(mut p: Parser) -> Item fails { Diag } {
     let docs = p.docs_here()
@@ -20,7 +20,7 @@ pub fn parse_item(mut p: Parser) -> Item fails { Diag } {
         else if p.at("service") || (p.at("shareable") && p.next_is("service")) { parse_service(mut p)? }
         else if p.at("layer") { parse_layer(mut p)? }
         else if p.at("bundle") { parse_bundle(mut p)? }
-        else if later(word) is .Some(help) { fail bad(p.here().span, "`$word` isn't part of mlblood", help) }
+        else if later(word) is .Some(help) { fail bad(p.here().span, "`$word` isn't part of blood-ml", help) }
         else { fail bad(p.here().span, "expected a definition, found ${p.found()}", "definitions start with a word such as `def`, `type`, `record`, `data`, `trait` or `test`") }
     Item { docs, public, span: p.span_from(lo), kind }
 }
@@ -99,7 +99,7 @@ priv fn parse_data(mut p: Parser, linear_: bool) -> ItemKind fails { Diag } {
     let _ = p.take()
     let name = p.name("a type name")?
     let params = type_params(mut p)
-    if p.at("where") { fail bad(p.here().span, "`data .. where` isn't part of mlblood", "list the variants with `=` and `|`") }
+    if p.at("where") { fail bad(p.here().span, "`data .. where` isn't part of blood-ml", "list the variants with `=` and `|`") }
     // A variant's docs sit above its line, so above its `=` or `|`.
     let docs = p.docs_here()
     let _ = p.expect("=")?

@@ -1,5 +1,5 @@
 /// Asks `blood lsp` for its refusals. Unlike `blood check`'s text they carry exact ranges.
-namespace mlblood
+namespace blood_ml
 
 pub struct Problem { pub uri: str, pub line: u64, pub col: u64, pub end_line: u64, pub end_col: u64, pub refusal: Refusal }
 

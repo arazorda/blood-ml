@@ -1,10 +1,10 @@
 #!/bin/sh
-# Builds mlblood and tests every example with it.
+# Builds blood-ml and tests every example with it.
 set -e
 cd "$(dirname "$0")/.."
-blood build -o mlblood
-tool="$PWD/mlblood"
+blood build -o blood-ml
+tool="$PWD/blood-ml"
 for example in examples/*/; do
     echo "$example"
-    (cd "$example" && "$tool" test)
+    (cd "$example" && { [ ! -f package.lock ] || blood pkg fetch; } && "$tool" test)
 done

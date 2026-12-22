@@ -1,6 +1,6 @@
 /// The lexer. Layout needs no tokens of its own: each token records whether it opens a line and at
 /// which column, and the parser reads blocks from that.
-namespace mlblood
+namespace blood_ml
 
 @derive(Copy, Eq)
 pub enum Tok { Word, Number, Text, Char, Op, End }
@@ -150,7 +150,7 @@ pub fn lex_range(src: str, lo: u64, hi: u64, layout: bool) -> Lexed fails { Diag
             (Tok.Char, e + 1)
         } else {
             let n = op_len(src, i, hi)
-            if n == 0 { fail oops(i, char_end(src, i, hi), "this character isn't part of mlblood", "") }
+            if n == 0 { fail oops(i, char_end(src, i, hi), "this character isn't part of blood-ml", "") }
             (Tok.Op, i + n)
         }
         tokens.push(Token { kind, span: Span { lo: i, hi: end }, col: i - line + 1, line_start: fresh, space_before: space })

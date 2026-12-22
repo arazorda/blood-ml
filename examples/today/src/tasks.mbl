@@ -1,0 +1,92 @@
+--- The list itself: no files, no windows.
+module today.tasks
+
+import ui (Choice)
+
+pub newtype TaskId = u64 deriving Copy, Eq, Show
+
+pub record Task
+  pub id    : TaskId
+  pub title : str
+  pub done  : bool = false
+  deriving Eq, Show
+
+--- Which tasks to show.
+pub data Filter = All | Open | Done deriving Copy, Eq, Choice
+
+pub record Tasks
+  pub items : Vec Task = []
+  --- The last id handed out.
+  last      : u64 = 0
+
+--- How something is written in the file.
+pub trait Line
+  def line(x : Self) -> str
+
+--- `- [x] Buy milk`, so the file is also a Markdown checklist.
+impl Line for Task
+  def line(x : Task) -> str = "- [${mark()}] ${x.title}"
+    where
+      def mark() -> str = if x.done then "x" else " "
+
+impl Line for Tasks
+  def line(x : Tasks) -> str = std.text.join(x.items.map(\t -> "${Line.line(t)}\n"), "")
+
+--- An empty list. Other modules can't write `Tasks {}`, because `last` is private.
+pub def Tasks.new() -> Tasks = Tasks {}
+
+pub def Tasks.add(mut ts : Tasks, title : str, done : bool = false) =
+  let clean = title.trim()
+  if not clean.is_empty() then
+    ts.last += 1
+    ts.items.push(Task { id = TaskId(ts.last), title = clean.clone(), done })
+
+pub def Tasks.toggle(mut ts : Tasks, id : TaskId) =
+  for t in mut ts.items
+    if t.id == id then t.done = not t.done
+
+pub def Tasks.remove(mut ts : Tasks, id : TaskId) =
+  ts.items = ts.items.filter(\t -> t.id != id)
+
+pub def Tasks.clear_done(mut ts : Tasks) =
+  ts.items = ts.items.filter(\t -> not t.done)
+
+pub def Tasks.shown(ts : Tasks, by : Filter) -> Vec Task =
+  ts.items.filter(\t -> by.keeps(t))
+
+def Filter.keeps(by : Filter, t : Task) -> bool =
+  case by of
+    .All  -> true
+    .Open -> not t.done
+    .Done -> t.done
+
+pub def Tasks.count_done(ts : Tasks) -> u64
+  ensures result <= ts.items.len()
+=
+  ts.shown(.Done).len()
+
+--- Reads a file written by `Line.line`. Lines that aren't tasks are skipped.
+pub def parse(text : str) -> Tasks =
+  let ts = Tasks {}
+  for line in text.split("\n")
+    if line.starts_with("- [ ] ") then ts.add(line[6..line.len()])
+    else if line.starts_with("- [x] ") then ts.add(line[6..line.len()], true)
+  ts
+
+test "a list survives the trip to its file" =
+  let text = "- [ ] Buy milk\n- [x] Call Ana\n"
+  assert Line.line(parse(text)) == text
+  assert parse("# Today\n\n- [ ]  \n$text").items.len() == 2
+
+test "ticking, filtering and clearing" =
+  let ts = parse("- [ ] a\n- [ ] b\n- [x] c\n")
+  ts.toggle(TaskId(1))
+  assert ts.count_done() == 2
+  assert Line.line(ts.shown(.Open)[0]) == "- [ ] b"
+  ts.clear_done()
+  assert ts.items.len() == 1
+  ts.add("  d ")
+  ts.add("   ")
+  assert ts.items[1] == Task { id = TaskId(4), title = "d" }
+  ts.remove(TaskId(4))
+  assert ts.items.len() == 1

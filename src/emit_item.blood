@@ -1,5 +1,5 @@
 /// Types, constants and tests as Blood. `emit_def` has functions, `emit_group` what holds them.
-namespace mlblood
+namespace blood_ml
 
 pub fn Emitter.item(mut o: Emitter, a: Ast, it: Item) {
     o.put("\n")
@@ -87,7 +87,7 @@ pub fn Emitter.item(mut o: Emitter, a: Ast, it: Item) {
     o.flush_side()
 }
 
-/// Blood treats an unmarked definition as public, so mlblood marks both kinds.
+/// Blood treats an unmarked definition as public, so blood-ml marks both kinds.
 pub fn vis(public: bool) -> str { if public { "pub " } else { "priv " } }
 
 priv fn Emitter.head(mut o: Emitter, a: Ast, public: bool, linear_: bool, word: str, name: Name, params: Vec<str>, deriving_: Vec<TypeId>) {

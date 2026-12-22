@@ -1,5 +1,5 @@
 /// Types and patterns.
-namespace mlblood
+namespace blood_ml
 
 /// Words that end a type written on one line, because they start the next clause.
 priv const CLAUSES: [str; 10] = ["provides", "needs", "fails", "given", "allows", "requires", "ensures", "deriving", "where", "as"]

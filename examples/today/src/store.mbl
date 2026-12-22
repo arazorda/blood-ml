@@ -1,0 +1,33 @@
+--- Where the list is kept.
+module today.store
+
+import std.sys (Fs, IoError, MemFs, write_text)
+import today.tasks (Tasks, Line, parse)
+
+pub service Store
+  --- What was saved, or an empty list the first time.
+  def load() -> Tasks
+    fails IoError, Malformed
+  def save(ts : Tasks)
+    fails IoError
+
+pub layer Store.File(path : str) provides Store
+  needs Fs
+  def load() -> Tasks
+    fails IoError, Malformed
+  =
+    if Fs.exists(path)? then parse(Fs.read_text(path)?) else Tasks.new()
+  def save(ts : Tasks)
+    fails IoError
+  =
+    write_text(path, Line.line(ts))?
+
+test "the file is made on the first save" =
+  provide MemFs
+    provide Store.File("list.md")
+      let ts = Store.load()?
+      assert ts.items.is_empty()
+      ts.add("Buy milk")
+      Store.save(ts)?
+      assert Store.load()?.items[0].title == "Buy milk"
+    assert Fs.read_text("list.md")? == "- [ ] Buy milk\n"

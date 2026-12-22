@@ -1,5 +1,5 @@
 /// Definitions that hold others: `trait`, `impl`, `service` and `layer`, and `bundle`.
-namespace mlblood
+namespace blood_ml
 
 /// One indented `def`. `wants_body` says whether leaving the body out is a mistake.
 priv fn parse_member(mut p: Parser, wants_body: bool) -> Member fails { Diag } {

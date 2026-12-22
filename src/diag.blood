@@ -1,5 +1,5 @@
 /// Source spans, and errors that point at them.
-namespace mlblood
+namespace blood_ml
 
 /// Half-open byte offsets into one source file.
 @derive(Copy, Eq)

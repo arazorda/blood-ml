@@ -1,5 +1,5 @@
 /// Traits, impls, services, layers and bundles as Blood.
-namespace mlblood
+namespace blood_ml
 
 pub fn Emitter.group(mut o: Emitter, a: Ast, it: Item) {
     let lo = o.text.len()

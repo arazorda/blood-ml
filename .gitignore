@@ -6,5 +6,5 @@
 *.exp
 *.o
 *.obj
-/mlblood
+/blood-ml
 examples/*/src/generated/

@@ -1,5 +1,5 @@
 /// Expressions and statements.
-namespace mlblood
+namespace blood_ml
 
 /// What follows `=`, `->`, `then` and so on: an indented block, or one statement on this line.
 pub fn Parser.body(mut p: Parser) -> ExprId fails { Diag } {
@@ -104,9 +104,9 @@ priv fn Parser.infix(mut p: Parser, min: u64) -> ExprId fails { Diag } {
         let op = p.here_text()
         if op == "&&" || op == "||" {
             let word = if op == "&&" { "and" } else { "or" }
-            fail bad(p.here().span, "mlblood spells `$op` as a word", "write `$word`")
+            fail bad(p.here().span, "blood-ml spells `$op` as a word", "write `$word`")
         }
-        if op == "!" { fail bad(p.here().span, "mlblood spells `!` as a word", "write `not`") }
+        if op == "!" { fail bad(p.here().span, "blood-ml spells `!` as a word", "write `not`") }
         let bind = power(op)
         if bind == 0 || bind < min || p.starts_negative() { break }
         let _ = p.take()
@@ -144,7 +144,7 @@ priv fn Parser.prefix(mut p: Parser) -> ExprId fails { Diag } {
         return p.ast.expr(span, .Move { operand })
     }
     if p.at("mut") { fail bad(p.here().span, "`mut` belongs on an argument", "write `f(mut x)`; a value before a dot needs no `mut`") }
-    if p.at("!") { fail bad(p.here().span, "mlblood spells `!` as a word", "write `not`") }
+    if p.at("!") { fail bad(p.here().span, "blood-ml spells `!` as a word", "write `not`") }
     p.applied()?
 }
 

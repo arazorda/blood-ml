@@ -1,5 +1,5 @@
 /// Finds a package's `.mbl` files, writes their Blood next to them, and runs `blood` over the result.
-namespace mlblood
+namespace blood_ml
 
 pub struct Package { pub root: str, pub src: str }
 

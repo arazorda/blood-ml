@@ -1,17 +1,17 @@
 /// The command line.
-namespace mlblood
+namespace blood_ml
 
-priv const USAGE: str = "usage: mlblood check | test [blood test flags] | run [blood run flags] [-- args]\n\nTurns every .mbl file of this package into Blood under generated/, then runs `blood` on it.\nErrors point at the .mbl files.\n"
+priv const USAGE: str = "usage: blood-ml check | test [blood test flags] | run [blood run flags] [-- args]\n\nTurns every .mbl file of this package into Blood under generated/, then runs `blood` on it.\nErrors point at the .mbl files.\n"
 
 pub fn main() -> () {
     provide { std.sys.Host } {
         let code = try { command(std.os.args())? } catch {
             std.sys.IoError { kind, path } => {
-                complain(if path == "blood" { "mlblood: can't start `blood`; install it, or add its folder (usually ~/.blood/bin) to PATH\n" } else { "mlblood: $path: ${kind.message()}\n" })
+                complain(if path == "blood" { "blood-ml: can't start `blood`; install it, or add its folder (usually ~/.blood/bin) to PATH\n" } else { "blood-ml: $path: ${kind.message()}\n" })
                 1
             }
-            std.Malformed { .. } => { complain("mlblood: a source file isn't valid UTF-8\n"); 1 }
-            Occupied { path } => { complain("mlblood: $path wasn't made by mlblood, so it was left alone; move it out of the generated folder\n"); 1 }
+            std.Malformed { .. } => { complain("blood-ml: a source file isn't valid UTF-8\n"); 1 }
+            Occupied { path } => { complain("blood-ml: $path wasn't made by blood-ml, so it was left alone; move it out of the generated folder\n"); 1 }
         }
         std.sys.Process.exit(code)
     }
@@ -27,7 +27,7 @@ pub fn command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, std.sy
     }
     let p = match find_package(".")? {
         .Some(p) => p
-        .None => { complain("mlblood: no package.blood here or above; `blood new NAME` makes one\n"); return 2 }
+        .None => { complain("blood-ml: no package.blood here or above; `blood new NAME` makes one\n"); return 2 }
     }
     let b = translate(p)?
     if !b.complaints.is_empty() { complain(std.text.join(b.complaints, "\n")); return 1 }
