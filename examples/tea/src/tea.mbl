@@ -1,0 +1,44 @@
+module tea
+
+import std.tasks (Tasks, PoolTasks)
+
+record SoldOut
+
+service Menu
+  def price_of(tea : str) -> u64
+    fails SoldOut
+
+layer Menu.Winter provides Menu
+  def price_of(tea : str) -> u64
+    fails SoldOut
+  =
+    case tea of
+      "mint" -> 400
+      "chai" -> 600
+      _      -> fail SoldOut {}
+
+type Percent = u64 where self <= 100
+
+data Customer = Stranger | Regular | Friend { off : Percent }
+
+def bill(first, second : str, who : Customer) -> u64
+  needs Menu, Tasks
+  fails SoldOut
+=
+  let (a, b) = all
+    Menu.price_of(first)?
+    Menu.price_of(second)?
+  let total = a + b
+  case who of
+    .Stranger       -> total
+    .Regular        -> total |> less(10)
+    .Friend { off } -> total |> less(off)
+
+def less(price : u64, off : Percent) -> u64
+  ensures result <= price
+=
+  price - price * off / 100
+
+test "friends pay half" =
+  provide Menu.Winter, PoolTasks
+    assert bill("mint", "chai", .Friend { off = 50 })? == 500

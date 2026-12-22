@@ -78,11 +78,12 @@ The Blood goes to `src/generated/`, or to `generated/` when the package has no `
 * [examples/ledger](examples/ledger): a 350-line budget report. Try `blood-ml run -- sample.txt` there.
 * [examples/shop](examples/shop): the v0.1 and v0.2 examples from `FUTURE.md`.
 * [examples/forms](examples/forms): every form at least once.
+* [examples/tea](examples/tea): most of the language on one page, as in [this picture](examples/tea/tea.png).
 * [examples/today](examples/today): a to-do list in a native window, using Blood's `ui`. Run `blood pkg fetch` there, then `blood-ml run -- list.md`.
 
 <img src="examples/today/today.png" width="420" alt="The to-do list: a progress bar, a text field, a filter and five tasks, two of them ticked">
 
-`examples/check.sh` tests all four. The first run downloads `ui`.
+`examples/check.sh` tests all five. The first run downloads `ui`.
 
 ## What may surprise you
 

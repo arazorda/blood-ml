@@ -1,0 +1,2 @@
+/// The program `tea.png` shows the main parts of.
+Package { name: "tea" }
