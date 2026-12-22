@@ -1,0 +1,58 @@
+/// A copy of a project where unsaved text is checked, so that nothing in the project itself changes and
+/// `blood` can keep what it has already worked out.
+namespace blood_ml
+
+/// Where the copy of the project at `root` is kept.
+pub fn shadow_folder(root: str) -> str needs { std.sys.Env } {
+    let cache = std.sys.Env.var("XDG_CACHE_HOME") ?? ""
+    let home = std.sys.Env.var("HOME") ?? "/tmp"
+    let name = root[(root.rfind("/") ?? return "$home/.cache/blood-ml/root") + 1..root.len()].clone()
+    "${if cache.is_empty() { "$home/.cache" } else { cache }}/blood-ml/$name-${std.hash.fnv1a(std.bytes.of_str(root))}"
+}
+
+priv fn put(folder: str, rel: str, text: str, mut kept: Set<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let _ = kept.insert(rel.clone())
+    let path = "$folder/$rel"
+    if (std.sys.Fs.read_text(path) ?? "") == text && std.sys.Fs.exists(path)? { return }
+    std.sys.Fs.make_dir_all(path[0..path.rfind("/") ?? 0].clone())?
+    std.sys.write_text(path, text)?
+}
+
+/// Makes the copy in `folder` match `p`, with `drafts` as its generated files. A module with a gap in it
+/// gets the function that fills gaps.
+pub fn mirror(p: Project, folder: str, drafts: Vec<Draft>) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
+    let kept: Set<str> = Set.new()
+    let folders = [ joined(q, "") for q in p.packages ]
+    folders.push("")
+    for dir in folders {
+        for name in ["package.blood", "package.lock", "workspace.blood", "workspace.lock"] {
+            if std.sys.Fs.exists("${p.root}/$dir$name")? { put(folder, "$dir$name", std.sys.Fs.read_text("${p.root}/$dir$name")?, mut kept)? }
+        }
+    }
+    for src in p.srcs { for f in written_by_hand(p, src)? { put(folder, f, std.sys.Fs.read_text("${p.root}/$f")?, mut kept)? } }
+    let filled: Vec<str> = []
+    for d in drafts {
+        // Without its `module` line there is nowhere to put it.
+        if d.home.is_empty() { continue }
+        let fill = d.gaps && !filled.contains(d.home)
+        if fill { filled.push(d.home.clone()) }
+        put(folder, d.made.to_, if fill { "${d.made.text}$GAP_DEF" } else { d.made.text }, mut kept)?
+    }
+    for src in p.srcs {
+        for old in blood_files(folder, src)? { if !kept.contains(old) { std.sys.Fs.remove("$folder/$old")? } }
+    }
+    copy_packages(p.root, folder)?
+}
+
+/// Copies the packages `blood pkg` fetched, once for each change of the lock.
+priv fn copy_packages(root: str, folder: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
+    if !std.sys.Fs.exists("$root/package.lock")? || !std.sys.Fs.exists("$root/.blood/pkgs")? { return }
+    let lock = std.sys.Fs.read_text("$root/package.lock")?
+    let note = "$folder/.blood/copied.lock"
+    if (std.sys.Fs.read_text(note) ?? "") == lock { return }
+    std.sys.Fs.make_dir_all("$folder/.blood/pkgs")?
+    let cmd = std.sys.command("cp")
+    for w in ["-R", "$root/.blood/pkgs/.", "$folder/.blood/pkgs"] { std.sys.arg(mut cmd, w) }
+    let ran = std.sys.Process.run_status(cmd)?
+    if exit_code(ran.status) == 0 { std.sys.write_text(note, lock)? }
+}

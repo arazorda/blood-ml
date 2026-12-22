@@ -1,0 +1,21 @@
+id = "blood-ml"
+name = "blood-ml"
+description = "blood-ml: readable, ML-style syntax for Blood. Colours, errors as you type, hover and go to definition."
+version = "0.4.0"
+schema_version = 1
+authors = ["arazorda"]
+repository = "https://github.com/arazorda/blood-ml"
+
+# `rev` is a commit of this repository. After changing the grammar, run `tree-sitter generate` in
+# `editors/tree-sitter`, push, and put the new commit here.
+[grammars.mbl]
+repository = "https://github.com/arazorda/blood-ml"
+rev = "0000000000000000000000000000000000000000"
+path = "editors/tree-sitter"
+
+[language_servers.blood-ml]
+name = "blood-ml"
+languages = ["blood-ml"]
+
+[language_servers.blood-ml.language_ids]
+"blood-ml" = "mbl"

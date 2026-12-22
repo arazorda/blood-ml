@@ -51,7 +51,7 @@ pub def total(prices : Vec u64, off : Percent) -> u64 =
     def cut(price : u64) -> u64 = discount(price, off)
 ```
 
-This is v0.3. The syntax, what comes later and why are in [FUTURE.md](FUTURE.md); what to watch out for is in [LIMITS.md](LIMITS.md).
+This is v0.4. The syntax, what comes later and why are in [FUTURE.md](FUTURE.md); what to watch out for is in [LIMITS.md](LIMITS.md).
 
 ## Use it
 
@@ -70,6 +70,16 @@ blood-ml run -- ARGS
 ```
 
 The Blood goes to `src/generated/`, or to `generated/` when the package has no `src`. blood-ml only replaces or deletes files there that it wrote itself. `.mbl` and `.blood` files can share a package and a module, so anything blood-ml lacks can go in a `.blood` file beside it.
+
+## In Zed
+
+The extension gives you colours, errors as you type, definitions on hover, and go to definition.
+
+1. Put `blood-ml` on your `PATH`: `blood build -o ~/.blood/bin/blood-ml` in this folder.
+2. In Zed, run `zed: install dev extension` and choose this repository's `editors/zed` folder. Zed builds it with [Rust](https://rustup.rs).
+3. Open a `.mbl` file.
+
+Your files are never touched: what you type is checked in a copy under `~/.cache/blood-ml`. Any other editor that speaks the language server protocol can run `blood-ml lsp`, and [editors/tree-sitter](editors/tree-sitter) has the grammar.
 
 ## Examples
 
@@ -99,4 +109,4 @@ blood check && blood test && blood lint
 examples/check.sh
 ```
 
-`src/lex.blood` → `parse*.blood` → `ast.blood` → `emit*.blood` is the translation. `lsp.blood` and `remap.blood` bring errors back, `relay.blood` those of a running program, and `project.blood` handles files.
+`src/lex.blood` → `parse*.blood` → `ast.blood` → `emit*.blood` is the translation. `report.blood` and `remap.blood` bring errors back, `relay.blood` those of a running program, and `project.blood` handles files. For editors, `server.blood` speaks the protocol (`rpc.blood`), checks in a copy (`shadow.blood`) and asks `blood lsp` about names (`asker.blood`).

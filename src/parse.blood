@@ -211,12 +211,18 @@ pub fn Parser.listed<T>(mut p: Parser, close: str, one: (mut Parser) -> T fails 
     let branch = std.mem.replace(mut p.in_branch, false)
     p.limit = 0
     let out: Vec<T> = []
+    let unclosed = false
     while !p.at(close) {
+        // A step or definition starting here is not an item: the bracket was left open above it.
+        let t = p.here()
+        let word = p.here_text()
+        unclosed = t.kind == .End || (t.line_start && (t.col == 1 || (t.col <= saved && is_reserved(word) && word != "not" && word != "true" && word != "false" && word != "move" && word != "mut")))
+        if unclosed { break }
         out.push(one(mut p)?)
         if !p.eat(",") { break }
     }
     let next = p.here()
-    if next.kind == .End || (next.line_start && next.col == 1 && !p.at(close)) {
+    if unclosed || next.kind == .End || (next.line_start && next.col <= if saved > 1 { saved } else { 1 } && !p.at(close)) {
         fail bad(open, "this `${p.span_text(open)}` never closes", "add a closing `$close`")
     }
     let _ = p.expect(close)?

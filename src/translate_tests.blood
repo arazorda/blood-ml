@@ -290,7 +290,7 @@ priv fn complaints(src: str) -> str { std.text.join([ "${place_of(src, d.span.lo
 
 test "a mistake costs its own step, and the rest is still read" {
     let src = "module m\ndef f(n : u64) -> u64 =\n  let a = n\n  g(a\n  let b = h(\n  b\ndef g() -> u64 =\n  if true then\n    1 +\n  else\n    2 2\n  let c = )\n  c\ndef h() = \"open\n"
-    assert complaints(src) == "5: expected `)`, found `let`\n5: this `(` never closes\n9: expected a value, found the end of this block\n11: I didn't expect `2` here\n12: expected a value, found `)`\n14: this string never ends"
+    assert complaints(src) == "4: this `(` never closes\n5: this `(` never closes\n9: expected a value, found the end of this block\n11: I didn't expect `2` here\n12: expected a value, found `)`\n14: this string never ends"
     let out = translate_one("a.mbl", src, "a.blood", parse(src), mut Names {}).made.text
     assert out.contains("let a = n\n    $GAP()\n}") && out.contains("else {\n        $GAP()\n    }\n    $GAP()\n}")
 }

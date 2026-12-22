@@ -54,7 +54,7 @@ The lexer, layout engine, parser and most of the desugaring move over. The emitt
 2. **Own the syntax tree; do not mirror `blood.Surface`.** A copied `Surface` drifts, and it has no place for `where` helpers, imports or theorems. Only the last step (text now, `Surface` later) should be swappable.
 3. **Desugaring may use names and scopes, but never types.** If a feature needs type information, it waits for the fork.
 4. **Track byte spans from day one**, and emit a span map with every file.
-5. **Read errors from `blood lsp`, not `blood --json check`.** The JSON diagnostics are preformatted text with a start position and a snippet of generated code. The LSP returned a start/end range, a code and a clean message. **[tested]**
+5. **Read errors from the text of `blood check`.** It only says where each one starts, but it reuses what it has checked before: 0.03 to 0.5 s, against about 2 s for `blood lsp`, which has exact ranges. The JSON output is the same text, wrapped. **[tested]**
 6. **Parenthesize every emitted operator.** In Blood, `x ?? 1 + 2` means `x ?? (1 + 2)`. **[tested]**
 
 An app *inside* the fork can use the real parser: a probe that called `blood.parse` built and ran. A standalone package can't, because the package name `blood` is reserved. **[tested]** Use the first as a test oracle if it helps.
@@ -132,8 +132,8 @@ Stages are in order, not dated. From v0.3 on, stages only **add** syntax; code f
 | **v0.1** Everyday code | types, functions, effects, loops, tests | stock Blood | **Built** (`src/`, see `README.md`) |
 | **v0.2** Abstractions | traits, services, layers, helpers, concurrency | stock Blood | **Built** |
 | **v0.3** Errors and tools | nothing | stock Blood | **Built** |
-| **v0.4** Editor support | nothing | stock Blood | **Next** |
-| **v0.5** Formatter | nothing; goes last, once the syntax has settled | stock Blood | Planned |
+| **v0.4** Editor support | nothing | stock Blood | **Built**, for Zed |
+| **v0.5** Formatter | nothing; goes last, once the syntax has settled | stock Blood | **Next** |
 | **v1** Native frontend | nothing — same source, native errors | fork | Dropped; see §2 |
 | **v2** Proofs | `proved` | fork of Blood, still through blood-ml | Design; opens the fork |
 | **v3** Associated types | `type Item` in traits | fork | Design |
@@ -264,7 +264,11 @@ No new syntax:
 
 ### v0.4 — Editor support (stock Blood)
 
-Errors as you type, from a language server that wraps `blood lsp`, and syntax highlighting. First the parser has to recover inside a function: today one half-typed line drops the whole definition, and with it every other error and completion there.
+No new syntax:
+* `blood-ml lsp`, a language server: errors as you type, definitions on hover, go to definition.
+* Parsing goes on after a mistake. A half-typed line costs itself and the rest of its block; what comes before it, and every other function, is still checked. `blood-ml check` reports several mistakes at once for the same reason.
+* Errors come from `blood check` in a copy of the project, which takes 0.1 to 0.5 s after an edit. `blood lsp` checks everything afresh each time (about 2 s), so it only answers questions about names. **[tested]**
+* A Zed extension (`editors/zed`) and a tree-sitter grammar (`editors/tree-sitter`). The grammar knows words, not layout, so it can't disagree with blood-ml about what is right.
 
 ### v0.5 — Formatter (stock Blood)
 
@@ -400,7 +404,7 @@ Laziness, higher-kinded `Monad` stacks and overloaded arithmetic. `needs`/`fails
 * A suite of deliberate mistakes points at the right `.mbl` line: `src/remap_tests.blood`, `src/translate_tests.blood`.
 * One real program of about 300 lines is written in it: `examples/ledger`.
 
-**How errors come back**: `blood check` decides whether the package passes. If not, one short `blood lsp` session supplies the refusals, because it reports exact ranges and the check's text only gives a start. **[tested]**
+**How errors come back**: `src/report.blood` reads them out of what `blood check` printed, and the span map gives the piece of source that starts there. **[tested]**
 
 ---
 

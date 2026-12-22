@@ -70,17 +70,28 @@ priv fn without_owner(s: str) -> str {
 }
 
 /// The source of what is refused at `line` and `col` of `m`'s Blood. Blood only says where it starts, so
-/// this is the longest piece that starts there and stays on a line.
+/// this is the smallest piece that starts there and is whole: `f(x)`, not `f`. A wrong operator is about
+/// both its sides, so there it is the largest.
 pub fn spot(m: Made, r: Refused) -> Span {
     let at = offset_of(m.text, r.line - 1, r.col - 1)
     let best: Option<Span> = .None
     for s in m.segs {
         if s.lo != at || m.src[s.src.lo..s.src.hi].contains("\n") { continue }
         let size = s.src.hi - s.src.lo
-        let better = match best { .None => true, .Some(b) => if r.refusal.code == "unbound_name" { size < b.hi - b.lo } else { size > b.hi - b.lo } }
+        let wide = r.refusal.code == "invalid_operator"
+        if !wide && r.refusal.code != "unbound_name" && goes_on(m.src, s.src) { continue }
+        let better = match best { .None => true, .Some(b) => if wide { size > b.hi - b.lo } else { size < b.hi - b.lo } }
         if better { best = .Some(s.src) }
     }
     best ?? source_of(m, at, at) ?? Span { lo: 0, hi: 0 }
+}
+/// Whether what follows `s` belongs to it: a call's brackets, a member, a `?` or a record's fields.
+priv fn goes_on(src: str, s: Span) -> bool {
+    if s.hi >= src.len() || s.lo >= s.hi { return false }
+    let b = src.byte(s.hi)
+    if b == '(' || b == '[' || b == '?' { return true }
+    if b == '.' { return s.hi + 1 < src.len() && is_word_start(src.byte(s.hi + 1)) }
+    b == ' ' && s.hi + 1 < src.len() && src.byte(s.hi + 1) == '{' && starts_upper(last_part(src[s.lo..s.hi].clone()))
 }
 
 /// A refusal about a `.mbl` file: which of `made` it is in, and what to say.

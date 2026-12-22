@@ -95,6 +95,11 @@ pub fn explain(m: Made, r: Refusal, span: Span) -> Diag {
     let q = quoted(message)
     let q = [ if x.contains(".") || x.contains("<") { ml_type(m.known, x) } else { x.clone() } for x in q ]
     match r.code {
+        _ if message.starts_with("expected ") && message.contains(" argument") && message.contains(", got ") => {
+            let want = between(message, "expected ", " argument")
+            let got = between("$message:", ", got ", ":")
+            bad(span, "this takes $want argument${if want == "1" { "" } else { "s" }}, but gets $got", "")
+        }
         "moved_read_param" if q.len() > 0 => {
             let x = q[0]
             // A newtype handed over by name becomes a lambda whose `raw` the user never wrote.
@@ -182,7 +187,7 @@ pub fn explain(m: Made, r: Refusal, span: Span) -> Diag {
         _ => bad(span, if message.is_empty() { "Blood refuses this: ${r.code}" } else { ml_types(m.known, message) }, "")
     }
 }
-priv fn last_part(path: str) -> str { let at = path.rfind(".") ?? return path.clone(); path[at + 1..path.len()].clone() }
+pub fn last_part(path: str) -> str { let at = path.rfind(".") ?? return path.clone(); path[at + 1..path.len()].clone() }
 /// What to do about an unknown `name`. Of Blood's guesses, those from `std` only help when they have the
 /// very name.
 pub fn advice(name: str, guesses: Vec<str>) -> str {

@@ -26,7 +26,31 @@ When something trips you up (a refusal you didn't expect, a misleading error, a 
 3. If the cause is blood-ml, fix it when the fix is small. Otherwise list it.
 4. Delete an entry once it no longer holds.
 
+## Report Blood's own bugs
+
+When a hiccup turns out to be a bug in Blood itself, open an issue on [anomalyco/blood](https://github.com/anomalyco/blood/issues), following their guidelines. Only when all of this holds:
+
+1. **It is theirs.** It shows in a small, plain `.blood` program, with no blood-ml involved, on the newest release.
+2. **They would want it.** It is a real defect or a gap in what Blood sets out to do. Something their guides (`blood guide traps`) describe as intended or not built yet is not a bug.
+3. **It is new.** Search open and closed issues first. If it is there, add what is missing in a comment, or leave it.
+4. **It is worth their time.** Leave out nits, and one issue holds one problem.
+
+Read their README and `.github/ISSUE_TEMPLATE` again each time, since the rules may change, and look at a few recent issues for the tone. Today that means:
+
+* Use the matching template (`bug_report.md`, `compiler_bug.md` or `feature_request.md`), and fill in every heading.
+* Start the title with the area, such as `[compiler]` or `[std]`.
+* Give the exact program, command and output, the Blood version and the system. Run it once more just before filing.
+* They take **no outside pull requests**. A fix can go in the issue as a patch.
+* Report security problems privately, as `.github/SECURITY.md` says, never in an issue.
+* Leave private paths, names and project details out.
+
+Then link the issue from the entry in `LIMITS.md`, and tell the author it was filed.
+
 Keep `FUTURE.md` true as well: when something is built or a plan changes, update its status there.
+
+## Editors
+
+A new word in the syntax also goes in `editors/tree-sitter/grammar.js`. Run `tree-sitter generate` there, check that every example still parses, push, and put the new commit in `editors/zed/extension.toml`.
 
 ## Finish with
 
