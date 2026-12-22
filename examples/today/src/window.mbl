@@ -80,7 +80,7 @@ def footer(app : App, mut v : View Msg) =
 
 --- Changes the list, and saves it if it did.
 pub def update(mut app : App, move msg : Msg)
-  needs Store
+  needs Store =
   let changed = true
   case move msg of
     .Typed(text) ->
@@ -99,7 +99,7 @@ pub def update(mut app : App, move msg : Msg)
 
 --- Saves `ts` and says what went wrong, or "".
 def saved(ts : Tasks) -> str
-  needs Store
+  needs Store =
   try
     Store.save(ts)?
     ""

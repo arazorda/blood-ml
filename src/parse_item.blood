@@ -176,7 +176,7 @@ pub fn parse_params(mut p: Parser) -> Vec<Param> fails { Diag } {
 
 priv fn parse_def(mut p: Parser) -> ItemKind fails { Diag } {
     let (sig, col) = parse_signature(mut p)?
-    let body = p.def_body(col)? ?? fail p.unexpected(if col == 0 { "`=` and the function's body" } else { "the function's body" })
+    let body = p.def_body(col)? ?? fail p.unexpected("`=` and the function's body")
     .Def { sig, body, helpers: parse_helpers(mut p)? }
 }
 
@@ -189,24 +189,23 @@ pub fn parse_helpers(mut p: Parser) -> Vec<Member> fails { Diag } {
         if !p.at("def") { fail p.unexpected("a helper's `def`") }
         let (sig, col) = parse_signature(mut p)?
         if sig.name.text.contains(".") { fail bad(sig.name.span, "a helper has a plain name", "") }
-        let body = p.def_body(col)? ?? fail p.unexpected(if col == 0 { "`=` and the helper's body" } else { "the helper's body" })
+        let body = p.def_body(col)? ?? fail p.unexpected("`=` and the helper's body")
         if p.at_where() { fail bad(p.here().span, "a helper can't have helpers of its own", "put them all under one `where`") }
         Member { docs, sig, body: .Some(body), helpers: [] }
     })?
 }
 
-/// What a `def` does, if it says. `=` leads to it from the `def`'s own line. After lines such as `needs`,
-/// which start in column `col`, it simply follows them.
+/// What a `def` does, if it says: what follows the `=` that ends its last line. `col` is the column of
+/// the lines under it, such as `needs`, or 0. The body lines up with them.
 pub fn Parser.def_body(mut p: Parser, col: u64) -> Option<ExprId> fails { Diag } {
-    if p.at("=") {
-        if col > 0 { fail bad(p.here().span, "a body needs no `=` after lines such as `needs` and `fails`", "delete it, and line the body up with those lines") }
-        if p.here().line_start { fail bad(p.here().span, "a line can't start with this `=`", "put it at the end of the line above") }
-        let _ = p.take()
-        return .Some(p.body()?)
+    if !p.at("=") {
+        if col > 0 && p.at_block() { fail bad(p.here().span, "this body has no `=` before it", "end the line above with ` =`") }
+        return .None
     }
-    if col == 0 || !p.at_block() { return .None }
-    if p.here().col != col { fail bad(p.here().span, "the body doesn't line up with the lines above it", "start it in the same column as they do") }
-    .Some(p.block()?)
+    if p.here().line_start { fail bad(p.here().span, "a line can't start with this `=`", "put it at the end of the line above") }
+    let _ = p.take()
+    if col > 0 && p.at_block() && p.here().col != col { fail bad(p.here().span, "the body doesn't line up with the lines above it", "start it in the same column as they do") }
+    .Some(p.body()?)
 }
 
 /// A `def` without its body, and the column of the lines under it that say what it needs, or 0.
@@ -231,10 +230,6 @@ pub fn parse_signature(mut p: Parser) -> (Signature, u64) fails { Diag } {
             col = p.here().col
             p.limit = col
             p.start = p.pos
-        }
-        if is_clause(p.here_text()) && p.next_opens_call() {
-            let word = p.here_text()
-            fail bad(p.here().span, "`$word` says something about the function here, so it can't be called", "for a rule in brackets, leave a space: `$word (..)`")
         }
         if p.eat("needs") { for t in move p.type_row()? { sig.needs_.push(t) } }
         else if p.eat("fails") { for t in move p.type_row()? { sig.fails_.push(t) } }

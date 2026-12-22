@@ -70,7 +70,7 @@ An app *inside* the fork can use the real parser: a probe that called `blood.par
 ### Keeping the fork alive
 * Upstream publishes snapshots: 0.0.19 arrived as one commit touching 6,889 files. Keep fork changes additive, with **one deep compiler change in flight at a time**.
 * The compiler must build with the previously pinned release, so new features can't be used in `std/` or `compiler/` until the fork ships its own pinned build.
-* Ask upstream for line directives in source, such as `// #line "cart.mbl" 42`. Crashes, tests and debuggers would then name `.mbl` lines without our help. Structured `--json` diagnostics come second. Neither is filed yet.
+* Ask upstream for line directives in source, such as `// #line "cart.mbl" 42`. Crashes, tests and debuggers would then name `.mbl` lines without our help. Filed as [anomalyco/blood#292](https://github.com/anomalyco/blood/issues/292). Structured `--json` diagnostics come second, and aren't filed yet.
 
 ---
 
@@ -85,7 +85,7 @@ An app *inside* the fork can use the real parser: a probe that called `blood.par
 | Calls | `f(a, b)` with **no space** is a call, and it chains. `f a` is allowed for one simple argument. `f (a, b)` is an error with a suggested fix. | Blood has no currying, and method chains are everywhere. Same idea as F#. |
 | Types | Written side by side: `Vec a`, `Option Line`, `Result a e` | No angle brackets |
 | Function types | `(a, b) -> c`, including GADT constructors | One convention, matching how functions are defined |
-| Blocks | `=` followed by an indented block. **No `do`.** After lines such as `needs` and `fails` there is no `=` either: the body follows in the same column. | Blood is strict, so `do` carries no meaning. A lone `=` line was the least readable part of real programs. |
+| Blocks | `=` followed by an indented block. **No `do`.** After lines such as `needs` and `fails`, the last of them ends with the `=`, and the body starts in their column. | Blood is strict, so `do` carries no meaning. A lone `=` line was the least readable part of real programs, and with no `=` nothing shows where the code begins. |
 | Lambdas | `\x -> ..`, in the brackets or after them: `v.col("root", box) \(mut v) -> ..`. A lambda after the call is its last argument. | Nested blocks end without `)))`. Haskell's `BlockArguments` |
 | Type variables | A **single** lowercase letter is a type variable. There are no longer ones. | Otherwise the typo `u46` silently becomes a generic. `pub struct point` is legal Blood. **[tested]** |
 | Constraints | `given Ord a` | Frees `where`, which would clash with GADT bodies |
@@ -166,17 +166,17 @@ pub def describe(status : Status) -> str =
     .Paid { at } -> "paid at ${at}"
 
 pub def page_size() -> u64
-  needs Fs
+  needs Fs =
   let text = Fs.read_text("page_size.txt") ?? ""
   text.trim() |> parse_u64 ?? 25
 
 pub def discount(price : u64, off : Percent) -> u64
-  ensures result <= price
+  ensures result <= price =
   price - price * off / 100
 
 pub def write_line(path, line : str)
   needs Fs
-  fails IoError
+  fails IoError =
   let fd = Fs.open(path, .Truncate)?
   defer Fs.close_quiet(move fd)
   Fs.write_all(fd, line)?
@@ -189,18 +189,18 @@ pub def sum_to(n : u64) -> u64 =
     if i > n then acc else go(i + 1, acc + i)
 
 pub def each(xs : Vec a, f : a -> b fails e) -> Vec b
-  fails e
+  fails e =
   let out : Vec b = []
   for x in xs
     out.push(f(x)?)
   out
 
 pub def sort(mut xs : Vec a)
-  given Ord a
+  given Ord a =
   xs.sort()
 
 pub def pass_on(move x : a) -> a
-  allows linear a
+  allows linear a =
   x
 
 test "page size comes from the file" =
@@ -228,7 +228,7 @@ pub layer Rates.Fixed(value : u64) provides Rates
 
 pub def in_currency(line : Line, code : str) -> u64
   needs Rates
-  fails RateError
+  fails RateError =
   line.total() * Rates.rate(code)?
 
 pub def invoice(lines : Vec Line, off : Percent) -> u64 =
@@ -238,7 +238,7 @@ pub def invoice(lines : Vec Line, off : Percent) -> u64 =
 
 pub def load_both(a, b : str) -> (str, str)
   needs Fs, Tasks
-  fails IoError, Malformed
+  fails IoError, Malformed =
   all
     Fs.read_text(a)?
     Fs.read_text(b)?
@@ -282,7 +282,7 @@ No new syntax. The same `.mbl` files compile directly, next to `.blood` files, w
 pub type Digit = u64 where self < 10
 
 pub def last_digit(n : u64) -> u64
-  ensures result < 10
+  ensures result < 10 =
   n % 10
 
 -- Refused today; accepted once callers can rely on `ensures`
@@ -292,7 +292,7 @@ pub def check_digit(n : u64) -> Digit =
 -- `proved`: a contract the checker can't prove is an error, not a runtime check
 pub proved def midpoint(lo, hi : u64) -> u64
   requires lo <= hi
-  ensures  lo <= result and result <= hi
+  ensures  lo <= result and result <= hi =
   lo + (hi - lo) / 2
 ```
 
@@ -306,7 +306,7 @@ pub trait Iter
   def next(mut it : Self) -> Option (view Item)
 
 pub def count(mut it : a) -> u64
-  given Iter a
+  given Iter a =
   ...
 ```
 

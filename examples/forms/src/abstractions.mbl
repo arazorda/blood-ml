@@ -36,21 +36,21 @@ pub def invoice(lines : Vec Line, off : u64) -> u64 =
 
 --- A helper shares its function's type variables and what they are `given`.
 def count_over(xs : Vec a, least : a) -> u64
-  given Ord a, Clone a
+  given Ord a, Clone a =
   let kept = xs.filter(over)
   kept.len()
   where
     def over(x : a) -> bool = x > least
 
 def parse_all(words : Vec str, extra : u64) -> Vec u64
-  fails std.Overflow, Malformed
+  fails std.Overflow, Malformed =
   let out : Vec u64 = []
   for w in words
     out.push(w |> read?)
   out
   where
     def read(w : str) -> u64
-      fails std.Overflow, Malformed
+      fails std.Overflow, Malformed =
       std.num.parse_u64(w)? + extra
 
 -- ---------- Traits ----------
@@ -82,7 +82,7 @@ impl Show for Line
   def show(x : Self, mut s : str) = s.push("${x.qty} at ${x.price}")
 
 def total_of(items : Vec a) -> u64
-  given Priced a
+  given Priced a =
   let sum : u64 = 0
   for x in items
     sum += x.total()
@@ -98,7 +98,7 @@ pub service Rates default Rates.Unit
   def rate(code : str) -> u64
     fails RateError
   def twice(code : str) -> u64
-    fails RateError
+    fails RateError =
     Rates.rate(code)? * 2
 
 pub layer Rates.Unit provides Rates
@@ -121,13 +121,13 @@ pub layer Tally.Memory(start : u64) provides Tally
 layer Rates.Counted provides Rates
   needs Rates, Tally
   def rate(code : str) -> u64
-    fails RateError
+    fails RateError =
     Tally.add(1)
     Rates.rate(code)?
 
 def read_rates(path : str) -> str
   needs Fs
-  fails IoError, Malformed
+  fails IoError, Malformed =
   Fs.read_text(path)?
 
 layer Rates.File(path : str) provides Rates
@@ -135,7 +135,7 @@ layer Rates.File(path : str) provides Rates
   fails IoError, Malformed
   let text : str = read_rates(path)?
   def rate(code : str) -> u64
-    fails RateError
+    fails RateError =
     if text.contains(code) then 7 else fail RateError.Unknown
 
 bundle AtPar = Rates.Unit
@@ -143,12 +143,12 @@ bundle AtPar = Rates.Unit
 -- ---------- Concurrency ----------
 
 def checked(n : u64) -> u64
-  fails RateError
+  fails RateError =
   if n == 0 then fail RateError.Unknown else n
 
 def together() -> u64
   needs Tasks
-  fails RateError
+  fails RateError =
   let (a, b) = all
     checked(1)?
     checked(2)?
@@ -173,7 +173,7 @@ def together() -> u64
 
 def in_time() -> u64
   needs Tasks
-  fails RateError, Timeout
+  fails RateError, Timeout =
   with_timeout(seconds(5))
     checked(9)?
 

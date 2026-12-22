@@ -136,7 +136,7 @@ layer Rates.Empty provides Rates -- ! missing required op `rate`
   def other(code : str) -> u64 = 2
 
 def not_joined() -> u64
-  needs std.tasks.Tasks
+  needs std.tasks.Tasks =
   scope
     let t = fork "x".len() -- ! `t` has to be used up
     2

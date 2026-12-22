@@ -21,17 +21,17 @@ pub def describe(status : Status) -> str =
     .Paid { at } -> "paid at ${at}"
 
 pub def page_size() -> u64
-  needs Fs
+  needs Fs =
   let text = Fs.read_text("page_size.txt") ?? ""
   text.trim() |> parse_u64 ?? 25
 
 pub def discount(price : u64, off : Percent) -> u64
-  ensures result <= price
+  ensures result <= price =
   price - price * off / 100
 
 pub def write_line(path, line : str)
   needs Fs
-  fails IoError
+  fails IoError =
   let fd = Fs.open(path, .Truncate)?
   defer Fs.close_quiet(move fd)
   Fs.write_all(fd, line)?
@@ -44,18 +44,18 @@ pub def sum_to(n : u64) -> u64 =
     if i > n then acc else go(i + 1, acc + i)
 
 pub def each(xs : Vec a, f : a -> b fails e) -> Vec b
-  fails e
+  fails e =
   let out : Vec b = []
   for x in xs
     out.push(f(x)?)
   out
 
 pub def sort(mut xs : Vec a)
-  given Ord a
+  given Ord a =
   xs.sort()
 
 pub def pass_on(move x : a) -> a
-  allows linear a
+  allows linear a =
   x
 
 test "page size comes from the file" =

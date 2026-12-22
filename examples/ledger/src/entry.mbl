@@ -37,7 +37,7 @@ pub def LineError.explain(e : LineError) -> str =
     .TooShort           -> "expected a date, a category and an amount"
 
 pub def parse_line(text : str) -> Line
-  fails LineError
+  fails LineError =
   let line = text.trim()
   if line.is_empty() or line.starts_with("#") then return .Blank
   let words = words_of(line)
@@ -50,7 +50,7 @@ pub def parse_line(text : str) -> Line
   .Spent(Entry { date, category = words[1].clone(), amount, note = rest_of(words, 3) })
 
 def amount_of(word : str) -> Money
-  fails LineError
+  fails LineError =
   parse_money(word) ?? fail LineError.BadAmount { text = word.clone() }
 
 def words_of(line : str) -> Vec str =
@@ -66,7 +66,7 @@ def rest_of(words : Vec str, from : u64) -> str =
     else go(i + 1, "$out ${words[i]}")
 
 pub def parse_date(text : str) -> Date
-  fails LineError
+  fails LineError =
   let parts = text.split("-")
   if parts.len() != 3 then fail LineError.BadDate { text = text.clone() }
   let year = parse_u64(parts[0]) ?? 0

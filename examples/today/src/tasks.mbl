@@ -61,7 +61,7 @@ def Filter.keeps(by : Filter, t : Task) -> bool =
     .Done -> t.done
 
 pub def Tasks.count_done(ts : Tasks) -> u64
-  ensures result <= ts.items.len()
+  ensures result <= ts.items.len() =
   ts.shown(.Done).len()
 
 --- Reads a file written by `Line.line`. Lines that aren't tasks are skipped.

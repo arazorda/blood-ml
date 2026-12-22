@@ -62,7 +62,7 @@ These hold in hand-written `.blood` files too.
 | What happens | Do this |
 |---|---|
 | `f(a, b)` has no space. `f a` works for one simple argument only. | Use brackets when in doubt. |
-| After a line such as `needs` or `fails`, the body has no `=` and must start in the same column. | `def f() -> u64 = ..` still needs its `=`, and so does `needs Fs = ..` on the `def`'s own line. |
+| After lines such as `needs` and `fails`, the body must start in their column, and the `=` can't have a line of its own. | End the last of them with it: `fails SoldOut =`. |
 | A lambda after a call takes everything to its right, so a `?` or `\|>` on its line is inside it. | Put the lambda in the brackets, `f(xs, \x -> ..)?`, or start the next line with `\|>`. |
 | A line can't start with `.`, because `.Some(x)` is also a value. | End the line above with the dot, or name the step with `let`. |
 | A `\|>` that starts a line takes everything above it in that value, so under `if a then b else c` it pipes either result. On the same line it takes only `c`. | Under a `let`, indent it, or it would pipe the `let` itself. |

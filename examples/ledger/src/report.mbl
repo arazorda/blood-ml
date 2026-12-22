@@ -90,12 +90,12 @@ def spaces(width, used : u64) -> str =
 
 --- Runs `f` on each total.
 pub def each_total(r : Report, f : Total -> () fails e)
-  fails e
+  fails e =
   for t in r.totals
     f(t)?
 
 def sample() -> Report
-  fails LineError
+  fails LineError =
   let r = Report {}
   for text in ["budget food 50", "2026-01-01 food -20", "2026-01-02 food -40.50", "2026-01-03 pay +100"]
     r.record_line(parse_line(text)?)

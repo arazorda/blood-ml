@@ -20,7 +20,7 @@ pub layer Rates.Fixed(value : u64) provides Rates
 
 pub def in_currency(line : Line, code : str) -> u64
   needs Rates
-  fails RateError
+  fails RateError =
   line.total() * Rates.rate(code)?
 
 pub def invoice(lines : Vec Line, off : Percent) -> u64 =
@@ -30,7 +30,7 @@ pub def invoice(lines : Vec Line, off : Percent) -> u64 =
 
 pub def load_both(a, b : str) -> (str, str)
   needs Fs, Tasks
-  fails IoError, Malformed
+  fails IoError, Malformed =
   all
     Fs.read_text(a)?
     Fs.read_text(b)?

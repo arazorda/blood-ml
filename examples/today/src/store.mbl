@@ -14,10 +14,10 @@ pub service Store
 pub layer Store.File(path : str) provides Store
   needs Fs
   def load() -> Tasks
-    fails IoError, Malformed
+    fails IoError, Malformed =
     if Fs.exists(path)? then parse(Fs.read_text(path)?) else Tasks.new()
   def save(ts : Tasks)
-    fails IoError
+    fails IoError =
     write_text(path, Line.line(ts))?
 
 test "the file is made on the first save" =
