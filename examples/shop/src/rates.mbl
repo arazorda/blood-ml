@@ -1,0 +1,56 @@
+module shop.cart
+
+import std.sys (Fs, IoError, MemFs, write_text)
+import std.tasks (Tasks, PoolTasks)
+
+pub data RateError = Unknown
+  deriving Eq
+
+pub trait Priced
+  def total(item : Self) -> u64
+
+impl Priced for Line
+  def total(item : Line) -> u64 = item.price * item.qty
+
+pub service Rates
+  def rate(code : str) -> u64 fails RateError
+
+pub layer Rates.Fixed(value : u64) provides Rates
+  def rate(code : str) -> u64 = value
+
+pub def in_currency(line : Line, code : str) -> u64
+  needs Rates
+  fails RateError
+=
+  line.total() * Rates.rate(code)?
+
+pub def invoice(lines : Vec Line, off : Percent) -> u64 =
+  lines.fold(0, \(sum, line) -> sum + cost(line))
+  where
+    def cost(line : Line) -> u64 = discount(line.total(), off)
+
+pub def load_both(a, b : str) -> (str, str)
+  needs Fs, Tasks
+  fails IoError, Malformed
+=
+  all
+    Fs.read_text(a)?
+    Fs.read_text(b)?
+
+pub newtype OrderId = u64
+
+test "an invoice takes the discount off each line" =
+  assert invoice([Line { sku = "tea", price = 200 }], 25) == 150
+
+test "a fixed rate multiplies" =
+  provide Rates.Fixed(3)
+    assert in_currency(Line { sku = "tea", price = 2, qty = 2 }, "EUR")? == 12
+
+test "both files load" =
+  provide MemFs, PoolTasks
+    write_text("a", "1")?
+    write_text("b", "2")?
+    assert load_both("a", "b")? == ("1", "2")
+
+test "an order's number is its own type" =
+  assert OrderId(4).raw == 4

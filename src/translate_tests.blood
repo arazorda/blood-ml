@@ -1,10 +1,16 @@
 /// What `.mbl` source becomes, and what is refused before Blood ever sees it.
 namespace mlblood
 
+priv fn translated(src: str) -> Result<Made, Vec<Diag>> {
+    let parsed = parse(src)
+    let names = Names {}
+    names.add(parsed.module)
+    translate_one("a.mbl", src, "generated/a.blood", parsed, mut names)
+}
 /// The Blood for `body` in a module `m`, without the first lines every file shares.
 priv fn blood_of(body: str) -> str {
     let src = "module m\n$body"
-    match translate_one("a.mbl", src, "generated/a.blood") {
+    match translated(src) {
         .Ok(m) => { let at = m.text.find("namespace m\n") ?? 0; "${m.text[at + 12..m.text.len()].trim()}" }
         .Err(errors) => { let shown: Vec<str> = []; for d in errors { shown.push(render(d, "a.mbl", src)) }; std.text.join(shown, "\n") }
     }
@@ -12,7 +18,7 @@ priv fn blood_of(body: str) -> str {
 /// The first complaint about `body`, as `line: message`. `module m` is line 1.
 priv fn complaint(body: str) -> str {
     let src = "module m\n$body"
-    match translate_one("a.mbl", src, "generated/a.blood") {
+    match translated(src) {
         .Ok(m) => m.text.clone()
         .Err(errors) => "${place_of(src, errors[0].span.lo).line}: ${errors[0].message}"
     }
@@ -94,6 +100,84 @@ test "docs stay with what they describe" {
     assert out.contains("/// Still open.\n    Open\n    /// All paid.\n    Paid")
 }
 
+test "a helper becomes a function that is passed what it reads" {
+    let out = blood_of("pub def f(xs : Vec a, off, gap : u64) -> u64\n  given Ord a\n= g(1) + (2 |> g) + h(xs[0])\n  where\n    def g(n : u64) -> u64 = k(n)\n    def k(n : u64) -> u64 = n * off\n    def h(x : a) -> u64 = 1\n    def off_only(off : u64) -> u64 = off")
+    assert out.contains("f_g(off, 1) + f_g(off, 2) + f_h(xs[0])")
+    assert out.contains("priv fn f_g(off: u64, n: u64) -> u64 {\n    f_k(off, n)")
+    assert out.contains("priv fn f_h<a: Ord>(x: a)")
+    assert out.contains("priv fn f_off_only(off: u64) -> u64")
+}
+
+test "a helper handed over by name becomes a lambda" {
+    let out = blood_of("def f(xs : Vec u64, off : u64) -> Vec u64 = xs.map(g)\n  where\n    def g(n : u64) -> u64\n      fails E\n    = n + off")
+    assert out.contains("xs.map({ n => f_g(off, n)? })")
+}
+
+test "a helper inside an impl knows what Self is" {
+    let out = blood_of("impl T for Vec a\n  given Ord a\n  def x(s : Self) -> u64 = g()\n    where\n      def g() -> u64 = s.len()")
+    assert out.contains("impl<a: Ord> T for Vec<a> {")
+    assert out.contains("priv fn vec_x_g<a: Ord>(s: Vec<a>) -> u64 {")
+}
+
+test "a helper's name steps round one already taken" {
+    assert blood_of("def f_g() = ()\ndef f() = g()\n  where\n    def g() = ()").contains("priv fn f_g_()")
+}
+
+test "newtypes are built and matched like functions" {
+    let out = blood_of("newtype Id = u64\ndef f(id : Id) -> Id =\n  case id of\n    Id(0) -> 1 |> Id\n    Id(n) -> Id(n + 1)")
+    assert out.contains("Id { raw: 0 } => Id { raw: 1 }")
+    assert out.contains("Id { raw: n } => Id { raw: n + 1 }")
+}
+
+test "a newtype from another file is known through its import" {
+    let parsed = parse("module m\nimport shop (Id)\ndef f() -> Id = Id(1)")
+    let names = Names { newtypes: ["shop.Id"] }
+    match translate_one("a.mbl", "", "a.blood", parsed, mut names) { .Ok(m) => { assert m.text.contains("shop.Id { raw: 1 }") }, .Err(_) => { assert false } }
+}
+
+test "the words for tasks are ordinary names without a block" {
+    let out = blood_of("def f(all, fork : u64) -> u64 =\n  let x = all\n  let y = fork + scope(x)\n  y")
+    assert out.contains("let x = r#all") && out.contains("r#fork + r#scope(x)")
+    assert blood_of("def f() -> u64 =\n  let x = all\n    g()?\n    h()\n  x").contains("let x = all {\n        g()?,\n        h()\n    }")
+}
+
+test "names shared with the words for tasks work wherever a value does" {
+    let same = blood_of("def f(xs : Vec u64) -> u64 =\n  for x in xs\n    g(x)\n  if xs is .Some(3) then xs\n    else 0")
+    for word in ["all", "race", "scope", "fork"] {
+        let out = blood_of("def f($word : Vec u64) -> u64 =\n  for x in $word\n    g(x)\n  if $word is .Some(3) then $word\n    else 0")
+        assert out.replace("r#$word", "xs") == same
+    }
+    assert blood_of("def f(all : u64) -> u64 = g(\n  1,\n  all\n  )").contains("g(1, r#all)")
+    assert blood_of("def f(fork, b : bool) -> bool = fork and b").contains("r#fork && b")
+    assert blood_of("def f(fork : u64) -> u64 =\n  case fork of\n    _ -> 1").contains("match r#fork {")
+    assert blood_of("def f() -> u64 = with_timeout(3)").contains("r#with_timeout(3)")
+    assert blood_of("def f(all : bool) -> u64\n  requires all\n  needs Fs\n= 1").contains("needs { Fs } requires r#all")
+}
+
+test "a task block can sit in brackets and in a loop's body" {
+    assert blood_of("def f() =\n  for x in g(\\y -> all\n      a()\n      b())\n    all\n      c()\n      d()").contains("all {\n            c(),")
+    assert blood_of("def f() -> u64 =\n  with_timeout(g(1))\n    2").contains("with_timeout(g(1)) {\n        2")
+}
+
+test "`is` looks inside a newtype" {
+    let out = blood_of("newtype Id = u64\ndef f(id : Id) -> bool = id is Id(1 | 2)")
+    assert out.contains("id.raw is (1 | 2)") || out.contains("id.raw is 1 | 2")
+}
+
+test "a trait can be a bare marker" {
+    assert blood_of("trait Marker\nimpl Marker for R") == "priv trait Marker {}\n\nimpl Marker for R {}"
+}
+
+test "a module's other files count when naming helpers" {
+    let names = Names {}
+    add_blood_names("namespace m\n// fn no()\n@derive(Copy) pub struct S { x: u64 }\npub fn rate(n: u64) -> u64 { n }\nfn f_g() {}\n", mut names.defs)
+    assert std.text.join(names.defs, " ") == "m.S m.rate m.f_g"
+    let one = parse("module m\ndef f(n : u64) -> u64 =\n  let rate = 2\n  g() + rate\n  where\n    def g() -> u64 = rate(1)")
+    match translate_one("a.mbl", "", "a.blood", one, mut names) { .Ok(m) => { assert m.text.contains("priv fn f_g_() -> u64 {\n    rate(1)") }, .Err(_) => { assert false } }
+    let two = parse("module m\ndef f() -> u64 = g()\n  where\n    def g() -> u64 = 1")
+    match translate_one("b.mbl", "", "b.blood", two, mut names) { .Ok(m) => { assert m.text.contains("priv fn f_g__()") }, .Err(_) => { assert false } }
+}
+
 test "refused, on the right line" {
     let cases: Vec<(str, str)> = [
         ("def f(a : u64) -> u64 = g (a, 1)", "2: a call has no space before its brackets"),
@@ -108,8 +192,21 @@ test "refused, on the right line" {
         ("def f(n : u64) -> u64 =\n  loop go(i = 0) =\n    1 + go(i)", "4: `go` must be the last thing its loop does"),
         ("def f(n : u64) =\n  let g = \\x -> x\n  g(n)", "3: Blood can't store a function in a value yet"),
         ("type Row = u64", "2: `type` needs a rule"),
-        ("trait Show", "2: `trait` isn't part of mlblood v0.1"),
+        ("theorem x", "2: `theorem` isn't part of mlblood"),
         ("def f() -> P = P { x : 2 }", "2: `:` gives a type; a value uses `=`"),
+        ("def f() -> u64 =\n  let k = 3\n  g()\n  where\n    def g() -> u64 =\n      k", "7: a `where` helper can't see `k`, only the parameters of the `def` above it"),
+        ("def f(k : u64) -> u64 =\n  let k = 3\n  g()\n  where\n    def g() -> u64 = k", "4: `g` reads the parameter `k`, which another `k` hides here"),
+        ("def f(k : u64) -> u64 = g(1)\n  where\n    def g(k : u64) -> u64 = h()\n    def h() -> u64 = k", "4: this `k` hides the one a helper called here reads"),
+        ("newtype Id = u64\ndef f() -> Id = Id(1, 2)", "3: `Id` wraps one value"),
+        ("trait A\n  pub def x() = ()", "3: members have no `pub` of their own"),
+        ("trait A given Ord a\n  def x() = ()", "2: Blood's traits can't require other traits"),
+        ("trait A\n  def x()\n    needs Fs", "4: a trait's functions can't need a service"),
+        ("impl A for B\n  def x()", "3: `x` has no body"),
+        ("impl A for Option a\n  def x(o : Option a) -> bool\n    given Ord a\n  = true", "4: `a` belongs to the `impl`, so `x` can't ask more of it"),
+        ("trait A a\n  def x(o : a) -> bool\n    allows linear a", "3: `a` belongs to the trait, so `x` can't allow more of it"),
+        ("newtype Id = u64\ndef f(id : Id) -> bool = id is Id(n)", "3: this always matches, so `is` has nothing to test"),
+        ("layer A provides B\n  let x = 3", "3: a layer's state needs its type"),
+        ("def f() =\n  for x in xs\n    scope\n      break", "5: `break` only works inside `for` and `while`"),
         ("import a.b (x)\nimport c.d (x)", "3: `x` is imported twice"),
     ]
     provide { std.r#test.RecordAsserts } {

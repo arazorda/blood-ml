@@ -1,0 +1,54 @@
+--- `where` helpers in the places they are easiest to get wrong.
+module forms.helpers
+
+import forms.shapes (OrderId, Shape as S)
+
+def tag(name : str, mut log : Vec str, n : u64) -> str =
+  log.push("x")
+  let out = label(2)
+  log.push("y")
+  out
+  where
+    def label(k : u64) -> str = "$name-$k ${log.len()} ${wrap(name)}"
+    def wrap(s : str) -> str =
+      case n of
+        0 -> "none"
+        n -> "$s$n"
+
+def boxed(n : u64) -> OrderId = wrap(n) where
+  def wrap(k : u64) -> OrderId = OrderId(k + n)
+
+def point(x : u64) -> S = mk()
+  where
+    def mk() -> S = S { x, y = 1 }
+
+record Counter
+  hits : u64
+
+def Counter.bump(mut c : Counter) -> u64 =
+  c.hits += 1
+  twice()
+  where
+    def twice() -> u64 = c.hits * 2
+
+def early(o : Option u64, d : u64) -> u64 =
+  let .Some(x) = o else return other(d)
+  x |> other
+  where
+    def other(k : u64) -> u64 = k + d
+
+def looped(n : u64) -> u64 =
+  loop go(i = 0) =
+    if done(i) then i else go(i + 1)
+  where
+    def done(i : u64) -> bool = i * i >= n
+
+test "helpers read what they should" =
+  let log : Vec str = []
+  assert tag("a", mut log, 3) == "a-2 1 a3"
+  assert boxed(2).raw == 4
+  assert point(4).x == 4
+  let c = Counter { hits = 1 }
+  assert c.bump() == 4
+  assert early(.None, 3) == 6 and early(.Some(1), 3) == 4
+  assert looped(10) == 4

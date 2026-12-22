@@ -97,10 +97,15 @@ pub fn explain(m: Made, r: Refusal, span: Span) -> Diag {
     match r.code {
         "moved_read_param" if q.len() > 0 => {
             let x = q[0]
+            // A newtype handed over by name becomes a lambda whose `raw` the user never wrote.
+            let wrote = m.src[span.lo..span.hi].clone()
+            if x == "raw" && !wrote.contains("raw") {
+                return bad(span, "`$wrote` would keep its value, but here it is only borrowed", "write `\\x -> $wrote(x.clone())`")
+            }
             bad(span, "`$x` is only borrowed here, so it can't be given away",
                 "plain parameters are borrows: write `move $x : ...` in the parameters to take it over, or use `$x.clone()` here")
         }
-        "type_mismatch" if q.len() > 1 => {
+        "type_mismatch" if q.len() > 1 && message.starts_with("expected ") => {
             let want = q[0].clone()
             let got = q[1].clone()
             if message.contains("cannot prove this value") {
@@ -113,8 +118,8 @@ pub fn explain(m: Made, r: Refusal, span: Span) -> Diag {
         }
         "unbound_name" => {
             let name = if q.len() > 0 { q[0].clone() } else { message[0..message.find(" ") ?? message.len()].clone() }
-            let close = between("$message ", "did you mean ", "? ")
-            bad(span, "`$name` isn't defined here", if close.is_empty() { "check the spelling, or import it: `import some.module ($name)`" } else { "did you mean `$close`? If it lives in another module, import it" })
+            let close = std.text.join([ "`$n`" for n in between("$message ", "did you mean ", "? ").split(" or ") if !n.is_empty() ], " or ")
+            bad(span, "`$name` isn't defined here", if close.is_empty() { "check the spelling, or import it: `import some.module ($name)`" } else { "did you mean $close? If it lives in another module, import it" })
         }
         "unhandled_failure" if q.len() > 0 => {
             let errors = raised(q)
@@ -137,6 +142,25 @@ pub fn explain(m: Made, r: Refusal, span: Span) -> Diag {
             let whose = if lender.len() > 0 { "`${lender[0]}`" } else { "another value" }
             bad(span, "this borrows from $whose, so it can't be kept or handed back", "add `.clone()` to keep a copy")
         }
+        "type_mismatch" if message.contains("type is still open") => bad(span, "this needs a type", "write it on the binding or the argument, such as `let n : u64 = ..`")
+        "trait_impl" if q.len() > 0 => {
+            // "no impl of `Show` for `Line`", or "no impl of the required trait for `Line`".
+            let named = message.starts_with("no impl of `")
+            let need = if named { q[0].clone() } else { "" }
+            if named && q.len() < 2 { return bad(span, "this lacks `$need`", "add it with `deriving`, or write an `impl`") }
+            let t = if named { q[1].clone() } else { q[0].clone() }
+            let help = if is_type_var(t) {
+                "say what it has, such as `given ${if named { need } else { "Clone" }} $t`, under the signature, or under the `impl` that `$t` belongs to"
+            } else if named { "add `deriving $need` to `$t`, or write `impl $need for $t`" } else { "add it with `deriving`, or write an `impl` for `$t`" }
+            bad(span, if named { "`$t` lacks `$need`" } else { "`$t` lacks a trait this needs" }, help)
+        }
+        "linear_not_consumed" if q.len() > 0 => bad(span, "`${q[0]}` has to be used up before this ends", "on every path, hand it over with `move`, or finish it: a `fork` ends with `.join()` or `.cancel()`")
+        "convention_mismatch" if message.contains("expects `move`") || message.contains("the callee keeps") => {
+            let wrote = m.src[span.lo..span.hi].clone()
+            bad(span, "this has to take its input over", if starts_upper(wrote) && !wrote.contains("(") { "write `\\(move x) -> $wrote(move x)`" } else { "hand the value over with `move`; for a lambda, write `\\(move x) -> ..`" })
+        }
+        "convention_mismatch" if message.contains("expects `view`") || message.contains("the callee only reads") => bad(span, "this only gets to read its input", "drop the `move` or `mut`")
+        _ if message.contains("layer_step") => bad(span, "a layer's state can only be a plain value or one call to a `def`", "put the work in a `def`, and call that here")
         "untyped_literal" => bad(span, "this number needs a type", "write it where the value is first bound, such as `let n : u64 = 1`")
         "non_exhaustive_match" => bad(span, "this `case` misses ${variants(q)}", "add a branch for each, or `_ -> ...`")
         _ => bad(span, if message.is_empty() { "Blood refuses this: ${r.code}" } else { ml_types(m.known, message) }, "")

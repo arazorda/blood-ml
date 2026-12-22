@@ -105,7 +105,7 @@ An app *inside* the fork can use the real parser: a probe that called `blood.par
 ### Things to say up front in the README
 * **Plain parameters are borrows.** `def id(x : a) -> a = x` is refused; it must be `def id(move x : a) -> a = x`. **[tested]** This is the biggest surprise for ML programmers, so its error message must be the best one.
 * **No currying or partial application.**
-* **No plain type aliases.** Blood refuses `type Row = u64` without a rule. **[tested]** Use `newtype`.
+* **No plain type aliases.** Blood refuses `type Row = u64` without a rule. **[tested]** Use `newtype`, which makes a distinct type.
 * **A one-word test name can clash with a function of the same name.** **[tested]**
 
 ### Why named loops instead of automatic tail calls
@@ -125,7 +125,7 @@ Stages are in order, not dated. Later stages only **add** syntax; code from an e
 | Stage | Adds | Runs on | Status |
 |---|---|---|---|
 | **v0.1** Everyday code | types, functions, effects, loops, tests | stock Blood | **Built** (`src/`, see `README.md`) |
-| **v0.2** Abstractions | traits, services, layers, helpers, concurrency | stock Blood | Examples translated by hand; check and tests pass |
+| **v0.2** Abstractions | traits, services, layers, helpers, concurrency | stock Blood | **Syntax built**; formatter and editor support still to do |
 | **v1** Native frontend | nothing — same source, native errors and editor support | fork | Design |
 | **v2** Proofs | `proved` | fork | Design |
 | **v3** Associated types | `type Item` in traits | fork | Design |
@@ -245,7 +245,14 @@ pub def load_both(a, b : str) -> (str, str)
 pub newtype OrderId = u64
 ```
 
-A `where` helper becomes a private function. It may use the outer function's **parameters**, because their types are written down. It can't use inner `let` values, since that would need type inference. It must state its own `needs` and `fails`.
+A `where` helper becomes a private function. It may use the outer function's **parameters**, because their types are written down. It can't use inner `let` values, since that would need type inference. It must state its own `needs` and `fails`. It shares the outer function's type variables and what they are `given`. Helpers can call each other, and one handed over by name (`xs.map(cost)`) becomes a lambda.
+
+The rest of v0.2, as built:
+* **Newtypes** are records with one field, `raw`, but are built and matched like functions: `OrderId(5)`, `case id of OrderId(n) -> ..`, `ids.map(OrderId)`. This works across the `.mbl` files of one package; elsewhere write `OrderId { raw = 5 }`. Passing one by name only suits a function that lends its input, as `Vec.map` does; for `Option.map`, write `\(move x) -> OrderId(move x)`. **[tested]**
+* **Traits** can take types (`trait Into a`, `impl Into u64 for Line`) and have default functions. An `impl` for a generic type says what it needs with `given`. Blood has no supertraits, constants or `needs` in traits. **[tested]**
+* **Services** can be `shareable` and name a `default` layer. **Layers** can hold state: `let count : u64 = ..` (the type is required), then `defer`. `bundle AtPar = Rates.Unit` groups layers that take no values.
+* **A layer's state can't call a service directly**; call a `def` that does. Blood refuses the direct call as `layer_step`. **[tested]**
+* **Concurrency**: `all`, `race` and `race_ok` run each line of their block together. `scope`, `scope(max_concurrency = 2)`, `with_timeout(d)` and `fork` take a block, and `fork f(x)?` takes one expression. These words stay ordinary names when no block follows.
 
 ### v1 — Native frontend (fork)
 
@@ -366,7 +373,7 @@ Laziness, higher-kinded `Monad` stacks and overloaded arithmetic. `needs`/`fails
 * `mlblood check`, `test` and `run`, writing to a generated folder
 * Remapped errors, with custom wording for the five most common, starting with `moved_read_param`
 
-**v0.2**: traits, impls, services, layers, `where` helpers, `newtype`, concurrency, formatter, editor support. Until then, put these in a `.blood` file in the same package.
+**v0.2**: traits, impls, services, layers, `where` helpers, `newtype` and concurrency are built. Next: formatter, editor support.
 
 **Not in the transpiler**: `open` (needs export lists), `newtype` method forwarding (needs types), `quote`/`$splice`, and everything from v1 onward in §4.
 

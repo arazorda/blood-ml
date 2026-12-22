@@ -30,7 +30,30 @@ test "a quarter off" =
   assert discount(200, 25) == 150
 ```
 
-This is v0.1. The syntax, what comes later and why are in [FUTURE.md](FUTURE.md).
+Traits, services and concurrency read the same way:
+
+```haskell
+pub service Rates
+  def rate(code : str) -> u64
+
+pub layer Rates.Fixed(value : u64) provides Rates
+  def rate(code : str) -> u64 = value
+
+pub def both() -> u64
+  needs Rates, std.tasks.Tasks
+=
+  let (a, b) = all
+    Rates.rate("EUR")
+    Rates.rate("USD")
+  a + b
+
+pub def total(prices : Vec u64, off : Percent) -> u64 =
+  prices.fold(0, \(sum, price) -> sum + cut(price))
+  where
+    def cut(price : u64) -> u64 = discount(price, off)
+```
+
+This is v0.2. The syntax, what comes later and why are in [FUTURE.md](FUTURE.md).
 
 ## Use it
 
@@ -48,13 +71,13 @@ mlblood test                # takes `blood test` flags, such as -k NAME
 mlblood run -- ARGS
 ```
 
-The Blood goes to `src/generated/`, or to `generated/` when the package has no `src`. mlblood only replaces or deletes files there that it wrote itself. `.mbl` and `.blood` files can share a package and a module, so anything v0.1 lacks can go in a `.blood` file beside it.
+The Blood goes to `src/generated/`, or to `generated/` when the package has no `src`. mlblood only replaces or deletes files there that it wrote itself. `.mbl` and `.blood` files can share a package and a module, so anything mlblood lacks can go in a `.blood` file beside it.
 
 ## Examples
 
 * [examples/ledger](examples/ledger): a 350-line budget report. Try `mlblood run -- sample.txt` there.
-* [examples/shop](examples/shop): the v0.1 example from `FUTURE.md`.
-* [examples/forms](examples/forms): every v0.1 form at least once.
+* [examples/shop](examples/shop): the v0.1 and v0.2 examples from `FUTURE.md`.
+* [examples/forms](examples/forms): every form at least once.
 
 `examples/check.sh` tests all three.
 
@@ -65,7 +88,10 @@ The Blood goes to `src/generated/`, or to `generated/` when the package has no `
 * **A loop's name must be the last thing a step does.** `go(i + 1)` goes round again; any other last value ends the loop. `1 + go(i)` is an error.
 * **Lambdas only go straight into a call.** Blood can't store one in a value yet.
 * **A `catch` arm names the error's type**: `LineError.TooShort -> ..`, not `.TooShort -> ..`.
-* **No plain type aliases.** `type Row = u64` needs a `where` rule.
+* **No plain type aliases.** `type Row = u64` needs a `where` rule. `newtype Row = u64` makes a type of its own; `.raw` gets the value back.
+* **A `where` helper sees its function's parameters, not its `let`s.** Pass those in.
+* **`Option.map` gives its input away, `Vec.map` only lends it.** So it is `o.map(\(move x) -> x + 1)`, but `xs.map(\x -> x + 1)`.
+* **Every `fork` has to be joined on every path.** Join them all before the first `?`: `let p = x.join()`, `let q = y.join()`, then `p? + q?`.
 * **Bare numbers sometimes need a type**: `let total : u64 = 0`.
 * **A one-word test title can clash with a function of the same name.**
 

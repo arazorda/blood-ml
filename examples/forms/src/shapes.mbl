@@ -1,0 +1,9 @@
+--- Types that `forms.helpers` imports.
+module forms.shapes
+
+pub newtype OrderId = u64
+  deriving Copy, Eq
+
+pub record Shape
+  pub x : u64
+  pub y : u64

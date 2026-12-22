@@ -15,6 +15,8 @@ pub struct Parser {
     pub start: u64 = 0
     /// Inside a `requires` or `ensures`, where the next clause's word can't be an argument.
     pub in_clause: bool = false
+    /// Inside a `for`, `while` or `provide` line, where the block below belongs to that word.
+    pub in_header: bool = false
     pub ast: Ast = Ast {}
 }
 
@@ -60,6 +62,8 @@ pub fn Parser.at(p: Parser, want: str) -> bool { p.visible() && token_is(p, p.po
 /// `want`, written straight after the previous token.
 pub fn Parser.at_tight(p: Parser, want: str) -> bool { p.at(want) && !p.here().space_before && !p.here().line_start }
 pub fn Parser.at_kind(p: Parser, k: Tok) -> bool { p.visible() && p.here().kind == k }
+/// Whether the next word is `where`, wherever its line starts: it can only belong to a `def` above.
+pub fn Parser.at_where(p: Parser) -> bool { token_is(p, p.pos, "where") }
 pub fn Parser.next_is(p: Parser, want: str) -> bool { token_is(p, p.pos + 1, want) }
 
 pub fn Parser.take(mut p: Parser) -> Token {
@@ -126,6 +130,7 @@ pub fn Parser.at_block(p: Parser) -> bool {
 pub fn Parser.lines<T>(mut p: Parser, what: str, one: (mut Parser) -> T fails E) -> Vec<T> fails { E, Diag } {
     if !p.at_block() { fail p.unexpected("$what, indented on the next line") }
     let saved = p.limit
+    let header = std.mem.replace(mut p.in_header, false)
     let col = p.here().col
     p.limit = col
     let out: Vec<T> = []
@@ -133,10 +138,11 @@ pub fn Parser.lines<T>(mut p: Parser, what: str, one: (mut Parser) -> T fails E)
         p.start = p.pos
         out.push(one(mut p)?)
         let t = p.here()
-        if t.kind == .End || !t.line_start || t.col < col { break }
+        if t.kind == .End || !t.line_start || t.col < col || p.at_where() { break }
         if t.col > col || carries_on(p) { fail p.stray("line this up with the rest of the block, or finish the line above") }
     }
     p.limit = saved
+    p.in_header = header
     out
 }
 
@@ -144,6 +150,7 @@ pub fn Parser.lines<T>(mut p: Parser, what: str, one: (mut Parser) -> T fails E)
 pub fn Parser.listed<T>(mut p: Parser, close: str, one: (mut Parser) -> T fails E) -> Vec<T> fails { E, Diag } {
     let open = p.toks[p.pos - 1].span
     let saved = p.limit
+    let header = std.mem.replace(mut p.in_header, false)
     p.limit = 0
     let out: Vec<T> = []
     while !p.at(close) {
@@ -156,6 +163,7 @@ pub fn Parser.listed<T>(mut p: Parser, close: str, one: (mut Parser) -> T fails 
     }
     let _ = p.expect(close)?
     p.limit = saved
+    p.in_header = header
     out
 }
 
@@ -175,6 +183,7 @@ pub fn parse(src: str) -> Parsed {
     while p.here().kind != .End {
         p.start = p.pos
         p.limit = 1
+        p.in_header = false
         try {
             if p.here().col != 1 { fail bad(p.here().span, "I didn't expect ${p.found()} here", "definitions start in the first column") }
             if p.at("module") {

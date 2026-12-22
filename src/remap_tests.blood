@@ -3,7 +3,8 @@ namespace mlblood
 
 priv fn sample() -> Made fails { NotFound } {
     let src = "module shop\n\ndef add(a, b : u64) -> u64 =\n  a + b\n"
-    match translate_one("src/a.mbl", src, "src/generated/a.blood") { .Ok(m) => m, .Err(_) => fail NotFound {} }
+    let names = Names {}
+    match translate_one("src/a.mbl", src, "src/generated/a.blood", parse(src), mut names) { .Ok(m) => m, .Err(_) => fail NotFound {} }
 }
 
 test "a generated place becomes the source's" {
@@ -90,6 +91,61 @@ def missing(o : Option u64) -> u64 =
 
 def given_away(x : a) -> a =
   x -- ! `x` is only borrowed here
+
+trait Priced
+  def total(item : Self) -> u64
+
+record Line
+  price : u64
+
+impl Priced for Line -- ! missing required method `total`
+  def totals(item : Line) -> u64 = 1
+
+def lacks_a_trait(xs : Vec a) -> Vec a = xs.filter(\x -> true) -- ! `a` lacks a trait
+
+record Plain
+  n : u64
+
+def not_shown(p : Plain) -> str = "$p" -- ! `Plain` lacks `Show`
+
+def not_shown_var(p : a) -> str = "$p" -- ! `a` lacks `Show`
+
+newtype Id = u64
+newtype Boxed a = a
+
+def by_name(o : Option u64) -> Option Id = o.map(Id) -- ! has to take its input over
+
+def by_name_kept(xs : Vec str) -> Vec (Boxed str) =
+  xs.map(Boxed) -- ! `Boxed` would keep its value
+
+service Rates
+  def rate(code : str) -> u64
+
+layer Rates.File(path : str) provides Rates
+  needs Fs
+  fails std.sys.IoError, Malformed
+  let text : str = Fs.read_text(path)? -- ! can only be a plain value
+  def rate(code : str) -> u64 = text.len()
+
+layer Rates.Sum(k : u64) provides Rates
+  let c : u64 = k + 1 -- ! can only be a plain value
+  def rate(code : str) -> u64 = c
+
+layer Rates.Empty provides Rates -- ! missing required op `rate`
+  def other(code : str) -> u64 = 2
+
+def not_joined() -> u64
+  needs std.tasks.Tasks
+=
+  scope
+    let t = fork "x".len() -- ! `t` has to be used up
+    2
+
+def in_a_helper(n : u64) -> u64 =
+  half()
+  where
+    def half() -> u64 =
+      want(n) -- ! might not be a `Percent`
 
 def in_a_hole(n : u64) -> str =
   "$n and ${want(n)}" -- ! might not be
