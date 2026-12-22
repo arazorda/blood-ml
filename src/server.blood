@@ -69,7 +69,7 @@ priv fn Server.receive(mut s: Server, mut asker: Asker, body: str) needs { std.s
     match method {
         "initialize" => {
             if field_at(v, "params.capabilities.general.positionEncodings") is .Some(list) { s.bytes = list.encode().contains("\"utf-8\"") }
-            answer(id, "{\"capabilities\":{\"positionEncoding\":\"${if s.bytes { "utf-8" } else { "utf-16" }}\",\"textDocumentSync\":{\"openClose\":true,\"change\":1,\"save\":true},\"hoverProvider\":true,\"definitionProvider\":true},\"serverInfo\":{\"name\":\"blood-ml\"}}")?
+            answer(id, "{\"capabilities\":{\"positionEncoding\":\"${if s.bytes { "utf-8" } else { "utf-16" }}\",\"textDocumentSync\":{\"openClose\":true,\"change\":1,\"save\":true},\"hoverProvider\":true,\"definitionProvider\":true,\"documentFormattingProvider\":true},\"serverInfo\":{\"name\":\"blood-ml\"}}")?
         }
         "textDocument/didOpen" => { s.open.insert(path.clone(), text_at(v, "params.textDocument.text")); s.stale.push(path) }
         "textDocument/didChange" => {
@@ -84,6 +84,7 @@ priv fn Server.receive(mut s: Server, mut asker: Asker, body: str) needs { std.s
         "textDocument/didClose" => { let _ = s.open.remove(path); s.stale.push(path) }
         "textDocument/hover" => { s.settle()?; answer(id, s.hover(mut asker, path, s.asked_at(v, path)) ?? "null")? }
         "textDocument/definition" => { s.settle()?; answer(id, s.definition(mut asker, path, s.asked_at(v, path)) ?? "null")? }
+        "textDocument/formatting" => answer(id, s.formatted(path) ?? "null")?
         "shutdown" => answer(id, "null")?
         "exit" => { s.done = true }
         _ => if !id.is_empty() && !method.is_empty() { send("\"id\":$id,\"error\":{\"code\":-32601,\"message\":\"blood-ml doesn't answer $method\"}")? }
@@ -101,6 +102,13 @@ priv fn Server.real_path(mut s: Server, path: str) -> str needs { std.sys.Fs } {
 }
 /// The address the editor knows `path` by.
 priv fn Server.address(s: Server, path: str) -> str { file_uri(s.called.get_cloned(path) ?? path.clone()) }
+/// The edit that lays out the file at `path`, or nothing while it has a mistake in it.
+priv fn Server.formatted(s: Server, path: str) -> Option<str> {
+    let src = s.open.get_cloned(path)?
+    let out = match format(src) { .Ok(text) => text, .Err(_) => return .None }
+    if out == src { return .Some("[]") }
+    .Some("[{\"range\":${range_json(src, Span { lo: 0, hi: src.len() }, s.bytes)},\"newText\":${std.json.encode(out)}}]")
+}
 /// The offset a question is about.
 priv fn Server.asked_at(s: Server, v: std.json.Value, path: str) -> u64 {
     let text = s.open.get_cloned(path) ?? return 0

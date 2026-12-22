@@ -18,9 +18,9 @@ pub def load(path : str) -> Report
     try
       report.record_line(parse_line(line)?)
     catch
-      LineError.BadDate { text } -> fail LoadError.At { line = number, why = .BadDate { text } }
+      LineError.BadDate { text }   -> fail LoadError.At { line = number, why = .BadDate { text } }
       LineError.BadAmount { text } -> fail LoadError.At { line = number, why = .BadAmount { text } }
-      LineError.TooShort -> fail LoadError.At { line = number, why = .TooShort }
+      LineError.TooShort           -> fail LoadError.At { line = number, why = .TooShort }
   report
 
 --- The report for `path`, or a sentence saying what went wrong.

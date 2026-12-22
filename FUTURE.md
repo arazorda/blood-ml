@@ -133,7 +133,7 @@ Stages are in order, not dated. From v0.3 on, stages only **add** syntax; code f
 | **v0.2** Abstractions | traits, services, layers, helpers, concurrency | stock Blood | **Built** |
 | **v0.3** Errors and tools | nothing | stock Blood | **Built** |
 | **v0.4** Editor support | nothing | stock Blood | **Built**, for Zed |
-| **v0.5** Formatter | nothing; goes last, once the syntax has settled | stock Blood | **Next** |
+| **v0.5** Formatter | nothing; goes last, once the syntax has settled | stock Blood | **Built** |
 | **v1** Native frontend | nothing — same source, native errors | fork | Dropped; see §2 |
 | **v2** Proofs | `proved` | fork of Blood, still through blood-ml | Design; opens the fork |
 | **v3** Associated types | `type Item` in traits | fork | Design |
@@ -272,7 +272,11 @@ No new syntax:
 
 ### v0.5 — Formatter (stock Blood)
 
-One layout for everything, keeping comments.
+No new syntax. `blood-ml fmt`, and formatting on save in the editor:
+* Two spaces a level, one space where a space means nothing, at most one blank line, and one round every definition of more than one line.
+* `->` in neighbouring cases and `:` in neighbouring fields line up when their left sides differ by ten characters or less. There are no settings.
+* Where lines break is the author's choice, as with gofmt. Comments stay with what they are about.
+* Before a file is written, the result has to give exactly the same Blood as before, and keep every comment. If it doesn't, the file is left alone.
 
 ### v1 — Native frontend (fork)
 

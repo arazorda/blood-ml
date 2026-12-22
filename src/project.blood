@@ -140,8 +140,7 @@ pub fn drafts(p: Project, open: Map<str, str>) -> Vec<Draft> needs { std.sys.Fs 
     let files: Vec<(str, str)> = []
     let names = Names {}
     for src in p.srcs {
-        let found: Vec<str> = []
-        find_files(p.root, src, ".mbl", mut found)?
+        let found = ml_files(p, src)?
         // One that was never saved is only here.
         for f in open.keys_view() {
             if f.ends_with(".mbl") && !found.contains(f) && is_within(p.root, src, f)? { found.push(f.clone()) }
@@ -175,6 +174,12 @@ priv fn is_within(root: str, src: str, f: str) -> bool needs { std.sys.Fs } fail
         if below[k].starts_with(".") || below[k] == FOLDER || std.sys.Fs.exists("$root/$folder/package.blood")? { return false }
     }
     true
+}
+/// The `.mbl` files under `src`.
+pub fn ml_files(p: Project, src: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<str> = []
+    find_files(p.root, src, ".mbl", mut out)?
+    out
 }
 /// The `.blood` files under `src` that aren't generated.
 pub fn written_by_hand(p: Project, src: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {

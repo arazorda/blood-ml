@@ -8,6 +8,7 @@ pub linear record Token
   id : u64
 
 pub def make() -> Token = Token { id = 1 }
+
 pub def finish(move t : Token) -> u64 =
   let Token { id } = move t
   id
@@ -154,7 +155,7 @@ def last_word(s : str) -> str =
 def either(t : Tree) -> u64 =
   case t of
     .Leaf | .Node(0, _) -> 0
-    .Node(a, b) -> a + b
+    .Node(a, b)         -> a + b
 
 test "a failed save leaves nothing behind" =
   provide sys.MemFs

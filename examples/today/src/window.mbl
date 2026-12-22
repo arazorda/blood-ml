@@ -94,7 +94,7 @@ pub def update(mut app : App, move msg : Msg)
       app.draft = ""
     .Toggle(id) -> app.tasks.toggle(id)
     .Remove(id) -> app.tasks.remove(id)
-    .ClearDone -> app.tasks.clear_done()
+    .ClearDone  -> app.tasks.clear_done()
   if changed then app.problem = saved(app.tasks)
 
 --- Saves `ts` and says what went wrong, or "".

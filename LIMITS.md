@@ -86,7 +86,8 @@ These hold in hand-written `.blood` files too.
 
 ### Tools
 
-* There is no formatter yet.
+* `blood-ml fmt` doesn't break or join lines, so a long line stays long.
+* `blood-ml fmt` won't touch a file with a mistake in it. Neither will formatting on save.
 * `blood lint` reports on the generated files, and on downloaded packages.
 * Under `blood-ml run`, a program's errors pass through blood-ml, which puts `.mbl` lines in its crashes. So the program sees no terminal there and may leave out colours or progress bars. Its input and output are untouched. To give it all three, run `blood-ml check`, then `blood run`.
 * A package with dependencies needs `blood pkg lock` once before `blood-ml check` works.

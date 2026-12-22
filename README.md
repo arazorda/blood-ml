@@ -51,7 +51,7 @@ pub def total(prices : Vec u64, off : Percent) -> u64 =
     def cut(price : u64) -> u64 = discount(price, off)
 ```
 
-This is v0.4. The syntax, what comes later and why are in [FUTURE.md](FUTURE.md); what to watch out for is in [LIMITS.md](LIMITS.md).
+This is v0.5. The syntax, what comes later and why are in [FUTURE.md](FUTURE.md); what to watch out for is in [LIMITS.md](LIMITS.md).
 
 ## Use it
 
@@ -67,13 +67,14 @@ Then, in any Blood package or workspace that holds `.mbl` files:
 blood-ml check
 blood-ml test                # takes `blood test` flags, such as -k NAME
 blood-ml run -- ARGS
+blood-ml fmt                 # one look for every .mbl file; --check only lists
 ```
 
 The Blood goes to `src/generated/`, or to `generated/` when the package has no `src`. blood-ml only replaces or deletes files there that it wrote itself. `.mbl` and `.blood` files can share a package and a module, so anything blood-ml lacks can go in a `.blood` file beside it.
 
 ## In Zed
 
-The extension gives you colours, errors as you type, definitions on hover, and go to definition.
+The extension gives you colours, errors as you type, definitions on hover, go to definition, and formatting when you save.
 
 1. Put `blood-ml` on your `PATH`: `blood build -o ~/.blood/bin/blood-ml` in this folder.
 2. In Zed, run `zed: install dev extension` and choose this repository's `editors/zed` folder. Zed builds it with [Rust](https://rustup.rs).
@@ -109,4 +110,4 @@ blood check && blood test && blood lint
 examples/check.sh
 ```
 
-`src/lex.blood` → `parse*.blood` → `ast.blood` → `emit*.blood` is the translation. `report.blood` and `remap.blood` bring errors back, `relay.blood` those of a running program, and `project.blood` handles files. For editors, `server.blood` speaks the protocol (`rpc.blood`), checks in a copy (`shadow.blood`) and asks `blood lsp` about names (`asker.blood`).
+`src/lex.blood` → `parse*.blood` → `ast.blood` → `emit*.blood` is the translation. `report.blood` and `remap.blood` bring errors back, `relay.blood` those of a running program, and `project.blood` handles files. `format.blood` is `fmt`. For editors, `server.blood` speaks the protocol (`rpc.blood`), checks in a copy (`shadow.blood`) and asks `blood lsp` about names (`asker.blood`).

@@ -68,7 +68,7 @@ impl Priced for Option a
   def total(item : Option a) -> u64 =
     case item of
       .Some(x) -> x.total()
-      .None -> 0
+      .None    -> 0
 
 trait Into a
   def into(x : Self) -> a

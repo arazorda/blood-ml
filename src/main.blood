@@ -1,7 +1,7 @@
 /// The command line.
 namespace blood_ml
 
-priv const USAGE: str = "usage: blood-ml check | test [blood test flags] | run [blood run flags] [-- args] | lsp\n\nTurns every .mbl file of this package, or of its whole workspace, into Blood under generated/, then runs `blood` on it.\nErrors point at the .mbl files. `lsp` is for editors.\n"
+priv const USAGE: str = "usage: blood-ml check | test [blood test flags] | run [blood run flags] [-- args] | fmt [--check] [FILES] | lsp\n\nTurns every .mbl file of this package, or of its whole workspace, into Blood under generated/, then runs `blood` on it.\nErrors point at the .mbl files.\n\n`fmt` gives every .mbl file, or FILES, one look; with --check it only lists those without it. `lsp` is for editors.\n"
 
 pub fn main() -> () {
     provide { std.sys.Host, std.os.Libc } {
@@ -22,6 +22,7 @@ priv fn complain(s: str) needs { std.sys.Stdio } { std.sys.Stdio.write_err_bytes
 pub fn command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, std.os.Libc } fails { std.sys.IoError, std.Malformed, Occupied } {
     let verb = if args.len() > 0 { args[0].clone() } else { "" }
     if verb == "lsp" { return serve()? }
+    if verb == "fmt" { return format_files([ a.clone() for a in args if a != "fmt" ])? }
     if verb != "check" && verb != "test" && verb != "run" {
         complain(USAGE)
         return if verb == "help" || verb == "--help" { 0 } else { 2 }
@@ -55,4 +56,32 @@ pub fn command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, std.sy
         return exit_code(ran.status)
     }
     exit_code(run_program(p, b.made, args)?)
+}
+
+/// Lays out the files named in `args`, or every `.mbl` file of the package or workspace, and says which
+/// ones changed. With `--check` nothing is written, and any that would change is a failure.
+priv fn format_files(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let only_look = args.contains("--check")
+    for a in args { if a.starts_with("-") && a != "--check" { complain(USAGE); return 2 } }
+    let files = [ a.clone() for a in args if !a.starts_with("-") ]
+    if files.is_empty() {
+        let p = find_project(".")? ?? { complain("blood-ml: no package.blood or workspace.blood here or above, so name the files to format\n"); return 2 }
+        for src in p.srcs { for f in move ml_files(p, src)? { files.push("${p.root}/$f") } }
+    }
+    let here = "${std.sys.Fs.resolve(".")?}/"
+    let changed: u64 = 0
+    let failed = false
+    for path in files {
+        let shown = if path.starts_with(here) { path[here.len()..path.len()].clone() } else { path.clone() }
+        let src = std.sys.Fs.read_text(path)?
+        match format(src) {
+            .Ok(out) => if out != src {
+                changed += 1
+                std.sys.Stdio.write_out("$shown\n")?
+                if !only_look { std.sys.write_text(path, out)? }
+            }
+            .Err(errors) => { failed = true; for e in errors { complain(render(e, shown, src)) } }
+        }
+    }
+    if failed || (only_look && changed > 0) { 1 } else { 0 }
 }

@@ -95,7 +95,7 @@ pub fn Names.add(mut n: Names, m: Module) {
         }
         match it.kind {
             .Def { sig, .. } if sig.name.text.contains(".") => n.add_method(sig)
-            .Trait { members, .. } | .Impl { members, .. } => for m in members { n.add_method(m.sig) }
+            .Trait { members, .. } | .Impl { members, .. } => for each in members { n.add_method(each.sig) }
             _ => ()
         }
     }
