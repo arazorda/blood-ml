@@ -1,0 +1,15 @@
+{
+  "Function": { "prefix": "def", "body": ["def ${1:name}(${2:x : u64}) -> ${3:u64} =", "  ${0:x}"] },
+  "Record": { "prefix": "record", "body": ["record ${1:Line}", "  ${2:price} : ${0:u64}"] },
+  "Variants": { "prefix": "data", "body": ["data ${1:Status}", "  = ${2:Open}", "  | ${0:Paid}"] },
+  "Newtype": { "prefix": "newtype", "body": "newtype ${1:OrderId} = ${0:u64}" },
+  "Trait": { "prefix": "trait", "body": ["trait ${1:Priced}", "  def ${2:price}(x : Self) -> ${0:u64}"] },
+  "Implementation": { "prefix": "impl", "body": ["impl ${1:Priced} for ${2:Line}", "  def ${3:price}(x : $2) -> ${4:u64} = ${0:x.price}"] },
+  "Service": { "prefix": "service", "body": ["service ${1:Clock}", "  def ${2:now}() -> ${0:u64}"] },
+  "Layer": { "prefix": "layer", "body": ["layer ${1:Clock}.${2:Fixed}(value : ${3:u64}) provides $1", "  def ${4:now}() -> $3 = ${0:value}"] },
+  "Test": { "prefix": "test", "body": ["test \"${1:two plus two}\" =", "  assert ${0:2u64 + 2 == 4}"] },
+  "Case": { "prefix": "case", "body": ["case ${1:value} of", "  ${2:.Some(x)} -> ${3:x}", "  ${4:.None} -> ${0:0}"] },
+  "Named loop": { "prefix": "loop", "body": ["loop ${1:go}(${2:i} = ${3:0}) =", "  if $2 < ${4:n} then $1($2 + 1) else ${0:$2}"] },
+  "Provide a layer": { "prefix": "provide", "body": ["provide ${1:Clock.Fixed(1)}", "  ${0:Clock.now()}"] },
+  "Try and catch": { "prefix": "try", "body": ["try ${1:read()}?", "catch", "  ${2:_} -> ${0:rethrow}"] }
+}

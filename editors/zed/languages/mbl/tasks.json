@@ -1,0 +1,16 @@
+[
+  {
+    "label": "blood-ml run",
+    "command": "blood-ml run",
+    "cwd": "$ZED_DIRNAME",
+    "tags": ["mbl-main"]
+  },
+  {
+    "label": "Test $ZED_CUSTOM_title",
+    "shell": { "program": "sh" },
+    "env": { "MBL_TITLE": "$ZED_CUSTOM_title" },
+    "command": "title=${MBL_TITLE#?}; blood-ml test --exact -k \"${title%?}\"",
+    "cwd": "$ZED_DIRNAME",
+    "tags": ["mbl-test"]
+  }
+]
