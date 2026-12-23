@@ -28,7 +28,7 @@ pub def source_of(m : Made, lo, hi : u64) -> Option Span =
 
 --- The source of 1-based line `line`: that of the longest piece starting at its first word, or
 --- failing that of whatever holds the word.
-def source_of_line(m : Made, line : u64) -> Option Span =
+pub def source_of_line(m : Made, line : u64) -> Option Span =
   let lo = offset_of(m.text, line - 1, 0)
   let end = line_end(m.text, lo)
   while lo < end and m.text.byte(lo) == ' '
@@ -56,22 +56,19 @@ def is_path_byte(b : u8) -> bool = is_word_byte(b) or b == '/' or b == '.' or b 
 
 --- `out` with every `GENERATED:line[:col]` replaced by its place in the `.mbl` file.
 pub def rewrite_places(out, root : str, made : Vec Made) -> str =
+  if not out.contains(".blood:") then return out.clone()
   let text = out.clone()
   for m in made
+    if not text.contains(m.to_) then continue
     let done = ""
     let rest = text.clone()
     while place_in(rest, root, m) is .Some(found)
       let Span { lo = at, hi = i } = found
-      let line : u64 = 0
-      while i < rest.len() and is_digit(rest.byte(i))
-        line = line * 10 + digit(rest, i)
-        i += 1
+      let line = read_number(rest, mut i)
       let col : u64 = 0
       if line > 0 and i + 1 < rest.len() and rest.byte(i) == ':' and is_digit(rest.byte(i + 1)) then
         i += 1
-        while i < rest.len() and is_digit(rest.byte(i))
-          col = col * 10 + digit(rest, i)
-          i += 1
+        col = read_number(rest, mut i)
       let span : Option Span =
         if line == 0 then .None
         else if col == 0 then source_of_line(m, line)
@@ -90,7 +87,12 @@ pub def rewrite_places(out, root : str, made : Vec Made) -> str =
     text = done
   text
 
-def digit(s : str, i : u64) -> u64 = (s.byte(i) - '0').to_u64()
+--- Runtime output may contain an arbitrarily large number.
+def read_number(s : str, mut i : u64) -> u64 =
+  let lo = i
+  while i < s.len() and is_digit(s.byte(i))
+    i += 1
+  std.num.parse_u64(s[lo..i].clone()) ?? 0
 
 --- The refusal in blood-ml's words. The commonest get wording of their own; the rest keep Blood's,
 --- with types written side by side.
@@ -141,6 +143,23 @@ pub def explain(m : Made, code, raw_message : str, span : Span) -> Diag =
       else
         bad(span, "this can fail with `${q[0]}`, which the function doesn't say",
           "add `fails ${q[0]}` under the signature, or handle it with `try`/`catch`")
+    "missing_provider" ->
+      if q.len() >= 2 then
+        bad(span, "layer `${q[0]}` needs `${q[1]}`, which nothing provides here",
+          "add a layer for `${q[1]}` to this `provide`, or add `needs ${q[1]}` under the signature")
+      else bad(span, "a layer needs a service that isn't provided here", "add a layer for it to this `provide`, or ask for the service with `needs`")
+    "ambiguous_provider" ->
+      bad(span, "more than one layer provides the same service here", "keep just one provider for each service in this `provide`")
+    "provider_cycle" ->
+      bad(span, "these layers depend on one another in a cycle", "follow their `needs` and supply one of the services independently")
+    "layer_captures_borrow" ->
+      bad(span, "this layer can't keep that borrow", "use a plain parameter to read the value, or `move` to give it to the layer")
+    "unreachable_catch_arm" ->
+      bad(span, "this `catch` branch can never run", "check which errors the body can raise and which earlier branches already handle")
+    "invalid_pattern_guard" ->
+      bad(span, "this guard isn't a pure test", "keep the condition read-only and put changes, effects and early exits in the branch body")
+    "jump_out_of_defer" ->
+      bad(span, "this would leave a deferred action early", "handle the error inside the action, or move the early exit outside it")
     "service_wiring" if q.len() > 0 ->
       let s = q[0].clone()
       if message.contains("is the whole machine") then
@@ -244,7 +263,7 @@ pub def explain(m : Made, code, raw_message : str, span : Span) -> Diag =
     "non_exhaustive_match" ->
       bad(span, "this `case` misses ${variants(q)}", "add a branch for each, or `_ -> ...`")
     _ ->
-      bad(span, if message.is_empty() then "Blood refuses this: $code" else ml_types(m.known, message),
+      bad(span, if message.is_empty() then "Blood refuses this: $code" else ml_wording(m.known, message),
         "")
 
 --- Whether `name` is only what a `where` helper is called in `m`'s Blood.
@@ -307,6 +326,19 @@ pub def quoted(s : str) -> Vec str =
     if inside then out.push("$part")
     inside = not inside
   out
+
+--- Translate syntax in Blood's examples without rewriting prose like "does not match".
+pub def ml_wording(known : Vec Known, message : str) -> str =
+  let text = ml_types(known, message)
+  for (old, new) in [("`struct`", "`record`"), ("`enum`", "`data`"), ("`match`", "`case`"),
+    ("struct literal", "record literal"), ("struct pattern", "record pattern"), (" struct ", " record "), ("an enum ", "a data type "), (" enum ", " data type "),
+    ("match arm", "case branch"), ("match guard", "case guard"), ("match expression", "case expression"), ("=>", "->"), ("`@derive`", "`deriving`")]
+    if text.contains(old) then text = text.replace(old, new)
+  while text.contains("@derive(")
+    let trait_ = between(text, "@derive(", ")")
+    if trait_.is_empty() then break
+    text = text.replace("@derive($trait_)", "deriving $trait_")
+  text
 
 def ml_types(known : Vec Known, s : str) -> str =
   let out = ""

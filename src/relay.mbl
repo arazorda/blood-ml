@@ -1,20 +1,34 @@
---- Runs a program and passes on its errors as they come, with crashes placed in the `.mbl` files.
+--- Passes on Blood's output as it arrives, replacing generated locations with source locations.
 module blood_ml
 
 import std.sys (Stdio, IoError)
 
---- How Blood opens the line that says where a program crashed.
-const CRASH : str = "blood trap: "
---- How long to wait for more before looking whether the program has ended.
-const PATIENCE_NS : u64 = 200_000_000
-
---- Lets everything straight through but a line about a crash, which it keeps until it is whole.
+--- Tests can put a location anywhere in a line. A running program can be prompting
+--- without a newline, so only hold a possible trap, assertion failure or dbg() there.
 pub record Relay
+  pub lines   : bool = false
   pub held    : Vec u8 = []
-  --- Whether what has come of this line could still be about a crash.
   pub waiting : bool = true
+  matched     : bool = false
 
---- What to write now that `bytes` have come.
+def starts_like(bytes : Vec u8, prefix : str) -> bool =
+  if bytes.len() > prefix.len() then return false
+  for i in 0..bytes.len()
+    if bytes[i] != prefix.byte(i) then return false
+  true
+
+def Relay.possible(mut r : Relay, made : Vec Made) -> bool =
+  if r.lines or r.matched then return true
+  for prefix in ["blood trap: ", "blood failure: "]
+    if starts_like(r.held, prefix) then
+      r.matched = r.held.len() == prefix.len()
+      return true
+  for m in made
+    if starts_like(r.held, m.to_) then
+      r.matched = r.held.len() == m.to_.len()
+      return true
+  false
+
 pub def Relay.feed(mut r : Relay, bytes : [u8], root : str, made : Vec Made) -> Vec u8 =
   let out : Vec u8 = []
   for b in bytes
@@ -23,51 +37,66 @@ pub def Relay.feed(mut r : Relay, bytes : [u8], root : str, made : Vec Made) -> 
       r.waiting = b == '\n'
       continue
     r.held.push(b)
-    let n = r.held.len()
-    if n <= CRASH.len() and CRASH.byte(n - 1) == b then continue
-    if n > CRASH.len() and b != '\n' then continue
+    -- Bound the space taken by a single line, even for binary output.
+    if b != '\n' and r.held.len() < 65536 and r.possible(made) then continue
     r.waiting = b == '\n'
     for x in r.finish(root, made)
       out.push(x)
   out
 
---- What it still holds.
 pub def Relay.finish(mut r : Relay, root : str, made : Vec Made) -> Vec u8 =
   let held = std.mem.take(mut r.held)
-  if held.len() <= CRASH.len() then return held
+  if not r.lines and not r.matched then return held
+  r.matched = false
   let line = std.text.from_utf8_slice(held) ?? return held
+  if not line.contains(".blood:") then return held
   std.bytes.of_str(rewrite_places(line, root, made))
 
---- `blood ARGS..` in the caller's folder, since the program's relative paths are the caller's. It has the
---- caller's input and output; only its errors pass through here.
+--- Keep the caller's directory and terminal for a running program. Blood prints
+--- successful tests to stdout, failed ones to stderr. Drain both independently:
+--- IoChild buffers the other pipe while waiting for one, even on a timeout.
 pub def run_program(p : Project, made : Vec Made, args : Vec str) -> std.sys.Exit
   needs std.sys.Process, Stdio
   fails IoError =
   let cmd = std.sys.command("blood")
   for w in args
     std.sys.arg(mut cmd, w)
+  let program = args[0] == "run"
+  if args[0] == "test" then std.sys.in_dir(mut cmd, p.home)
   let c =
     std.sys.spawn_io(cmd, std.sys.SpawnOptions {
       stdin = .Inherit,
-      stdout = .Inherit,
+      stdout = if program then .Inherit else .Capture,
       stderr = .Capture,
       own_group = false,
       reset_sigpipe = false
     })?
-  let relay = Relay {}
+  let stdout = Relay { lines = true }
+  let stderr = Relay { lines = not program }
   let some = std.bytes.Bytes.new()
-  while true
-    some.clear()
-    let got : Result u64 IoError = try c.read_stderr_within(mut some, PATIENCE_NS)
-    case got of
-      .Ok(0) -> break
-      .Ok(_) -> Stdio.write_err_bytes(relay.feed(some.view_of(), p.root, made)) ?? ()
-      -- Something the program started may keep its errors open after it ends.
-      .Err(e) if e.kind is .TimedOut ->
-        let ended = c.try_wait() ?? .None
-        if ended is .Some(_) then break
-      .Err(e) ->
-        c.abort()
-        fail e
-  Stdio.write_err_bytes(relay.finish(p.root, made)) ?? ()
+  let (out_open, err_open) = (not program, true)
+  while out_open or err_open
+    let idle = true
+    for err in [true, false]
+      if err and not err_open or not err and not out_open then continue
+      some.clear()
+      let wait : u64 = if program then 200_000_000 else 40_000_000
+      let got : Result u64 IoError =
+        if err then try c.read_stderr_within(mut some, wait)
+        else try c.read_stdout_within(mut some, wait)
+      case got of
+        .Ok(0) ->
+          if err then err_open = false else out_open = false
+        .Ok(_) ->
+          idle = false
+          if err then Stdio.write_err_bytes(stderr.feed(some.view_of(), p.root, made)) ?? ()
+          else Stdio.write_out(stdout.feed(some.view_of(), p.root, made)) ?? ()
+        .Err(e) if e.kind is .TimedOut -> ()
+        .Err(e) ->
+          c.abort()
+          fail e
+    -- A grandchild may still have the running program's stderr open.
+    if program and idle and (c.try_wait() ?? .None) is .Some(_) then break
+  Stdio.write_err_bytes(stderr.finish(p.root, made)) ?? ()
+  if not program then Stdio.write_out(stdout.finish(p.root, made)) ?? ()
   c.close_exit()?

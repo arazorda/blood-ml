@@ -56,7 +56,7 @@ def place_at(line : str, lo : u64) -> Option (str, u64, u64) =
     while i < line.len() and is_digit(line.byte(i))
       n = n * 10 + (line.byte(i) - '0').to_u64()
       i += 1
-    if i == from_ then return .None
+    if i == from_ or n == 0 then return .None
     numbers.push(n)
     if numbers.len() == 1 then if i < line.len() and line.byte(i) == ':' then i += 1 else return .None
   .Some((line[lo..colon].clone(), numbers[0], numbers[1]))
@@ -89,7 +89,26 @@ pub def spot(m : Made, r : Refused) -> Span =
       .None    -> true
       .Some(b) -> if wide then size > b.hi - b.lo else size < b.hi - b.lo
     if better then best = .Some(s.src)
-  best ?? source_of(m, at, at) ?? Span { lo = 0, hi = 0 }
+  let span = best ?? source_of(m, at, at) ?? Span { lo = 0, hi = 0 }
+  if r.code == "privacy_violation" and r.message == "priv struct pattern" then
+    return record_pattern(m.src, span) ?? span
+  span
+
+--- Blood gives only the definition, without even the record's name. Point inside it only
+--- when there is a single candidate. A literal, a comment or another definition won't count.
+def record_pattern(src : str, name : Span) -> Option Span =
+  let m = parse(src).module
+  for it in m.items
+    if it.kind is .Def { sig, body, .. } and sig.name.span == name then
+      let in_ = m.ast.exprs[body.raw].span
+      let found : Option Span = .None
+      for pat in m.ast.pats
+        if pat.span.lo < in_.lo or pat.span.hi > in_.hi then continue
+        if pat.kind is .Record { path, .. } and not path.starts_with(".") then
+          if found is .Some(_) then return .None
+          found = .Some(pat.span)
+      return found
+  .None
 
 --- Whether what follows `s` belongs to it: a call's brackets, a member, a `?` or a record's fields.
 def goes_on(src : str, s : Span) -> bool =
@@ -103,9 +122,22 @@ def goes_on(src : str, s : Span) -> bool =
 
 --- A refusal about a `.mbl` file: which of `made` it is in, and what to say.
 pub record Placed
-  pub file : u64
-  pub code : str
-  pub diag : Diag
+  pub file  : u64
+  pub code  : str
+  pub diag  : Diag
+  pub first : Option (u64, Span) = .None
+
+--- A duplicate names the first declaration before the location of the second.
+def first_declaration(r : Refused, root : str, made : Vec Made) -> Option (u64, Span) =
+  if r.code != "duplicate_definition" then return .None
+  let lead = "first declared at "
+  let start = r.message.find(lead) ?? return .None
+  let (path, line, col) = place_at(r.message, start + lead.len()) ?? return .None
+  for i in 0..made.len()
+    if place_in("$path:", root, made[i]) is .Some(_) then
+      let lo = offset_of(made[i].text, line - 1, col - 1)
+      return .Some((i, source_of(made[i], lo, lo + 1)?))
+  .None
 
 --- What `report` refuses in `made`, once each.
 pub def placed(report, root : str, made : Vec Made) -> Vec Placed =
@@ -120,6 +152,6 @@ pub def placed(report, root : str, made : Vec Made) -> Vec Placed =
       -- A refusal can name a second place, which may be in another file.
       let diag = explain(made[i], r.code, rewrite_places(r.message, root, made), spot(made[i], r))
       if not out.any(\p -> p.file == i and p.diag == diag) then
-        out.push(Placed { file = i, code = r.code.clone(), diag })
+        out.push(Placed { file = i, code = r.code.clone(), diag, first = first_declaration(r, root, made) })
       break
   out

@@ -1,0 +1,110 @@
+--- Command output and work in a fresh package.
+module blood_ml
+
+import std.sys (Fs, Stdio)
+import std.json (Value)
+
+test "the version in the executable agrees with the package" =
+  provide std.sys.Host
+    assert field_texts(Fs.read_text("package.blood")?, "version") == [VERSION]
+
+test "each starter translates, is formatted and passes its own test" =
+  provide std.sys.Host
+    let dir = std.test.TempDir.new()?
+    defer dir.close_quiet()
+    let root = Fs.resolve(dir.path())?
+    provide Stdio.Capture
+      for (folder, kind) in [("my-app", ""), ("lib", "--lib"), ("ws", "--workspace")]
+        let args : Vec str = ["new", "$root/$folder"]
+        if not kind.is_empty() then
+          args.push(kind.clone())
+          args.push("--name")
+          args.push("shop")
+        assert new_project(args)? == 0
+        let p = find_project("$root/$folder")? ?? fail NotFound {}
+        let b = translate(p)?
+        assert b.complaints.is_empty() and b.made.len() == 1
+        let m = b.made[0]
+        assert m.src.starts_with(if kind.is_empty() then "module my_app\n" else "module shop\n")
+        assert m.src.contains("def main(") == (kind != "--lib")
+        assert m.from_.starts_with("app/") == (kind == "--workspace")
+        assert (format(m.src).ok() ?? "") == m.src
+        write_build(p, b)?
+        let ran = blood(p, ["test"])?
+        assert exit_code(ran.status) == 0 and ran.stdout.contains("passed=1")
+
+test "new refuses an occupied directory and invalid options without writing" =
+  provide std.sys.MemFs, Stdio.Capture
+    Fs.make_dir_all("/busy")?
+    std.sys.write_text("/busy/mine", "keep")?
+    let busy : Option u8 = try new_project(["new", "/busy"])
+    assert busy is .None
+    assert Fs.list("/busy")?.len() == 1 and Fs.read_text("/busy/mine")? == "keep"
+    assert new_project(["new", "/p", "--workspace", "--lib"])? == 2
+    assert new_project(["new", "/p", "--name"])? == 2
+    let invalid : Option u8 = try new_project(["new", "/p", "--name", "a\"b"])
+    assert invalid is .None
+    for name in ["blood", "std.local", "foo..bar", "_", "def", "1n"]
+      let bad_name : Option u8 = try new_project(["new", "/p", "--name=$name"])
+      assert bad_name is .None
+    assert not Fs.exists("/p")?
+
+test "diagnostics use character columns and half-open byte spans, without color in JSON" =
+  let src = "αβ!\n"
+  let d = bad(Span { lo = 4, hi = 5 }, "bad \"name\"", "use\nthis")
+  let plain = render(d, "x", src)
+  assert plain.contains("x:1:3") and not plain.contains("\x1b")
+  assert render_as(d, "x", src, "error", true).contains("\x1b[1;31m^\x1b[0m")
+  let out = Diagnostics { json = true, color = true }
+  out.add("warning", "example", d, "a\"b", src)
+  provide Stdio.Capture
+    assert out.finish()? == 1
+    let raw = Stdio.Capture.stdout_text()?
+    assert not raw.contains("\x1b") and Stdio.Capture.stderr_bytes().is_empty()
+    let v = Value.parse(raw)?
+    assert (v.get("ok") ?? fail NotFound {}).as_bool() is .Some(false)
+    let x = (v.get("diagnostics") ?? fail NotFound {}).at(0) ?? fail NotFound {}
+    assert text_at(x, "file") == "a\"b" and text_at(x, "message") == d.message
+    assert text_at(x, "help") == d.help and text_at(x, "code") == "example"
+    assert number_at(x, "col") == 3 and number_at(x, "byte_lo") == 4 and number_at(x, "byte_hi") == 5
+
+test "a lint can be for a byte range or a whole definition but never for another package" =
+  let src = "module shop\ndef copy(x : str) -> str = x.clone()\n"
+  let m = translate_one("a.mbl", src, "a.blood", parse(src), mut Names {}).made
+  let lo = m.text.find("x.clone()")?
+  let s = Span { lo, hi = lo + 9 }
+  let span = lint_span(m, "a.blood", "shop.copy", s) ?? fail NotFound {}
+  assert src[span.lo..span.hi] == "x.clone()"
+  let name = lint_span(m, "", "shop.copy", s) ?? fail NotFound {}
+  assert src[name.lo..name.hi] == "copy"
+  assert lint_span(m, "vendor/a.blood", "shop.copy", s) is .None
+  assert lint_span(m, "", "vendor.copy", s) is .None
+
+test "imports used only as types or module aliases count, locals and other modules do not" =
+  let src = "module shop\nimport std.sys (Fs, IoError as Err)\nimport std.num as num\ndef f(n : u64, Fs : Err) -> u64 = num.max(n, 2)\nmodule shop.more\nimport std.sys (Fs)\ndef g() needs Fs = ()\n"
+  let draft = translate_one("a.mbl", src, "a.blood", parse(src), mut Names {})
+  assert draft.errors.is_empty()
+  let m = draft.made
+  let out = Diagnostics {}
+  unused_imports(m, mut out)
+  assert out.messages.len() == 1
+  assert out.messages[0].contains("import `Fs`") and out.messages[0].contains("a.mbl:2:17")
+
+test "lint includes local Blood and maps advice, dead code and imports to the source" =
+  provide std.sys.Host
+    let dir = std.test.TempDir.new()?
+    defer dir.close_quiet()
+    let root = Fs.resolve(dir.path())?
+    std.sys.write_text("$root/package.blood", "Package { name: \"shop\", entry: \"shop.main\" }\n")?
+    std.sys.write_text("$root/a.mbl", "module shop\nimport std.sys (Fs)\nrecord Point\n  x : u64\npub def main() = ()\n")?
+    std.sys.write_text("$root/b.blood", "namespace shop\npriv fn copy(x: str) -> str { x.clone().clone() }\n")?
+    let p = find_project(root)? ?? fail NotFound {}
+    let b = translate(p)?
+    write_build(p, b)?
+    let out = Diagnostics { json = true }
+    lint_project(p, b.made, ["lint", "--dead", "--json"], mut out)?
+    let text = std.text.join(out.messages, "\n")
+    assert out.failed and text.contains("deriving Copy") and not text.contains("@derive")
+    assert text.contains("unused_import") and text.contains("\"dead\"")
+    assert text.contains("needless_clone") and text.contains("b.blood")
+    assert text.contains("a.mbl") and not text.contains("generated/")

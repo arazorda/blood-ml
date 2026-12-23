@@ -23,3 +23,27 @@ test "a crash is placed in the source, however it arrives" =
 test "everything else goes straight through" =
   assert relayed(["Name? ", "b", "lue\n\nblood type\n"]) == "Name? |b|lue\n\nblood type\n|"
   assert relayed(["blood t", "ea\n", "bl"]) == "|blood tea\n||bl"
+
+test "debug messages and assertion failures can arrive in pieces" =
+  assert relayed(["gen", "erated/a.blood:5: 42\n"]) == "|a.mbl:4: 42\n|"
+  assert relayed(["blood fa", "ilure: assert failed in f (generated/a.blood:5)"]) == "||blood failure: assert failed in f (a.mbl:4)"
+  assert relayed(["generated? ", "blood flow\n"]) == "generated? |blood flow\n|"
+  let large = "generated/a.blood:18446744073709551616: x\n"
+  assert relayed([large.clone()]) == "$large|"
+
+test "test output remaps anywhere in a line and preserves arbitrary bytes" =
+  let src = "module shop\n\ndef add(a, b : u64) -> u64 =\n  a + b\n"
+  let made : Vec Made = [translate_one("a.mbl", src, "generated/a.blood", parse(src), mut Names {}).made]
+  let r = Relay { lines = true }
+  assert r.feed("  fail cases=1: generated/a.bl", "", made).is_empty()
+  let got = r.feed("ood:5: 44\nnext\nlast", "", made)
+  assert std.text.from_utf8(got)? == "  fail cases=1: a.mbl:4: 44\nnext\n"
+  assert std.text.from_utf8(r.finish("", made))? == "last"
+  let raw : Vec u8 = [255, 0, 10]
+  assert r.feed(raw, "", made) == raw
+
+test "a test writing an unbroken stream cannot fill the relay" =
+  let r = Relay { lines = true }
+  let long = repeat("a", 70000)
+  assert r.feed(long, "", []).len() == long.len()
+  assert r.held.is_empty()

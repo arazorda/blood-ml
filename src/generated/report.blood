@@ -61,7 +61,7 @@ priv fn place_at(line: str, lo: u64) -> Option<(str, u64, u64)> {
             n = n * 10 + (line.byte(i) - '0').to_u64()
             i += 1
         }
-        if i == from_ { return .None }
+        if i == from_ || n == 0 { return .None }
         numbers.push(n)
         if numbers.len() == 1 { if i < line.len() && line.byte(i) == ':' { i += 1 } else { return .None } }
     };
@@ -101,7 +101,32 @@ pub fn spot(m: Made, r: Refused) -> Span {
         }
         if better { best = .Some(s.src) }
     }
-    best ?? source_of(m, at, at) ?? Span { lo: 0, hi: 0 }
+    let span = best ?? source_of(m, at, at) ?? Span { lo: 0, hi: 0 }
+    if r.code == "privacy_violation" && r.message == "priv struct pattern" {
+        return record_pattern(m.src, span) ?? span
+    }
+    span
+}
+
+/// Blood gives only the definition, without even the record's name. Point inside it only
+/// when there is a single candidate. A literal, a comment or another definition won't count.
+priv fn record_pattern(src: str, name: Span) -> Option<Span> {
+    let m = parse(src).module
+    for it in m.items {
+        if ((it.kind is .Def { sig, body, .. }) && sig.name.span == name) {
+            let in_ = m.ast.exprs[body.raw].span
+            let found: Option<Span> = .None
+            for pat in m.ast.pats {
+                if pat.span.lo < in_.lo || pat.span.hi > in_.hi { continue }
+                if ((pat.kind is .Record { path, .. }) && !path.starts_with(".")) {
+                    if found is .Some(_) { return .None }
+                    found = .Some(pat.span)
+                }
+            }
+            return found
+        }
+    };
+    .None
 }
 
 /// Whether what follows `s` belongs to it: a call's brackets, a member, a `?` or a record's fields.
@@ -119,6 +144,22 @@ pub struct Placed {
     pub file: u64
     pub code: str
     pub diag: Diag
+    pub first: Option<(u64, Span)> = .None
+}
+
+/// A duplicate names the first declaration before the location of the second.
+priv fn first_declaration(r: Refused, root: str, made: Vec<Made>) -> Option<(u64, Span)> {
+    if r.code != "duplicate_definition" { return .None }
+    let lead = "first declared at "
+    let start = r.message.find(lead) ?? return .None
+    let (path, line, col) = place_at(r.message, start + lead.len()) ?? return .None
+    for i in 0..made.len() {
+        if (place_in("${path}:", root, made[i]) is .Some(_)) {
+            let lo = offset_of(made[i].text, line - 1, col - 1)
+            return .Some((i, source_of(made[i], lo, lo + 1)?))
+        }
+    };
+    .None
 }
 
 /// What `report` refuses in `made`, once each.
@@ -131,7 +172,7 @@ pub fn placed(report: str, root: str, made: Vec<Made>) -> Vec<Placed> {
             if r.message.contains("layer_step") && made[i].text[at..made[i].text.len()].starts_with("provide ") { break }
             let diag = explain(made[i], r.code, rewrite_places(r.message, root, made), spot(made[i], r))
             if (!out.any({ p => p.file == i && p.diag == diag })) {
-                out.push(Placed { file: i, code: r.code.clone(), diag })
+                out.push(Placed { file: i, code: r.code.clone(), diag, first: first_declaration(r, root, made) })
             }
             break
         }
