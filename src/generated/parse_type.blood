@@ -19,7 +19,7 @@ pub fn is_var_name(name: str) -> bool {
     for s in SCALARS {
         if s == name { return false }
     }
-    is_word_start(name.byte(0)) && !starts_upper(name) && !name.contains(".") && !is_reserved(name) && !is_clause(name)
+    is_word_start(name.byte(0)) && !starts_upper(name) && !name.contains(".") && !is_reserved(name) && !is_clause(name) && name != "fn"
 }
 
 /// A single lowercase letter: `a` in `Vec a`.
@@ -41,24 +41,36 @@ pub fn Parser.full_type(mut p: Parser) -> TypeId fails { Diag } {
             if !errors.is_empty() {
                 fail bad(p.ast.types[errors[0].raw].span, "a function that is kept can't fail", "let it give a `Result`")
             }
+            if from_ is .Some(_) {
+                fail bad(word.span, "a function that is kept can't say what its result borrows from", "let it give a value of its own, such as a `str`")
+            }
             return p.ast.ty(p.span_from(lo), .Fn { plain: true, params, ret, from_, fails: errors })
         }
     }
-    let mark = p.pos
-    if p.at("(") || p.at("mut") || p.at("move") {
-        let inputs: Vec<FnInput> = []
-        if p.eat("(") {
-            for x in move (p.listed(")", { mut p => p.fn_input()? })?) {
-                inputs.push(x)
-            }
-        } else {
-            inputs.push(p.fn_input()?)
-        }
+    if p.at("mut") || p.at("move") {
+        let access = p.access()
+        let ty = p.plain_type()?
+        if !p.at("->") { fail p.unexpected("`->`: only what a function takes can be `mut` or `move`") }
+        return p.fn_rest(lo, [FnInput { access, ty }])?
+    }
+    if p.eat("(") {
+        let inputs = p.listed(")", { mut p => p.fn_input()? })?
         if p.at("->") { return p.fn_rest(lo, move inputs)? }
-        p.pos = mark
+        for x in inputs {
+            if !(x.access is .Read) {
+                fail p.unexpected("`->`: only what a function takes can be `mut` or `move`")
+            }
+        }
+        return p.grouped(lo, [ x.ty for x in inputs ])
     }
     let first = p.plain_type()?
     if p.at("->") { p.fn_rest(lo, [FnInput { access: .Read, ty: first }])? } else { first }
+}
+
+/// `()`, `(a)` or `(a, b)`, which end here.
+priv fn Parser.grouped(mut p: Parser, lo: u64, move items: Vec<TypeId>) -> TypeId {
+    let span = p.span_from(lo)
+    if items.len() == 0 { p.ast.ty(span, .Unit) } else if items.len() == 1 { items[0] } else { p.ast.ty(span, .Tuple { items }) }
 }
 
 priv fn Parser.fn_input(mut p: Parser) -> FnInput fails { Diag } {
@@ -110,8 +122,7 @@ pub fn Parser.plain_type(mut p: Parser) -> TypeId fails { Diag } {
         let span = p.span_from(lo)
         return p.ast.ty(span, .View { elem })
     }
-    if p.at("fn") { fail bad(p.here().span, "a function type needs brackets here", "write `(fn a -> b)`") }
-    if !p.at_kind(.Word) { return p.type_atom()? }
+    if p.at("fn") || !p.at_kind(.Word) { return p.type_atom()? }
     let head = p.path("a type")?
     if p.at_tight("<") {
         fail bad(p.here().span, "types go side by side, without `<..>`", "write `${head.text} a`, with brackets round an inner type: `Vec (Option u64)`")
@@ -132,6 +143,7 @@ priv fn Parser.at_type_atom(p: Parser) -> bool {
 
 pub fn Parser.type_atom(mut p: Parser) -> TypeId fails { Diag } {
     let lo = p.here().span.lo
+    if p.at("fn") { fail bad(p.here().span, "a function type needs brackets here", "write `(fn a -> b)`") }
     if p.at_kind(.Word) {
         let name = p.path("a type")?
         return p.ast.ty(name.span, .Path { name: name.text.clone(), args: [] })
@@ -142,10 +154,7 @@ pub fn Parser.type_atom(mut p: Parser) -> TypeId fails { Diag } {
     }
     if p.eat("(") {
         let items = p.listed(")", { mut p => p.full_type()? })?
-        let span = p.span_from(lo)
-        if items.len() == 0 { return p.ast.ty(span, .Unit) }
-        if items.len() == 1 { return items[0] }
-        return p.ast.ty(span, .Tuple { items })
+        return p.grouped(lo, move items)
     }
     if p.eat("[") {
         let elem = p.full_type()?

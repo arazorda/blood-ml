@@ -525,5 +525,67 @@ test "what counts as the same string" {
     assert (canonical("\"$$x and $${y_z}\"") == canonical("\"$${x} and $$y_z\""))
     assert canonical("\"a b, (c)\"") != canonical("\"ab c\"")
     assert (canonical("\"$${f(\"a b\")}\"") != canonical("\"$${f(\"ab\")}\""))
+    assert (canonical("\"$$a_b\"") != canonical("\"$$ab\"") && canonical("r\"$$x\"") != canonical("r\"$${x}\""))
+    assert (canonical("\"$${f('}')} $$of\"") == canonical("\"$${f('}')} $${of_}\""))
     assert (canonical("\"$${xs[ 0 ]} é\"") == canonical("\"$${xs[0]} é\""))
+}
+
+test "a minus belongs to the number after it" {
+    assert (converted("fn f() { g(-5i64.abs(), -(5i64.abs()), -x.abs()) }\n") == "pub def f() = g((-5i64).abs(), -(5i64.abs()), -x.abs())\n")
+}
+
+test "a type variable and a constant of the same name" {
+    assert (converted("const T: u64 = 1\nfn f<T>(x: T) -> u64 { let t = 5; T + t }\n").contains("T + t\n"))
+}
+
+test "an `E` that is a type, and one that is what a callback fails with" {
+    assert (converted("fn g() -> u64 fails { E } { 1 }\n") == "pub def g() -> u64\n  fails E =\n  1\n")
+    assert (converted("fn g(f: () -> u64 fails E) -> u64 fails { E, D } { f()? }\n") == "pub def g(f : () -> u64 fails e) -> u64\n  fails e, D =\n  f()?\n")
+}
+
+test "several things to borrow from, and `catch` after `catch`" {
+    assert (converted("fn f(a: str, b: str) -> view str from a, b { a }\n") == "pub def f(a, b : str) -> view str from (a, b) = a\n")
+    assert (converted("fn f() -> u64 { g() catch { A.X => 1 } catch { B.Y => 2 } }\n") == "pub def f() -> u64 =\n  try\n    try g()?\n    catch\n      A.X -> 1\n  catch\n    B.Y -> 2\n")
+}
+
+test "keywords in a layer" {
+    let blood = "layer S.L(of: u64): S { fn a() -> u64 { of + then } let then: u64 = 1 }\n"
+    assert converted(blood) == "pub layer S.L(of_ : u64) provides S\n  def a() -> u64 = of_ + then_\n  let then_ : u64 = 1\n"
+}
+
+test "comments beside what has no body" {
+    let blood = """
+    service S {
+        fn a() -> u64; // one
+        fn b() -> u64 // two
+    }
+    layer S.L: S {
+        fn a() -> u64 {
+            1 + // three
+                2
+        }
+        .. // four
+        // five
+    }
+    """
+    let ours = """
+    pub service S
+      def a() -> u64 -- one
+      def b() -> u64 -- two
+
+    pub layer S.L provides S
+      def a() -> u64 =
+        1 -- three
+          + 2
+      .. -- four
+      -- five
+    """
+    provide { std.r#test.RecordAsserts } {
+        std.r#test.assert_eq("comments", converted(blood), "${ours}\n")
+    }
+}
+
+test "a file that stops short is refused" {
+    assert converted("@derive\n").starts_with("! ")
+    assert converted("+?Discard\n").starts_with("! ")
 }

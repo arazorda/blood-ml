@@ -528,7 +528,7 @@ Laziness, higher-kinded `Monad` stacks and overloaded arithmetic. `needs`/`fails
 
 **v0.2**: traits, impls, services, layers, `where` helpers, `newtype` and concurrency are built. What comes next is in §4.
 
-**Not in the transpiler**: `open` (needs export lists), `newtype` method forwarding (needs types), `quote`/`$splice`, and everything from v1 onward in §4.
+**Not in the transpiler**: `open` (needs export lists), `newtype` method forwarding (needs types), and everything from v1 onward in §4.
 
 **Build order**: span map and error remapping first, then lexer and layout, parser, emitter, commands.
 

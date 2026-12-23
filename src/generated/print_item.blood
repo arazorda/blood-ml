@@ -126,11 +126,13 @@ priv fn Printer.item(mut p: Printer, a: Ast, it: Item) {
             p.clauses(a, "needs", needs_)
             p.clauses(a, "fails", fails_)
             p.depth -= 1
-            p.functions(a, members, steps, it.span.hi)
-            if rest {
+            p.functions(a, members, steps, if rest is .Some(r) { r.lo } else { it.span.hi })
+            if rest is .Some(r) {
                 p.depth += 1
-                p.line()
+                p.begin(r.lo)
                 p.put("..")
+                p.trailing(r.hi)
+                p.flush(it.span.hi)
                 p.depth -= 1
             }
         }
@@ -256,10 +258,27 @@ priv fn Printer.functions(mut p: Printer, a: Ast, members: Vec<Member>, steps: V
         p.attrs_above(a, m.attrs)
         if m.private { p.put("priv ") }
         p.def_(a, m.sig, m.body)
-        if m.body is .Some(b) { p.trailing(a.exprs[b.raw].span.hi) }
+        let end = if m.body is .Some(b) { a.exprs[b.raw].span.hi } else { promise_end(a, m.sig) }
+        p.trailing(end + field_rest(p.src, end))
     }
     p.flush(hi)
     p.depth -= 1
+}
+
+/// Somewhere on the last line of a function without a body.
+priv fn promise_end(a: Ast, sig: Signature) -> u64 {
+    let hi = sig.name.span.hi
+    for x in sig.params {
+        hi = std.num.max(hi, a.types[x.ty.raw].span.hi)
+    }
+    if sig.ret is .Some(t) { hi = std.num.max(hi, a.types[t.raw].span.hi) }
+    for t in sig.needs_ {
+        hi = std.num.max(hi, a.types[t.raw].span.hi)
+    }
+    for t in sig.fails_ {
+        hi = std.num.max(hi, a.types[t.raw].span.hi)
+    }
+    hi
 }
 
 priv fn Printer.def_(mut p: Printer, a: Ast, sig: Signature, body: Option<ExprId>) {
@@ -349,8 +368,9 @@ priv fn Printer.params_with(mut p: Printer, a: Ast, params: Vec<Param>, gap: str
         }
         for k in i..end {
             if k > i { p.put(", ") }
+            if params[k].variadic { p.put("...") }
             p.attrs(a, params[k].attrs)
-            p.put("${if params[k].variadic { "..." } else { "" }}${access_word(params[k].access)}${params[k].name.text}")
+            p.put("${access_word(params[k].access)}${params[k].name.text}")
         }
         p.put(" : ${ty}")
         if params[i].default is .Some(d) {
@@ -364,8 +384,9 @@ priv fn Printer.params_with(mut p: Printer, a: Ast, params: Vec<Param>, gap: str
 }
 
 priv fn Printer.param(mut p: Printer, a: Ast, x: Param) {
+    if x.variadic { p.put("...") }
     p.attrs(a, x.attrs)
-    p.put("${if x.variadic { "..." } else { "" }}${access_word(x.access)}${x.name.text} : ")
+    p.put("${access_word(x.access)}${x.name.text} : ")
     p.ty(a, x.ty)
     if x.default is .Some(d) {
         p.put(" = ")

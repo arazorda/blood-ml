@@ -33,7 +33,8 @@ These hold in hand-written `.blood` files too.
 |---|---|
 | There is no currying: `add(1)` is an error. | `\x -> add(1, x)`. |
 | A lambda can only be kept, in a name or a record, where its type is a `fn`, and then it can't use the names around it. | Pass it straight to a call, or hand it what it needs as an input. |
-| A function kept in a record can't be called there: `rule.holds(3)` looks for a method, and `(rule.holds)(3)` is refused too. | `let holds = rule.holds`, then `holds(3)`. |
+| A function kept in a record or a list can't be called there: `rule.holds(3)` looks for a method, and `(rule.holds)(3)` and `rules[0](3)` are refused too. | `let holds = rule.holds`, then `holds(3)`. |
+| After an argument with a name, only one function can follow, and nothing else. | Put the others before the named ones. |
 | A callback's type can't say `needs`. | Pass a lambda; it may use the services around it when the function it goes to is `@inline`, as `ui.app.run` is. |
 | There is one variable for errors, so `fails e` and `fails d` can't meet in one signature, and `e` can't also be a type there. | Use one letter for errors only. |
 | A method in one file is only found from another when the method and its type are both `pub`. The error says "no method". | Make both `pub`. |
@@ -94,6 +95,9 @@ These hold in hand-written `.blood` files too.
 | There are no proofs, and no `dyn` types or numbers as type variables. | See [FUTURE.md](FUTURE.md). |
 | A `quote` builds with a `std.meta.Builder`, which has to be called `b`. | Take `mut b : Builder`, or start with `let b = std.meta.builder(s)`. |
 | A `quote` can't call a `where` helper. | Make the helper a `def` of its own. |
+| The code in a `quote` runs somewhere else, so it can't see the names of the code round it. | `$k` puts the value of `k` in. |
+| `-5i64.abs()` is refused, because Blood takes it for `(-5i64).abs()` and `-x.abs()` for `-(x.abs())`. | Say which with brackets. |
+| A `where` helper without inputs can't be kept by its name: `let f : fn () -> u64 = zero` is refused, since `zero` looks like its result. | `\() -> zero()`. |
 | A `case` or `if` with steps can't go in a string's `${..}`. | Name the value with `let` first. |
 | A `quote` can't hold a lambda, a `$` in a string, a list with `for` or a pattern that takes something apart (`.Some(x)`), nor call a method on a value, and every name in it needs a type: `let n : u64 = 0`, `for i : u64 in xs`. | Put that code in a `def`, and call it in the `quote`. For a method, name the type: `Vec.len(xs)`. |
 | Names given to arguments aren't those of a function's parameters. `f(1, width = 2)` is short for `f(1, .{ width = 2 })`: together they fill in one record. | Take the options as a record with defaults. |
@@ -118,7 +122,7 @@ These hold in hand-written `.blood` files too.
 
 * One thing blood-ml can't write stops the whole file, and only the first is reported. Fix it in the Blood, or move that definition to a file of its own.
 * In a type others can't see, fields lose their `pub`, which makes no difference.
-* Names that are keywords in blood-ml get a `_`, but not those of functions and types. Rename these first.
+* Names that are keywords in blood-ml get a `_`. A `def` or a type of its own with such a name is refused, so rename it first. In a trait, service or layer any word can name a function.
 * It reads older Blood too, such as `|x| x + 1` closures, but not a file without a `namespace`.
 * A `match` or a block inside a string is refused. Give it a name in the Blood first.
 * When `package.blood` lists its files in `batches`, those paths have to follow: a converted `pkg/tea/core/*.blood` is now `pkg/tea/generated/core/*.blood`. Until then Blood says that they "matched no files".

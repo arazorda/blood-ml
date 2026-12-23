@@ -21,7 +21,7 @@
         },
         {
           "name": "entity.other.attribute-name.mbl",
-          "match": "@(?!(?:u8|u16|u32|u64|i8|i16|i32|i64|f32|f64|bool|str)\\b)[a-z_][A-Za-z0-9_.]*"
+          "match": "@(?!(?:u8|u16|u32|u64|i8|i16|i32|i64|f16|f32|f64|bool|str)\\b)[a-z_][A-Za-z0-9_.]*"
         },
         {
           "include": "#string"
@@ -184,7 +184,7 @@
         },
         {
           "name": "keyword.other.mbl",
-          "match": "(?<!\\.)\\b(let|mut|move|where|pub|priv|fn|needs|fails|given|forall|allows|linear|requires|ensures|deriving|provides|default|shareable|impl|extern|view|as)\\b"
+          "match": "(?<!\\.)\\b(let|mut|move|where|pub|priv|fn(?!\\()|needs|fails|given|forall|allows|linear|requires|ensures|deriving|provides|default|shareable|impl|extern|view|as)\\b"
         },
         {
           "name": "keyword.operator.word.mbl",
@@ -208,7 +208,7 @@
         },
         {
           "name": "support.type.mbl",
-          "match": "\\b(u8|u16|u32|u64|i8|i16|i32|i64|f32|f64|bool|str)\\b"
+          "match": "\\b(u8|u16|u32|u64|i8|i16|i32|i64|f16|f32|f64|bool|str)\\b"
         }
       ]
     },
@@ -256,16 +256,16 @@
       "patterns": [
         {
           "name": "string.quoted.other.mbl",
-          "begin": "\\br#\"",
-          "end": "\"#"
+          "begin": "(?<!\\.)\\br(#+)\"",
+          "end": "\"\\1"
         },
         {
           "name": "string.quoted.other.mbl",
-          "match": "\\br\"[^\"]*\""
+          "match": "(?<!\\.)\\br\"[^\"]*\""
         },
         {
           "name": "string.quoted.other.mbl",
-          "match": "\\b[bc]\"([^\"\\\\]|\\\\.)*\""
+          "match": "(?<!\\.)\\b[bc]\"([^\"\\\\]|\\\\.)*\""
         }
       ]
     },

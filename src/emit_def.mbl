@@ -47,7 +47,7 @@ pub def Emitter.define(
   else if body is .Some(b) and around.extern_ then
     let name = if a.exprs[b.raw].kind is .Block { stmts } and stmts.len() == 1 then stmts[0] else b
     if not a.exprs[name.raw].kind is .Str { .. } then
-      o.errors.push(bad(sig.name.span, "in an `extern service`, `${sig.name.text}` can only be the name of a symbol", "write it as `= \"symbol\"`, or leave it out"))
+      o.errors.push(bad(sig.name.span, "in an `extern service`, `${sig.name.text}` can only be the name of a symbol", "write it as `= \"symbol\"`"))
     o.put(" = ")
     o.expr(a, name)
   else if body is .Some(b) then
@@ -72,8 +72,12 @@ def Emitter.plan_helpers(
   let kept = o.unbind_since(0)
   let hidden : Vec Bound = [Bound { name = b.name.clone(), kind = .Hidden } for b in kept]
   if body is .Some(b) and a.exprs[b.raw].kind is .Block { stmts } then
+    let locals : Vec str = []
     for s in stmts
-      if a.exprs[s.raw].kind is .Let { pat, .. } then o.hide(a, pat, mut hidden)
+      if a.exprs[s.raw].kind is .Let { pat, .. } then pat_names(a, pat, mut locals)
+    -- Those the module also defines stay visible.
+    for name in move locals
+      if not o.defines(name) and not o.alias_of(name) then hidden.push(Bound { name, kind = .Hidden })
   let prefix = std.text.ascii_lower_str(std.text.join(["$s" for s in owner.split(".")], "_"))
   for h in helpers
     if o.helper_named(h.sig.name.text) is .Some(_) then
@@ -142,25 +146,20 @@ def Emitter.share_reads(mut o : Emitter, sig : Signature, helpers : Vec Member) 
         o.errors.push(bad(p.name.span, "this `${p.name.text}` hides the one a helper called here reads",
           "rename it"))
 
---- The names `pat` binds, as ones a helper can't see. Those the module also defines stay visible.
-def Emitter.hide(o : Emitter, a : Ast, pat : PatId, mut out : Vec Bound) =
+--- Adds the names `pat` binds to `out`.
+pub def pat_names(a : Ast, pat : PatId, mut out : Vec str) =
   case a.pats[pat.raw].kind of
-    .Name { name } -> o.hide_name(name, mut out)
+    .Name { name } -> out.push(name.clone())
     .Tuple { items } | .Or { alts = items } | .Variant { items, .. } ->
       for x in items
-        o.hide(a, x, mut out)
-    .Record { fields, .. } ->
-      for f in fields
-        case f.pat of
-          .Some(sub) -> o.hide(a, sub, mut out)
-          .None      -> o.hide_name(f.name.text, mut out)
-    .Spliced { fields, .. } ->
-      for f in fields ?? []
-        if f.pat is .Some(sub) then o.hide(a, sub, mut out) else o.hide_name(f.name.text, mut out)
+        pat_names(a, x, mut out)
+    .Record { fields, .. } -> field_names(a, fields, mut out)
+    .Spliced { fields, .. } -> if fields is .Some(fields) then field_names(a, fields, mut out)
     .Wild | .Lit { .. } | .Splice { .. } | .Splices { .. } -> ()
 
-def Emitter.hide_name(o : Emitter, name : str, mut out : Vec Bound) =
-  if not o.defines(name) and not o.alias_of(name) then out.push(Bound { name = name.clone(), kind = .Hidden })
+def field_names(a : Ast, fields : Vec PatField, mut out : Vec str) =
+  for f in fields
+    if f.pat is .Some(sub) then pat_names(a, sub, mut out) else out.push(f.name.text.clone())
 
 def Emitter.write_helpers(
   mut o : Emitter,
@@ -224,9 +223,9 @@ def Emitter.whole_signature(o : Emitter, outer, own : Signature, k : u64, around
   for v in around.vars
     s.lent.push(v.clone())
   for v in outer.linear_vars
-    s.linear_vars.push(v.clone())
+    s.lent_linear.push(v.clone())
   for v in around.linear_vars
-    s.linear_vars.push(v.clone())
+    s.lent_linear.push(v.clone())
   s
 
 --- What `h` reads, as arguments: lent, and to change only if it might.
@@ -306,8 +305,7 @@ pub def Emitter.kept_helper(mut o : Emitter, a : Ast, k : u64, span : Span) =
 --- The same for the variables of a type or trait, which are all in its head.
 pub def Emitter.asked(mut o : Emitter, a : Ast, params : Vec str, asked : Asked, at : Name) =
   o.check_given(a, params, asked.given_)
-  for v in asked.linear_vars
-    if not params.contains(v) then o.errors.push(bad(at.span, "`$v` isn't one of the variables of `${at.text}`", ""))
+  o.check_linear(params, asked.linear_vars, at.span)
   o.generics(a, params, asked.given_, asked.linear_vars)
 
 --- `<a: Ord, b>` for `vars`, or nothing.
@@ -332,6 +330,10 @@ pub def Emitter.check_given(mut o : Emitter, a : Ast, vars : Vec str, given_ : V
   for g in given_
     if not vars.contains(g.var_) then
       o.errors.push(bad(a.types[g.bound.raw].span, "`${g.var_}` isn't used in these types", ""))
+
+pub def Emitter.check_linear(mut o : Emitter, vars, linear_vars : Vec str, at : Span) =
+  for v in linear_vars
+    if not vars.contains(v) then o.errors.push(bad(at, "`allows linear $v`, but `$v` isn't used in these types", ""))
 
 --- Types separated by commas.
 pub def Emitter.types(mut o : Emitter, a : Ast, ids : Vec TypeId) =
@@ -387,8 +389,8 @@ pub def Emitter.params(mut o : Emitter, a : Ast, params : Vec Param) =
   for i in 0..params.len()
     let p = params[i]
     if i > 0 then o.put(", ")
-    o.attrs_beside(a, p.attrs)
     if p.variadic then o.put("...")
+    o.attrs_beside(a, p.attrs)
     o.put(access_word(p.access))
     o.named(p.name)
     o.put(": ")
@@ -436,10 +438,14 @@ pub def Emitter.signature(mut o : Emitter, a : Ast, sig : Signature, around : Ar
   o.check_rows(a, sig, vars)
   let own = [v.clone() for v in vars if not around.vars.contains(v)]
   o.check_given(a, own, [g.clone() for g in sig.given_ if not around.vars.contains(g.var_)])
+  o.check_linear(vars, sig.linear_vars, sig.name.span)
   let given_ = sig.given_.clone()
   for g in sig.inherited
     if not same_bound(a, given_, g) then given_.push(g.clone())
-  o.generics(a, own, given_, sig.linear_vars)
+  let linear_vars = sig.linear_vars.clone()
+  for v in sig.lent_linear
+    linear_vars.push(v.clone())
+  o.generics(a, own, given_, linear_vars)
   o.params(a, sig.params)
   for i in 0..sig.params.len()
     o.scope.push(Bound {

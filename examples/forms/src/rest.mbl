@@ -1,4 +1,4 @@
---- Every v0.8 form at least once.
+--- What v0.8 added, in use.
 module forms.rest
 
 import std.meta (DerivePlan, ImplFn, Schema)

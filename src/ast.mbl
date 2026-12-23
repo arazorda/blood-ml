@@ -243,9 +243,9 @@ pub data ItemKind
   | Impl { derived : bool, trait_ : TypeId, for_ : TypeId, forall_ : Vec str, given_ : Vec Given, linear_vars : Vec str, members : Vec Member }
   --- An `extern_` one is C code, and its functions give the names of symbols.
   | Service { name : Name, shareable : bool, extern_ : bool, fallback : Option TypeId, members : Vec Member, deriving_ : Vec TypeId }
-  --- `steps` build the layer's state: `let`, `defer` and `errdefer`, in order. One with a `rest` passes
-  --- everything else on to the layer around it.
-  | Layer { name : Name, params : Vec Param, provides : Vec TypeId, needs_ : Vec TypeId, fails_ : Vec TypeId, steps : Vec LayerStep, members : Vec Member, rest : bool }
+  --- `steps` build the layer's state: `let`, `defer` and `errdefer`, in order. One with a `rest`, its
+  --- `..`, passes everything else on to the layer around it.
+  | Layer { name : Name, params : Vec Param, provides : Vec TypeId, needs_ : Vec TypeId, fails_ : Vec TypeId, steps : Vec LayerStep, members : Vec Member, rest : Option Span }
   --- `bundle Testing = A, B`, or `layer Host = A, B`.
   | Bundle { name : Name, layer_ : bool, layers : Vec TypeId }
   | Test { title : str, params : Vec Param, body : ExprId }
@@ -321,6 +321,8 @@ pub record Signature
   pub inherited   : Vec Given = []
   --- Type variables that may hold linear values: `allows linear a`.
   pub linear_vars : Vec str
+  --- The same for what the `def` above a helper allows.
+  pub lent_linear : Vec str = []
   pub needs_      : Vec TypeId
   pub fails_      : Vec TypeId
   pub requires_   : Vec ExprId

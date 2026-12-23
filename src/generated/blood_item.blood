@@ -277,6 +277,7 @@ priv fn BloodReader.signature(mut p: BloodReader, member: bool) -> Signature fai
     if is_reserved(name.text) && !member { fail bad(name.span, "`${name.text}` is a keyword in blood-ml", "give it another name first") }
     let (vars, given_, linear_vars) = p.generics()?
     p.expect("(")?
+    p.passes = false
     let params = p.params()?
     let ret: Option<TypeId> = if p.eat("->") { .Some(p.ty()?) } else { .None }
     let found: Vec<str> = []
@@ -287,7 +288,7 @@ priv fn BloodReader.signature(mut p: BloodReader, member: bool) -> Signature fai
     let plain = vars.r#all({ v => is_type_var(v) }) && [ v.clone() for v in found if vars.contains(v) ] == vars
     let sig = Signature { name, params, ret, forall_: if plain { [] } else { vars }, given_, linear_vars, needs_: [], fails_: [], requires_: [], ensures_: [] }
     while true {
-        if p.eat("needs") { sig.needs_ = p.braced_types()? } else if p.at("fails") { sig.fails_ = p.errors()? } else if p.eat("requires") { sig.requires_.push(p.before_braces()?) } else if p.eat("ensures") { sig.ensures_.push(p.promise()?) } else if p.at("from") { sig.from_ = p.from_()? } else { return sig }
+        if p.eat("needs") { sig.needs_ = p.braced_types()? } else if p.at("fails") { sig.fails_ = p.errors()? } else if p.eat("requires") { sig.requires_.push(p.before_braces()?) } else if p.eat("ensures") { sig.ensures_.push(p.promise()?) } else if p.at("from") { sig.from_ = p.from_(true)? } else { return sig }
     }
     sig
 }
@@ -322,8 +323,8 @@ priv fn BloodReader.promise(mut p: BloodReader) -> ExprId fails { Diag } {
 /// `mut xs: Vec<T>, n: u64 = 1)`. The `(` is taken.
 priv fn BloodReader.params(mut p: BloodReader) -> Vec<Param> fails { Diag } {
     p.listed(")", { mut p =>
-        let attrs = p.plain_attrs()?
         let variadic = p.eat("...")
+        let attrs = p.plain_attrs()?
         let access = p.access()
         if p.at("view") && !p.next_is(":") { fail p.beyond("a `view` parameter", "give it a `view` type first") }
         let name = p.own()?
@@ -349,11 +350,12 @@ priv fn BloodReader.function(mut p: BloodReader) -> Member fails { Diag } {
     let attrs = p.plain_attrs()?
     let private = p.eat("priv")
     if !p.eat("fn") { fail p.beyond("`${p.word(p.pos)}` here", "leave this definition in a `.blood` file") }
-    p.words = []
+    let words = p.words.clone()
     let sig = p.signature(true)?
     let body = p.fn_body()?
     p.eat(";")
     p.vars = outer
+    p.words = words
     Member { docs: [], attrs, private, sig, body, helpers: [] }
 }
 
@@ -390,15 +392,24 @@ priv fn BloodReader.layer(mut p: BloodReader) -> ItemKind fails { Diag } {
         provides.push(p.type_one()?)
     }
     let needs_ = if p.eat("needs") { p.braced_types()? } else { [] }
+    p.passes = false
     let fails_ = if p.at("fails") { p.errors()? } else { [] }
     let steps: Vec<LayerStep> = []
-    let rest = false
+    let rest: Option<Span> = .None
     let members: Vec<Member> = []
+    let open = p.pos
     p.expect("{")?
+    let depth: u64 = 0
+    for i in (open + 1)..p.closer(open) {
+        if opens(p.word(i)) { depth += 1 }
+        if closes(p.word(i)) { depth -= 1 }
+        if depth == 0 && p.word(i) == "let" { p.rename(p.word(i + 1)) }
+    }
     while !p.eat("}") {
-        if rest { fail p.beyond("something after the `..` of a layer", "put the `..` last first") }
-        if p.eat("..") {
-            rest = true
+        if rest is .Some(_) { fail p.beyond("something after the `..` of a layer", "put the `..` last first") }
+        if p.at("..") {
+            rest = .Some(p.here().span)
+            p.take()
             p.eat(",")
             p.eat(";")
         } else if p.at("fn") || p.at("@") || p.at("priv") { members.push(p.function()?) } else if p.at("let") || p.at("defer") || p.at("errdefer") {

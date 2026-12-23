@@ -137,6 +137,9 @@ pub fn explain(m: Made, r: Refusal, span: Span) -> Diag {
             }
             bad(span, "`${x}` is only borrowed here, so it can't be given away", "plain parameters are borrows: write `move ${x} : ...` in the parameters to take it over, or use `${x}.clone()` here")
         }
+        _ if message.contains("a quoted method call's receiver") => {
+            bad(span, "a `quote` can't call a method on a value", "name the type instead, as in `Vec.len($$xs)`")
+        }
         "type_mismatch" if q.len() > 1 && message.starts_with("expected ") => {
             let want = q[0].clone()
             let got = q[1].clone()
@@ -170,14 +173,14 @@ pub fn explain(m: Made, r: Refusal, span: Span) -> Diag {
         "contract_violation_static" => {
             bad(span, "this breaks a rule the function requires", "look at its `requires` line and at its refined parameter types")
         }
+        "view_escapes" if message.contains("which its `from` does not name") => {
+            bad(span, "this borrows from a parameter that `from` doesn't name", "name every one it may borrow from, as in `from (a, b)`, or add `.clone()` to keep a copy")
+        }
         "view_escapes" => {
             let near = between(r.hint, "borrows ", "past its")
             let lender = quoted(if near.is_empty() { between(r.hint, "a view of ", "past its") } else { near })
             let whose = if lender.len() > 0 { "`${lender[0]}`" } else { "another value" }
             bad(span, "this borrows from ${whose}, so it can't be kept or handed back", "add `.clone()` to keep a copy")
-        }
-        _ if message.contains("a quoted method call's receiver") => {
-            bad(span, "a `quote` can't call a method on a value", "name the type instead, as in `Vec.len(xs)`")
         }
         "type_mismatch" if message.contains("type is still open") => {
             bad(span, "this needs a type", "write it on the binding or the argument, such as `let n : u64 = ..`")
@@ -217,8 +220,8 @@ pub fn explain(m: Made, r: Refusal, span: Span) -> Diag {
         _ if message.starts_with("duplicate member ") && q.len() > 0 => {
             bad(span, "`${last_part(q[0])}` is here twice", "rename one of them")
         }
-        "privacy_violation" if starts_upper(message) && !message.contains(" ") => {
-            bad(span, "`${message}` is private to the module it is in", "leave out its `priv` there, or call a function that module offers for this")
+        "privacy_violation" | "sealed_field_write" if !message.is_empty() && !message.contains(" ") => {
+            bad(span, "`${message}` is private to the module it is in", "make it public there, or call a function that module offers for this")
         }
         _ if message.contains(" binding inside `quote") => {
             bad(span, "a name in a `quote` needs its type", "write it after the name, as in `let x : u64 = 1` or `for x : u64 in xs`")
@@ -250,9 +253,9 @@ pub fn explain(m: Made, r: Refusal, span: Span) -> Diag {
             bad(span, "Blood can't compile this yet", "Blood calls what is missing `${message}`")
         }
         _ if message.starts_with("inferred struct literal") && message.contains("not a struct") => {
-            bad(span, "this should be `${ml_type(m.known, between(message, "expected ", ", not a struct"))}`, not a record", "arguments with names fill in one record together, so a plain parameter takes its value without one")
+            bad(span, "this should be `${ml_type(m.known, between(message, "expected ", ", not a struct"))}`, not a record", if m.src[span.lo..span.hi].starts_with(".") { "write the value itself, without `.{ .. }`" } else { "arguments with names fill in one record together, so a plain parameter takes its value without one" })
         }
-        _ if message.contains("` delegates to the outer `") => {
+        _ if message.contains("` delegates to the outer `") && q.len() > 1 => {
             bad(span, "`..` passes the rest on to the `${last_part(q[1])}` outside, which this layer doesn't ask for", "add `needs ${last_part(q[1])}`")
         }
         _ if message.contains("layer_step") => {
@@ -404,19 +407,22 @@ priv fn ml_term(known: Vec<Known>, s: str, mut at: u64, nested: bool) -> str {
     if nested { "(${out})" } else { out }
 }
 
-/// `path` as the file itself would write it.
+/// `path` as the file itself would write it, by the longest part of it that the file knows.
 priv fn shortened(known: Vec<Known>, path: str) -> str {
     for p in PRELUDE {
         if (path == "std.${p}") { return p.clone() }
     }
+    let out = path.clone()
+    let most: u64 = 0
     for k in known {
-        if path == k.full { return if k.short.is_empty() { path.clone() } else { k.short.clone() } }
-        if (path.starts_with("${k.full}.")) {
+        if (k.full.len() < most || path != k.full && !path.starts_with("${k.full}.")) { continue }
+        most = k.full.len()
+        if path == k.full { out = if k.short.is_empty() { path.clone() } else { k.short.clone() } } else {
             let rest = path[(k.full.len() + 1)..path.len()].clone()
-            return if k.short.is_empty() { rest } else { "${k.short}.${rest}" }
+            out = if k.short.is_empty() { rest } else { "${k.short}.${rest}" }
         }
     }
-    path.clone()
+    out
 }
 
 /// The names Blood has in scope everywhere.

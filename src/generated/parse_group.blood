@@ -85,11 +85,8 @@ priv fn impl_line(mut p: Parser, mut forall_: Vec<str>, mut given_: Vec<Given>, 
         parse_given(mut p, mut given_)?
         return .None
     }
-    if p.eat("allows") {
-        let _ = p.expect("linear")?
-        for v in type_params(mut p) {
-            linear_vars.push(v.clone())
-        }
+    if p.at("allows") {
+        parse_allows(mut p, mut linear_vars)?
         return .None
     };
     .Some(parse_member(mut p, true)?)
@@ -156,7 +153,7 @@ pub fn parse_layer(mut p: Parser) -> ItemKind fails { Diag } {
     }
     let steps: Vec<LayerStep> = []
     let members: Vec<Member> = []
-    let rest = false
+    let rest: Option<Span> = .None
     let above: u64 = 0
     if p.at_block() {
         members = p.members("the layer's operations", { mut p =>
@@ -169,10 +166,10 @@ pub fn parse_layer(mut p: Parser) -> ItemKind fails { Diag } {
     .Layer { name, params, provides, needs_, fails_, steps, members, rest }
 }
 
-priv fn layer_line(mut p: Parser, mut needs_: Vec<TypeId>, mut fails_: Vec<TypeId>, mut steps: Vec<LayerStep>, mut rest: bool, above: u64) -> Option<Member> fails { Diag } {
-    if rest { fail bad(p.here().span, "nothing comes after a layer's `..`", "put it last") }
-    if p.eat("..") {
-        rest = true
+priv fn layer_line(mut p: Parser, mut needs_: Vec<TypeId>, mut fails_: Vec<TypeId>, mut steps: Vec<LayerStep>, mut rest: Option<Span>, above: u64) -> Option<Member> fails { Diag } {
+    if rest is .Some(_) { fail bad(p.here().span, "nothing comes after a layer's `..`", "put it last") }
+    if p.at("..") {
+        rest = .Some(p.take().span)
         return .None
     }
     if p.at("needs") || p.at("fails") {

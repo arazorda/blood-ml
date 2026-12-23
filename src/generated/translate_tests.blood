@@ -317,7 +317,7 @@ test "lists made with `for`" {
 }
 
 test "types for a call go after its name" {
-    assert blood_of("def f() = g(Option.None @u64, Vec.new @(Vec a)(), x.map @u8 @str(y))").contains("g(Option.None<u64>, Vec.new<Vec<a>>(), x.map<u8, str>(y))")
+    assert blood_of("def f() = g(Option.None @u64, Vec.new @(Vec a)(), x.map @u8 @str(y))").contains("g(Option<u64>.None, Vec.new<Vec<a>>(), x.map<u8, str>(y))")
     assert complaint("def f() = g @ u64").contains("straight after its `@`")
     assert complaint("def f() = cut @u64(1)\n  where\n    def cut(n : u64) -> u64 = n").contains("can't be given its types")
 }
@@ -463,4 +463,88 @@ test "a lambda in the head of a loop" {
 
 test "one field on a line" {
     assert complaint("record R\n  from, to : u64").contains("a line of its own")
+}
+
+test "a layer's functions see all of its state" {
+    let layer = "import o (val)\nlayer A provides S\n  let first : u64 = val\n  def a() -> u64 = val\n  let val : u64 = 1"
+    let out = blood_of(layer)
+    assert (out.contains("let first: u64 = o.val") && out.contains("fn a() -> u64 {\n        val\n"))
+    assert complaint("layer A provides S\n  def a() -> u64 = h()\n    where\n      def h() -> u64 = val\n  let val : u64 = 1").contains("can't see `val`")
+}
+
+test "a minus before a number" {
+    assert blood_of("def f() = -(5i64.abs())").contains("-(5i64.abs())")
+    assert blood_of("def f() = (-5i64).abs()").contains("(-5i64).abs()")
+    assert blood_of("def f() = -x.abs() - 5i64.abs()").contains("-x.abs() - 5i64.abs()")
+    assert complaint("def f() = -5i64.abs()").contains("about `5i64` or `-5i64`")
+}
+
+test "a `quote` only knows what is in it" {
+    let own = "def f(mut b : B, k : E) =\n  quote\n    let k : u64 = 2\n    k + $$k"
+    assert blood_of(own).contains("k + $$k")
+    assert (blood_of("import o (k)\ndef f(mut b : B, k : E) = quote k + $$k").contains("quote { o.k + $$k }"))
+    assert (blood_of("def f(mut b : B) =\n  loop go(i = 0) =\n    if i > 0 then quote go(1) else go(1)\ndef go(x : u64) -> u64 = x").contains("quote { go(1) }"))
+    assert complaint("def f(mut b : B, k : E) = quote k + 1").contains("can't see `k`")
+    assert (blood_of("def f(mut b : B) = quote $$h\n  where\n    def h(x : u64) -> u64 = x").contains("$$({ x => f_h(x) })"))
+    assert (blood_of("def f(mut b : B) = quote ..$$xs").contains("quote {\n        ..$$xs\n    }"))
+    assert blood_of("def f(mut b : B) = quote $$s[..$$n]").contains("$$s[..($$n)]")
+}
+
+test "a helper's `quote` doesn't read the function's names" {
+    let src = "const x : u64 = 1\ndef f(mut b : B, x : u64) =\n  h()\n  where\n    def h() -> E = quote x + 1"
+    assert blood_of(src).contains("f_h(mut b: B)")
+}
+
+test "types for a value and for a call" {
+    assert blood_of("def f() = Option.None @u64 ?? 5").contains("Option<u64>.None ?? 5")
+    assert blood_of("def f() = (Option.None @u64).is_none()").contains("Option.None<u64>.is_none()")
+    assert (blood_of("def f() = m.Stack @u64 { n = 1 }").contains("m.Stack<u64> { n: 1 }"))
+}
+
+test "functions after named arguments go behind the brackets" {
+    assert (blood_of("newtype Id = u64\ndef f() = g(n = 1, Id)").contains("g(n: 1) { raw => Id { raw } }"))
+    assert (blood_of("def f() = g(n = 1, h)\n  where\n    def h(x : u64) -> u64 = x").contains("g(n: 1) { x => f_h(x) }"))
+}
+
+test "a newtype that is kept" {
+    assert (blood_of("newtype Id = u64\ndef f() =\n  let g : fn u64 -> Id = Id\n  R { g = Id }").contains("= { raw => Id { raw } }\n    R { g: { raw => Id { raw } } }"))
+}
+
+test "types in many brackets take no longer" {
+    assert (blood_of("def f(x : ${repeat("(", 60)}u64${repeat(")", 60)}) = ()").contains("x: u64"))
+}
+
+test "what a function takes, and what it gives back" {
+    assert blood_of("def f(g : mut Vec u64 -> u64) = ()").contains("g: (mut Vec<u64>) -> u64")
+    assert complaint("def f(g : (mut u64)) = ()").contains("only what a function takes")
+    assert complaint("def f(x : Vec fn u64 -> u64) = ()").contains("needs brackets here")
+    assert complaint("record Box fn\n  x : u64").starts_with("2: ")
+    assert complaint("record R\n  f : fn str -> view str from s").contains("can't say what its result borrows from")
+    assert complaint("def f(nothing : str, g : str -> view str from nothing) = ()").contains("none can be called `nothing`")
+}
+
+test "what a type asks of its variables" {
+    let head = "a\n  given Eq a\n  allows linear a\n"
+    assert (blood_of("record Box ${head}  x : a").starts_with("priv struct Box<a: ?Discard + Eq> {"))
+    assert (blood_of("data Two ${head}  = One(a)").starts_with("priv enum Two<a: ?Discard + Eq> {"))
+    assert (blood_of("trait T a\n  allows linear a\n  def f(x : a) -> Self").starts_with("priv trait T<a: ?Discard> {"))
+    assert blood_of("deriving Eq for Box left\n  given Eq left\n  forall left") == "@derive impl<left: Eq> Eq for Box<left>;"
+    assert complaint("record Box a\n  allows linear\n  x : a").contains("a type variable")
+    assert complaint("impl T for u64\n  allows linear q\n  def x(a : u64) -> u64 = a").contains("isn't used in these types")
+}
+
+test "two lines of `deriving`, and fields with such names" {
+    assert blood_of("record R\n  x : u64\n  deriving Copy\n  deriving Eq").starts_with("@derive(Copy, Eq)")
+    assert blood_of("record R\n  deriving : u64\n  where : u64\n  given : u64").contains("priv deriving: u64\n    priv where: u64\n    priv given: u64")
+}
+
+test "functions in C" {
+    assert blood_of("extern service C\n  def f(a : u64, ...@ptr x : [u8]) -> i32 = \"f\"").contains("...@ptr x: [u8]")
+    assert complaint("extern service C\n  def f(a : u64, @ptr ...x : [u8]) -> i32 = \"f\"").contains("comes first")
+    assert complaint("extern service C\n  def f(a : u64) -> i32").contains("what it is called in C")
+}
+
+test "what the compiler fills in" {
+    assert blood_of("def f(x : u64) -> u64 = @intrinsic(\"f\")") == "priv fn f(x: u64) -> u64 = @intrinsic(\"f\")"
+    assert (blood_of("def f(s : str) -> str = \"$${h(s)}\"\n  where\n    def h(t : str) -> view str from t = t").contains("priv fn f_h(t: str) -> view str from { t } {"))
 }

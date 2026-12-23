@@ -31,10 +31,6 @@
         },
         {
           "type": "SYMBOL",
-          "name": "lent"
-        },
-        {
-          "type": "SYMBOL",
           "name": "_token"
         }
       ]
@@ -242,26 +238,8 @@
         "type": "SEQ",
         "members": [
           {
-            "type": "CHOICE",
-            "members": [
-              {
-                "type": "SYMBOL",
-                "name": "identifier"
-              },
-              {
-                "type": "SYMBOL",
-                "name": "type"
-              },
-              {
-                "type": "ALIAS",
-                "content": {
-                  "type": "SYMBOL",
-                  "name": "keyword"
-                },
-                "named": true,
-                "value": "identifier"
-              }
-            ]
+            "type": "SYMBOL",
+            "name": "_any"
           },
           {
             "type": "REPEAT",
@@ -276,23 +254,36 @@
                   }
                 },
                 {
-                  "type": "CHOICE",
-                  "members": [
-                    {
-                      "type": "SYMBOL",
-                      "name": "identifier"
-                    },
-                    {
-                      "type": "SYMBOL",
-                      "name": "type"
-                    }
-                  ]
+                  "type": "SYMBOL",
+                  "name": "_any"
                 }
               ]
             }
           }
         ]
       }
+    },
+    "_any": {
+      "type": "CHOICE",
+      "members": [
+        {
+          "type": "SYMBOL",
+          "name": "_word"
+        },
+        {
+          "type": "SYMBOL",
+          "name": "type"
+        },
+        {
+          "type": "ALIAS",
+          "content": {
+            "type": "SYMBOL",
+            "name": "keyword"
+          },
+          "named": true,
+          "value": "identifier"
+        }
+      ]
     },
     "path": {
       "type": "PREC_RIGHT",
@@ -609,6 +600,10 @@
         },
         {
           "type": "SYMBOL",
+          "name": "lent"
+        },
+        {
+          "type": "SYMBOL",
           "name": "operator"
         },
         {
@@ -777,8 +772,22 @@
                     "type": "FIELD",
                     "name": "function",
                     "content": {
-                      "type": "SYMBOL",
-                      "name": "_word"
+                      "type": "CHOICE",
+                      "members": [
+                        {
+                          "type": "SYMBOL",
+                          "name": "_word"
+                        },
+                        {
+                          "type": "ALIAS",
+                          "content": {
+                            "type": "SYMBOL",
+                            "name": "keyword"
+                          },
+                          "named": true,
+                          "value": "identifier"
+                        }
+                      ]
                     }
                   },
                   {

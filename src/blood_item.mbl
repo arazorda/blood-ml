@@ -258,6 +258,7 @@ def BloodReader.signature(mut p : BloodReader, member : bool) -> Signature
   if is_reserved(name.text) and not member then fail bad(name.span, "`${name.text}` is a keyword in blood-ml", "give it another name first")
   let (vars, given_, linear_vars) = p.generics()?
   p.expect("(")?
+  p.passes = false
   let params = p.params()?
   let ret : Option TypeId = if p.eat("->") then .Some(p.ty()?) else .None
   -- Whoever writes out the types of a call gives them in this order, and a long name has to be declared.
@@ -272,7 +273,7 @@ def BloodReader.signature(mut p : BloodReader, member : bool) -> Signature
     else if p.at("fails") then sig.fails_ = p.errors()?
     else if p.eat("requires") then sig.requires_.push(p.before_braces()?)
     else if p.eat("ensures") then sig.ensures_.push(p.promise()?)
-    else if p.at("from") then sig.from_ = p.from_()?
+    else if p.at("from") then sig.from_ = p.from_(true)?
     else return sig
   sig
 
@@ -305,8 +306,8 @@ def BloodReader.promise(mut p : BloodReader) -> ExprId
 def BloodReader.params(mut p : BloodReader) -> Vec Param
   fails Diag =
   p.listed(")", \(mut p) ->
-    let attrs = p.plain_attrs()?
     let variadic = p.eat("...")
+    let attrs = p.plain_attrs()?
     let access = p.access()
     if p.at("view") and not p.next_is(":") then fail p.beyond("a `view` parameter", "give it a `view` type first")
     let name = p.own()?
@@ -330,11 +331,12 @@ def BloodReader.function(mut p : BloodReader) -> Member
   let attrs = p.plain_attrs()?
   let private = p.eat("priv")
   if not p.eat("fn") then fail p.beyond("`${p.word(p.pos)}` here", "leave this definition in a `.blood` file")
-  p.words = []
+  let words = p.words.clone()
   let sig = p.signature(true)?
   let body = p.fn_body()?
   p.eat(";")
   p.vars = outer
+  p.words = words
   Member { docs = [], attrs, private, sig, body, helpers = [] }
 
 --- `derived` is for `@derive impl Eq for Line`, which has no functions.
@@ -370,15 +372,24 @@ def BloodReader.layer(mut p : BloodReader) -> ItemKind
   while p.eat(",")
     provides.push(p.type_one()?)
   let needs_ = if p.eat("needs") then p.braced_types()? else []
+  p.passes = false
   let fails_ = if p.at("fails") then p.errors()? else []
   let steps : Vec LayerStep = []
-  let rest = false
+  let rest : Option Span = .None
   let members : Vec Member = []
+  let open = p.pos
   p.expect("{")?
+  -- Its functions see all of its state, also what is set up below them.
+  let depth : u64 = 0
+  for i in open + 1..p.closer(open)
+    if opens(p.word(i)) then depth += 1
+    if closes(p.word(i)) then depth -= 1
+    if depth == 0 and p.word(i) == "let" then p.rename(p.word(i + 1))
   while not p.eat("}")
-    if rest then fail p.beyond("something after the `..` of a layer", "put the `..` last first")
-    if p.eat("..") then
-      rest = true
+    if rest is .Some(_) then fail p.beyond("something after the `..` of a layer", "put the `..` last first")
+    if p.at("..") then
+      rest = .Some(p.here().span)
+      p.take()
       p.eat(",")
       p.eat(";")
     else if p.at("fn") or p.at("@") or p.at("priv") then members.push(p.function()?)

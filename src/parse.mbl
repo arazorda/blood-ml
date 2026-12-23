@@ -76,7 +76,7 @@ pub def Parser.at_tight(p : Parser, want : str) -> bool =
 
 pub def Parser.at_kind(p : Parser, k : Tok) -> bool = p.visible() and p.here().kind == k
 --- Whether the next word is `where`, wherever its line starts: it can only belong to a `def` above.
-pub def Parser.at_where(p : Parser) -> bool = token_is(p, p.pos, "where")
+pub def Parser.at_where(p : Parser) -> bool = token_is(p, p.pos, "where") and not p.next_is(":")
 pub def Parser.next_is(p : Parser, want : str) -> bool = token_is(p, p.pos + 1, want)
 
 pub def Parser.take(mut p : Parser) -> Token =

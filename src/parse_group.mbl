@@ -77,10 +77,8 @@ def impl_line(mut p : Parser, mut forall_ : Vec str, mut given_ : Vec Given, mut
   if p.eat("given") then
     parse_given(mut p, mut given_)?
     return .None
-  if p.eat("allows") then
-    let _ = p.expect("linear")?
-    for v in type_params(mut p)
-      linear_vars.push(v.clone())
+  if p.at("allows") then
+    parse_allows(mut p, mut linear_vars)?
     return .None
   .Some(parse_member(mut p, true)?)
 
@@ -137,7 +135,7 @@ pub def parse_layer(mut p : Parser) -> ItemKind
     layer_clause(mut p, mut needs_, mut fails_)?
   let steps : Vec LayerStep = []
   let members : Vec Member = []
-  let rest = false
+  let rest : Option Span = .None
   let above : u64 = 0
   if p.at_block() then
     members = p.members("the layer's operations", \(mut p) ->
@@ -147,11 +145,11 @@ pub def parse_layer(mut p : Parser) -> ItemKind
       p.kept(m, move got))?
   .Layer { name, params, provides, needs_, fails_, steps, members, rest }
 
-def layer_line(mut p : Parser, mut needs_, mut fails_ : Vec TypeId, mut steps : Vec LayerStep, mut rest : bool, above : u64) -> Option Member
+def layer_line(mut p : Parser, mut needs_, mut fails_ : Vec TypeId, mut steps : Vec LayerStep, mut rest : Option Span, above : u64) -> Option Member
   fails Diag =
-  if rest then fail bad(p.here().span, "nothing comes after a layer's `..`", "put it last")
-  if p.eat("..") then
-    rest = true
+  if rest is .Some(_) then fail bad(p.here().span, "nothing comes after a layer's `..`", "put it last")
+  if p.at("..") then
+    rest = .Some(p.take().span)
     return .None
   if p.at("needs") or p.at("fails") then
     layer_clause(mut p, mut needs_, mut fails_)?

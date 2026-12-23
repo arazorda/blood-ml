@@ -38,7 +38,7 @@ pub fn Emitter.define(mut o: Emitter, a: Ast, sig: Signature, body: Option<ExprI
     } else if (body is .Some(b)) && around.extern_ {
         let name = if ((a.exprs[b.raw].kind is .Block { stmts }) && stmts.len() == 1) { stmts[0] } else { b }
         if (!(a.exprs[name.raw].kind is .Str { .. })) {
-            o.errors.push(bad(sig.name.span, "in an `extern service`, `${sig.name.text}` can only be the name of a symbol", "write it as `= \"symbol\"`, or leave it out"))
+            o.errors.push(bad(sig.name.span, "in an `extern service`, `${sig.name.text}` can only be the name of a symbol", "write it as `= \"symbol\"`"))
         }
         o.put(" = ")
         o.expr(a, name)
@@ -57,8 +57,12 @@ priv fn Emitter.plan_helpers(mut o: Emitter, a: Ast, sig: Signature, body: Optio
     let kept = o.unbind_since(0)
     let hidden: Vec<Bound> = [ Bound { name: b.name.clone(), kind: .Hidden } for b in kept ]
     if ((body is .Some(b)) && (a.exprs[b.raw].kind is .Block { stmts })) {
+        let locals: Vec<str> = []
         for s in stmts {
-            if (a.exprs[s.raw].kind is .Let { pat, .. }) { o.hide(a, pat, mut hidden) }
+            if (a.exprs[s.raw].kind is .Let { pat, .. }) { pat_names(a, pat, mut locals) }
+        }
+        for name in move locals {
+            if !o.defines(name) && !o.alias_of(name) { hidden.push(Bound { name, kind: .Hidden }) }
         }
     }
     let prefix = std.text.ascii_lower_str(std.text.join([ "${s}" for s in owner.split(".") ], "_"))
@@ -140,34 +144,25 @@ priv fn Emitter.share_reads(mut o: Emitter, sig: Signature, helpers: Vec<Member>
     }
 }
 
-/// The names `pat` binds, as ones a helper can't see. Those the module also defines stay visible.
-priv fn Emitter.hide(o: Emitter, a: Ast, pat: PatId, mut out: Vec<Bound>) {
+/// Adds the names `pat` binds to `out`.
+pub fn pat_names(a: Ast, pat: PatId, mut out: Vec<str>) {
     match a.pats[pat.raw].kind {
-        .Name { name } => o.hide_name(name, mut out),
+        .Name { name } => out.push(name.clone()),
         .Tuple { items } | .Or { alts: items } | .Variant { items, .. } => {
             for x in items {
-                o.hide(a, x, mut out)
+                pat_names(a, x, mut out)
             }
         }
-        .Record { fields, .. } => {
-            for f in fields {
-                match f.pat {
-                    .Some(sub) => o.hide(a, sub, mut out),
-                    .None => o.hide_name(f.name.text, mut out),
-                }
-            }
-        }
-        .Spliced { fields, .. } => {
-            for f in fields ?? [] {
-                if f.pat is .Some(sub) { o.hide(a, sub, mut out) } else { o.hide_name(f.name.text, mut out) }
-            }
-        }
+        .Record { fields, .. } => field_names(a, fields, mut out),
+        .Spliced { fields, .. } => if fields is .Some(fields) { field_names(a, fields, mut out) },
         .Wild | .Lit { .. } | .Splice { .. } | .Splices { .. } => (),
     }
 }
 
-priv fn Emitter.hide_name(o: Emitter, name: str, mut out: Vec<Bound>) {
-    if !o.defines(name) && !o.alias_of(name) { out.push(Bound { name: name.clone(), kind: .Hidden }) }
+priv fn field_names(a: Ast, fields: Vec<PatField>, mut out: Vec<str>) {
+    for f in fields {
+        if f.pat is .Some(sub) { pat_names(a, sub, mut out) } else { out.push(f.name.text.clone()) }
+    }
 }
 
 priv fn Emitter.write_helpers(mut o: Emitter, a: Ast, outer: Signature, helpers: Vec<Member>, around: Around, move hidden: Vec<Bound>) {
@@ -230,10 +225,10 @@ priv fn Emitter.whole_signature(o: Emitter, outer: Signature, own: Signature, k:
         s.lent.push(v.clone())
     }
     for v in outer.linear_vars {
-        s.linear_vars.push(v.clone())
+        s.lent_linear.push(v.clone())
     }
     for v in around.linear_vars {
-        s.linear_vars.push(v.clone())
+        s.lent_linear.push(v.clone())
     }
     s
 }
@@ -318,9 +313,7 @@ pub fn Emitter.kept_helper(mut o: Emitter, a: Ast, k: u64, span: Span) {
 /// The same for the variables of a type or trait, which are all in its head.
 pub fn Emitter.asked(mut o: Emitter, a: Ast, params: Vec<str>, asked: Asked, at: Name) {
     o.check_given(a, params, asked.given_)
-    for v in asked.linear_vars {
-        if !params.contains(v) { o.errors.push(bad(at.span, "`${v}` isn't one of the variables of `${at.text}`", "")) }
-    }
+    o.check_linear(params, asked.linear_vars, at.span)
     o.generics(a, params, asked.given_, asked.linear_vars)
 }
 
@@ -352,6 +345,12 @@ pub fn Emitter.check_given(mut o: Emitter, a: Ast, vars: Vec<str>, given_: Vec<G
         if !vars.contains(g.var_) {
             o.errors.push(bad(a.types[g.bound.raw].span, "`${g.var_}` isn't used in these types", ""))
         }
+    }
+}
+
+pub fn Emitter.check_linear(mut o: Emitter, vars: Vec<str>, linear_vars: Vec<str>, at: Span) {
+    for v in linear_vars {
+        if !vars.contains(v) { o.errors.push(bad(at, "`allows linear ${v}`, but `${v}` isn't used in these types", "")) }
     }
 }
 
@@ -418,8 +417,8 @@ pub fn Emitter.params(mut o: Emitter, a: Ast, params: Vec<Param>) {
     for i in 0..params.len() {
         let p = params[i]
         if i > 0 { o.put(", ") }
-        o.attrs_beside(a, p.attrs)
         if p.variadic { o.put("...") }
+        o.attrs_beside(a, p.attrs)
         o.put(access_word(p.access))
         o.named(p.name)
         o.put(": ")
@@ -477,11 +476,16 @@ pub fn Emitter.signature(mut o: Emitter, a: Ast, sig: Signature, around: Around,
     o.check_rows(a, sig, vars)
     let own = [ v.clone() for v in vars if !around.vars.contains(v) ]
     o.check_given(a, own, [ g.clone() for g in sig.given_ if !around.vars.contains(g.var_) ])
+    o.check_linear(vars, sig.linear_vars, sig.name.span)
     let given_ = sig.given_.clone()
     for g in sig.inherited {
         if !same_bound(a, given_, g) { given_.push(g.clone()) }
     }
-    o.generics(a, own, given_, sig.linear_vars)
+    let linear_vars = sig.linear_vars.clone()
+    for v in sig.lent_linear {
+        linear_vars.push(v.clone())
+    }
+    o.generics(a, own, given_, linear_vars)
     o.params(a, sig.params)
     for i in 0..sig.params.len() {
         o.r#scope.push(Bound { name: sig.params[i].name.text.clone(), kind: if i < outer { .Outer } else { .Local } })

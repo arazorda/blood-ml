@@ -6,7 +6,7 @@
 (raw) @string
 (attribute) @attribute
 ((attribute) @type.builtin
-  (#any-of? @type.builtin "@u8" "@u16" "@u32" "@u64" "@i8" "@i16" "@i32" "@i64" "@f32" "@f64" "@bool" "@str"))
+  (#any-of? @type.builtin "@u8" "@u16" "@u32" "@u64" "@i8" "@i16" "@i32" "@i64" "@f16" "@f32" "@f64" "@bool" "@str"))
 (character) @string
 (escape) @string.escape
 (variable) @string.special
@@ -24,7 +24,7 @@
 (variant "." @constructor)
 
 ((identifier) @type.builtin
-  (#any-of? @type.builtin "u8" "u16" "u32" "u64" "i8" "i16" "i32" "i64" "f32" "f64" "bool" "str"))
+  (#any-of? @type.builtin "u8" "u16" "u32" "u64" "i8" "i16" "i32" "i64" "f16" "f32" "f64" "bool" "str"))
 
 (call function: (identifier) @function)
 (member function: (identifier) @function)
@@ -47,4 +47,4 @@
 
 (operator) @operator
 (punctuation) @punctuation.delimiter
-["(" ")" "[" "]" "{" "}"] @punctuation.bracket
+["(" ")" "[" "]" "{" ".{" "}"] @punctuation.bracket

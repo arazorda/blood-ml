@@ -103,6 +103,7 @@ def goes_on(src : str, s : Span) -> bool =
   if s.hi >= src.len() or s.lo >= s.hi then return false
   let b = src.byte(s.hi)
   if b == '(' or b == '[' or b == '?' then return true
+  if b == '{' then return src[s.lo..s.hi] == "."
   if b == '.' then return s.hi + 1 < src.len() and is_word_start(src.byte(s.hi + 1))
   b == ' ' and s.hi + 1 < src.len() and src.byte(s.hi + 1) == '{'
     and starts_upper(last_part(src[s.lo..s.hi].clone()))

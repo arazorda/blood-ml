@@ -94,7 +94,7 @@ pub fn Parser.at_kind(p: Parser, k: Tok) -> bool {
 
 /// Whether the next word is `where`, wherever its line starts: it can only belong to a `def` above.
 pub fn Parser.at_where(p: Parser) -> bool {
-    token_is(p, p.pos, "where")
+    token_is(p, p.pos, "where") && !p.next_is(":")
 }
 
 pub fn Parser.next_is(p: Parser, want: str) -> bool {

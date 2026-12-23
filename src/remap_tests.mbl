@@ -270,6 +270,10 @@ test "terse refusals are explained" =
     })
   assert private.message == "a record can't be built here, because not all of its fields are public"
 
+test "a name is as short as the file has it" =
+  let known : Vec Known = [Known { full = "m", short = "" }, Known { full = "m.two", short = "" }, Known { full = "m.x", short = "x" }]
+  assert ml_type(known, "m.two.Foo<m.Bar>") == "Foo Bar" and ml_type(known, "m.x.Baz") == "x.Baz"
+
 test "a guess is only passed on when it is close" =
   assert advice("Clock", ["std.sys.Clock"]) == "it may be the one you get with `import std.sys (Clock)`"
   assert advice("nope", ["std.perf.HwCounters.none"]) == "check the spelling, or import it: `import some.module (nope)`"
@@ -291,6 +295,9 @@ test "what a `quote`, a layer and named arguments can't do" =
   let said = [
     ("not_built_yet", "construct: quote", "a `quote` can't hold this yet"),
     ("privacy_violation", "Closed", "`Closed` is private to the module it is in"),
+    ("sealed_field_write", "zone", "`zone` is private to the module it is in"),
+    ("view_escapes", "the result borrows param 1, which its `from` does not name", "this borrows from a parameter that `from` doesn't name"),
+    ("type_mismatch", "expected `std.meta.Def`, found `std.meta.Expr`; a quoted method call's receiver must be a `$$` splice of a `std.meta.Def`", "a `quote` can't call a method on a value"),
     ("unsupported_type", "inferred struct literal .{ ... } (or labeled call argument): expected u64, not a struct; pass a plain positional argument", "this should be `u64`, not a record"),
     ("x", "`..` delegates to the outer `shop.Clock`: write `layer A: Clock needs { Clock }`", "`..` passes the rest on to the `Clock` outside, which this layer doesn't ask for"),
     ("x", "duplicate member `n`, first declared at byte 158", "`n` is here twice")

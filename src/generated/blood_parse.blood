@@ -15,6 +15,8 @@ pub struct BloodReader {
     priv taken: Vec<str> = []
     /// The letter for whatever a callback fails with.
     priv row: str = "e"
+    /// Whether a callback in this signature `fails E`, which makes the function's own `E` the same.
+    priv passes: bool = false
     /// What an `ensures` calls the result.
     priv answer: str = ""
     /// How many `f() catch { .. }` were read.
@@ -61,11 +63,10 @@ priv fn derive_last(src: str, toks: Vec<Token>) -> Vec<Token> {
         if toks[i].text(src) == "@" && toks[i + 1].text(src) == "derive" {
             let end = i + 2
             let depth: u64 = 0
-            while end < toks.len() {
+            while end < toks.len() && (depth > 0 || end == i + 2 && toks[end].text(src) == "(") {
                 if opens(toks[end].text(src)) { depth += 1 }
                 if closes(toks[end].text(src)) { depth -= 1 }
                 end += 1
-                if depth == 0 { break }
             }
             for k in i..end {
                 held.push(toks[k])
@@ -106,18 +107,18 @@ priv fn derive_last(src: str, toks: Vec<Token>) -> Vec<Token> {
 /// `T: ?Discard + Copy` for `T: Copy + ?Discard`, which is the same.
 priv fn discard_first(src: str, toks: Vec<Token>) -> Vec<Token> {
     let out: Vec<Token> = []
-    let colon: u64 = 0
+    let start: u64 = 0
     let i: u64 = 0
     while i < toks.len() {
         let s = toks[i].text(src)
-        if s == ":" { colon = out.len() }
-        if s != "+" || i + 2 >= toks.len() || toks[i + 1].text(src) != "?" || toks[i + 2].text(src) != "Discard" {
+        if s == ":" { start = out.len() + 1 }
+        if start == 0 || s != "+" || i + 2 >= toks.len() || toks[i + 1].text(src) != "?" || toks[i + 2].text(src) != "Discard" {
             out.push(toks[i])
             i += 1
             continue
         }
-        let rest = out[(colon + 1)..out.len()].to_vec()
-        out.truncate(colon + 1)
+        let rest = out[start..out.len()].to_vec()
+        out.truncate(start)
         for k in [i + 1, i + 2, i] {
             out.push(toks[k])
         }
@@ -241,14 +242,18 @@ priv fn unescaped(word: str) -> str {
 /// A name this definition makes up for itself. One that is a keyword here gets a `_`.
 pub fn BloodReader.own(mut p: BloodReader) -> Name fails { Diag } {
     let n = p.plain()?
-    if (is_reserved(n.text) && !p.words.any({ w => w.0 == n.text })) {
-        let other = "${n.text}_"
-        while p.src.contains(other) {
-            other.push("_")
-        }
-        p.words.push((n.text.clone(), other))
-    }
+    p.rename(n.text)
     Name { text: p.known_as(n.text), span: n.span }
+}
+
+/// Finds another name for `name` if it is a keyword here.
+pub fn BloodReader.rename(mut p: BloodReader, name: str) {
+    if (!is_reserved(name) || p.words.any({ w => w.0 == name })) { return }
+    let other = "${name}_"
+    while p.src.contains(other) {
+        other.push("_")
+    }
+    p.words.push((name.clone(), other))
 }
 
 /// What the local `name` is called here.
@@ -257,7 +262,7 @@ pub fn BloodReader.known_as(p: BloodReader, name: str) -> str {
         for (word, other) in p.words {
             if word == name { return other.clone() }
         }
-        if starts_upper(name) { p.letter(name) } else { name.clone() }
+        name.clone()
     }
 }
 
@@ -320,16 +325,20 @@ pub fn BloodReader.type_group(mut p: BloodReader) -> TypeId fails { Diag } {
 pub fn BloodReader.fn_rest(mut p: BloodReader, lo: u64, move params: Vec<FnInput>) -> TypeId fails { Diag } {
     p.expect("->")?
     let ret = p.ty()?
-    let from_ = p.from_()?
+    let from_ = p.from_(false)?
     let errors: Vec<TypeId> = if p.at("fails") { p.errors()? } else { [] }
     if errors.len() > 1 { fail p.beyond("a callback that fails in several ways", "give the errors one type") }
     p.ast.ty(p.span_from(lo), .Fn { plain: false, params, ret, from_, fails: errors })
 }
 
-/// `from { a, b }`, after what a function gives.
-pub fn BloodReader.from_(mut p: BloodReader) -> Option<Vec<Name>> fails { Diag } {
+/// `from { a, b }`, after what a function gives. Only a definition can do without the braces when there are
+/// `several`.
+pub fn BloodReader.from_(mut p: BloodReader, several: bool) -> Option<Vec<Name>> fails { Diag } {
     if !p.eat("from") { return .None }
     let names: Vec<Name> = if (p.eat("{")) { p.listed("}", { mut p => p.lent()? })? } else { [p.lent()?] }
+    while several && p.eat(",") {
+        names.push(p.lent()?)
+    }
     if (names.any({ n => n.text == "nothing" })) { fail p.beyond("something called `nothing` after `from`", "give it another name first") };
     .Some(names)
 }
@@ -351,7 +360,7 @@ priv fn BloodReader.plain_fn(mut p: BloodReader) -> TypeId fails { Diag } {
     })?
     let ret = p.ast.ty(p.span_from(lo), .Unit)
     if p.eat("->") { ret = p.ty()? } else { p.units += 1 }
-    let from_ = p.from_()?
+    let from_ = p.from_(false)?
     let errors = if p.at("fails") { p.errors()? } else { [] }
     if errors.len() > 1 { fail p.beyond("a callback that fails in several ways", "give the errors one type") }
     p.ast.ty(p.span_from(lo), .Fn { plain: true, params, ret, from_, fails: errors })
@@ -412,7 +421,7 @@ priv fn BloodReader.barred_type(mut p: BloodReader) -> TypeId fails { Diag } {
     if p.at("->") { return p.fn_rest(lo, move inputs)? }
     p.units += 1
     let ret = p.ast.ty(p.span_from(lo), .Unit)
-    let from_ = p.from_()?
+    let from_ = p.from_(false)?
     let errors = if p.at("fails") { p.errors()? } else { [] }
     p.ast.ty(p.span_from(lo), .Fn { plain: false, params: inputs, ret, from_, fails: errors })
 }
@@ -470,10 +479,12 @@ pub fn BloodReader.letter(p: BloodReader, name: str) -> str {
     name.clone()
 }
 
-/// What is after `fails`: `{ A, B }`, or `E` for whatever a callback fails with.
+/// What is after `fails`: `{ A, B }`, or `E` for whatever a callback fails with. In the braces an `E` is only
+/// that when some callback says so; otherwise it is a type of that name.
 pub fn BloodReader.errors(mut p: BloodReader) -> Vec<TypeId> fails { Diag } {
     p.expect("fails")?
-    if (p.eat("{")) { return p.listed("}", { mut p => p.error_type()? })? };
+    if (p.eat("{")) { return p.listed("}", { mut p => if p.passes { p.error_type()? } else { p.ty()? } })? }
+    if p.at("E") { p.passes = true };
     [p.error_type()?]
 }
 
@@ -676,7 +687,9 @@ pub fn BloodReader.expression(mut p: BloodReader) -> ExprId fails { Diag } {
 pub fn BloodReader.with_default(mut p: BloodReader) -> ExprId fails { Diag } {
     let lo = p.here().span.lo
     let value = p.infix(1)?
-    value = p.catching(lo, value)?
+    while (p.at_same("catch") && p.next_is("{")) {
+        value = p.catching(lo, value)?
+    }
     if !p.eat("??") { return value }
     let fallback = p.with_default()?
     p.ast.expr(p.span_from(lo), .Default { value, fallback })
@@ -684,7 +697,6 @@ pub fn BloodReader.with_default(mut p: BloodReader) -> ExprId fails { Diag } {
 
 /// `f() catch { .. }`, which passes on the failure of a plain call by itself.
 pub fn BloodReader.catching(mut p: BloodReader, lo: u64, value: ExprId) -> ExprId fails { Diag } {
-    if (!(p.at_same("catch") && p.next_is("{"))) { return value }
     let body = {
         if (p.ast.exprs[value.raw].kind is .Call { .. }) { p.ast.expr(p.span_from(lo), .Propagate { operand: value }) } else { value }
     }
@@ -738,6 +750,11 @@ pub fn BloodReader.prefix(mut p: BloodReader) -> ExprId fails { Diag } {
     let lo = p.here().span.lo
     if p.at("!") || p.at("-") || p.at("~") {
         let op = p.take()
+        if op == "-" && p.here().kind == .Number {
+            let span = p.here().span
+            let number = p.ast.expr(span, .Lit { text: p.take() })
+            return p.hung(lo, p.ast.expr(p.span_from(lo), .Unary { op, operand: number }))?
+        }
         let operand = p.prefix()?
         return p.ast.expr(p.span_from(lo), .Unary { op, operand })
     }
@@ -752,7 +769,13 @@ pub fn BloodReader.prefix(mut p: BloodReader) -> ExprId fails { Diag } {
 /// dot of a variant.
 pub fn BloodReader.postfix(mut p: BloodReader) -> ExprId fails { Diag } {
     let lo = p.here().span.lo
-    let left = p.primary()?
+    let first = p.primary()?
+    p.hung(lo, first)?
+}
+
+/// `first` and what is hung on it.
+priv fn BloodReader.hung(mut p: BloodReader, lo: u64, first: ExprId) -> ExprId fails { Diag } {
+    let left = first
     while true {
         if p.at(".") && p.next_is("$$") && !p.here().space_before {
             p.pos += 2
@@ -1031,7 +1054,7 @@ pub fn BloodReader.worded(mut p: BloodReader) -> ExprId fails { Diag } {
         _ => (),
     }
     let name = p.plain()?
-    let used = p.known_as(name.text)
+    let used = if starts_upper(name.text) && p.at(".") { p.letter(name.text) } else { p.known_as(name.text) }
     if used == name.text && is_reserved(used) {
         fail bad(name.span, "`${used}` is a keyword in blood-ml", "give it another name first")
     }

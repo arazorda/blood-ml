@@ -253,8 +253,14 @@ priv fn Parser.prefix(mut p: Parser) -> ExprId fails { Diag } {
     let lo = p.here().span.lo
     for op in ["-", "~"] {
         if p.eat(op) {
+            let number = if p.at_kind(.Number) { p.here_text() } else { "" }
             let operand = p.prefix()?
             let span = p.span_from(lo)
+            if (op == "-" && !number.is_empty() && !(p.ast.exprs[operand.raw].kind is .Lit { .. })) {
+                let at = p.ast.exprs[operand.raw].span
+                let rest = p.span_text(Span { lo: at.lo + number.len(), hi: at.hi })
+                fail bad(span, "this could be about `${number}` or `-${number}`", "write `(-${number})${rest}` or `-(${number}${rest})`")
+            }
             return p.ast.expr(span, .Unary { op: op.clone(), operand })
         }
     }

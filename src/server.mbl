@@ -413,7 +413,8 @@ pub def headline(src : str, at : u64) -> str =
     head.push(line)
     i = end + 1
   let shown = std.text.join(head, "\n")
-  if shown.trim().starts_with("def ") or shown.trim().starts_with("pub def ") then shown = before_body(shown)
+  let start = shown.trim().clone()
+  if start.starts_with("def ") or start.starts_with("pub def ") or start.starts_with("priv def ") then shown = before_body(shown)
   let out = "```mbl\n${shown.trim()}\n```"
   if not docs.is_empty() then out.push("\n\n${std.text.join(docs, "\n")}")
   out

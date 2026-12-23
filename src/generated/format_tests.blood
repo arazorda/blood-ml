@@ -87,5 +87,8 @@ test "lists that aren't a call's stand apart from the word before" {
     assert tidy("def f(b : B,...  xs:u32)->T from( a,b )=quote  $$x+$$( g(y) ).$$n(..$$zs,1)\n") == "def f(b : B, ...xs : u32) -> T from (a, b) = quote $$x + $$(g(y)).$$n(..$$zs, 1)\n"
     assert (tidy("def g(h:fn(a,b)->c)=.{ x=1 }\n") == "def g(h : fn (a, b) -> c) = .{ x = 1 }\n")
     assert tidy("test \"x\"(a:u64)=sql\"a\"\n") == "test \"x\" (a : u64) = sql\"a\"\n"
+    let calls = "def fn(x : A) -> u64 = g(from(1), fn(2), x.fn(3))\n\ntrait T\n  def all(x : A) -> u64 =\n    case x of\n      1 -> from(1)\n      _ -> f from\n"
+    assert tidy(calls) == calls
+    assert tidy("@inline test\"x\"(a:u64)=a\ntest\"y\"=b\n") == "@inline test\"x\" (a : u64) = a\ntest \"y\" = b\n"
     assert tidy("def f() = from(1)\n") == "def f() = from(1)\n"
 }

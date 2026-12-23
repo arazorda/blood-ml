@@ -386,7 +386,8 @@ pub fn Printer.expr(mut p: Printer, a: Ast, id: ExprId, least: u64, last: bool) 
         .Unary { op, operand } => {
             p.put(if op == "!" { "not " } else { op })
             if (op == "-" && (a.exprs[operand.raw].kind is .Unary { .. })) { p.put(" ") }
-            p.expr(a, operand, if op == "!" { 6 } else { 13 }, last)
+            let brackets = op == "-" && !(a.exprs[operand.raw].kind is .Lit { .. }) && starts_with_number(a, operand)
+            p.expr(a, operand, if brackets { 17 } else if op == "!" { 6 } else { 13 }, last)
         }
         .Binary { op, lhs, rhs } => p.binary(a, op, lhs, rhs, last),
         .Default { value, fallback } => {
@@ -728,6 +729,14 @@ priv fn Printer.source(mut p: Printer, a: Ast, over: Range) {
     }
 }
 
+priv fn starts_with_number(a: Ast, id: ExprId) -> bool {
+    match a.exprs[id.raw].kind {
+        .Lit { text } => is_digit(text.byte(0)),
+        .Call { callee: x, .. } | .Field { base: x, .. } | .Index { base: x, .. } | .Slice { base: x, .. } | .Propagate { operand: x } | .Applied { base: x, .. } => starts_with_number(a, x),
+        _ => false,
+    }
+}
+
 priv fn Printer.binary(mut p: Printer, a: Ast, op: str, lhs: ExprId, rhs: ExprId, last: bool) {
     let power = ml_power(op)
     let bits = power > 6 && power < 11
@@ -738,8 +747,13 @@ priv fn Printer.binary(mut p: Printer, a: Ast, op: str, lhs: ExprId, rhs: ExprId
     }
     let mixed = power == 12 && (a.exprs[lhs.raw].kind is .Binary { op: inner, .. }) && ml_power(inner) == 12 && (op != "*" || inner != "*")
     p.expr(a, lhs, if bits || mixed { 13 } else if power == 5 { 6 } else { power }, false)
-    if p.flat || !(op is "&&" | "||") { p.put(" ${word} ") } else {
-        p.trailing(a.exprs[lhs.raw].span.hi)
+    let (above, below) = (a.exprs[lhs.raw].span.hi, a.exprs[rhs.raw].span.lo)
+    let noted = p.next < p.notes.len() && p.notes[p.next].at >= above && p.notes[p.next].at < below
+    if p.flat || !noted && !(op is "&&" | "||") { p.put(" ${word} ") } else {
+        if noted && !p.src[above..p.notes[p.next].at].contains("\n") {
+            p.put(" ")
+            p.put_note()
+        }
         p.depth += 1
         p.opening = true
         p.begin(a.exprs[rhs.raw].span.lo)

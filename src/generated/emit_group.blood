@@ -27,7 +27,7 @@ pub fn Emitter.group(mut o: Emitter, a: Ast, it: Item) {
                     o.errors.push(bad(a.types[m.sig.needs_[0].raw].span, "a trait's functions can't need a service", "make this a `service`"))
                 }
             }
-            o.members(a, members, [], false, Around { vars: params.clone(), given_: asked.given_.clone(), linear_vars: asked.linear_vars.clone() }, name.text)
+            o.members(a, members, [], .None, Around { vars: params.clone(), given_: asked.given_.clone(), linear_vars: asked.linear_vars.clone() }, name.text)
             o.mark(lo, name.span)
         }
         .Impl { derived, trait_, for_, forall_, given_, linear_vars, members } => {
@@ -35,6 +35,7 @@ pub fn Emitter.group(mut o: Emitter, a: Ast, it: Item) {
             type_vars(a, trait_, forall_, .None, mut vars)
             type_vars(a, for_, forall_, .None, mut vars)
             o.check_given(a, vars, given_)
+            o.check_linear(vars, linear_vars, a.types[trait_.raw].span)
             o.put(if derived { "@derive impl" } else if it.public { "impl" } else { "priv impl" })
             o.generics(a, vars, given_, linear_vars)
             o.put(" ")
@@ -47,7 +48,7 @@ pub fn Emitter.group(mut o: Emitter, a: Ast, it: Item) {
                 return
             }
             let owner = if (a.types[for_.raw].kind is .Path { name, .. }) { name.clone() } else { "impl" }
-            o.members(a, members, [], false, Around { vars, given_: given_.clone(), linear_vars: linear_vars.clone(), self_ty: .Some(for_) }, owner)
+            o.members(a, members, [], .None, Around { vars, given_: given_.clone(), linear_vars: linear_vars.clone(), self_ty: .Some(for_) }, owner)
             o.mark(lo, a.types[trait_.raw].span)
         }
         .Service { name, shareable, extern_, fallback, members, deriving_ } => {
@@ -60,8 +61,11 @@ pub fn Emitter.group(mut o: Emitter, a: Ast, it: Item) {
             }
             for m in members {
                 o.check_promise(a, m.sig, "service")
+                if extern_ && (m.body is .None) && m.attrs.is_empty() {
+                    o.errors.push(bad(m.sig.name.span, "`${m.sig.name.text}` doesn't say what it is called in C", "add ` = \"${m.sig.name.text}\"`"))
+                }
             }
-            o.members(a, members, [], false, Around { extern_ }, name.text)
+            o.members(a, members, [], .None, Around { extern_ }, name.text)
             o.mark(lo, name.span)
         }
         .Layer { name, params, provides, needs_, fails_, steps, members, rest } => {
@@ -91,6 +95,16 @@ pub fn Emitter.group(mut o: Emitter, a: Ast, it: Item) {
     }
 }
 
+/// Puts the names of a `let` in scope.
+priv fn Emitter.bind_let(mut o: Emitter, a: Ast, step: ExprId) {
+    let .Let { pat, .. } = a.exprs[step.raw].kind else { return }
+    let names: Vec<str> = []
+    pat_names(a, pat, mut names)
+    for n in names {
+        o.bind(n)
+    }
+}
+
 /// Blood wants the errors of a `place`'s functions by name.
 priv fn Emitter.check_promise(mut o: Emitter, a: Ast, sig: Signature, place: str) {
     for id in sig.fails_ {
@@ -108,8 +122,8 @@ priv fn Emitter.path_name(mut o: Emitter, name: Name) {
 
 /// `{ .. }` round a group: its functions, a layer's `steps` between them, and the `..` of one that passes
 /// the `rest` on. `owner` begins their helpers' names.
-priv fn Emitter.members(mut o: Emitter, a: Ast, members: Vec<Member>, steps: Vec<LayerStep>, rest: bool, around: Around, owner: str) {
-    if members.is_empty() && steps.is_empty() && !rest {
+priv fn Emitter.members(mut o: Emitter, a: Ast, members: Vec<Member>, steps: Vec<LayerStep>, rest: Option<Span>, around: Around, owner: str) {
+    if members.is_empty() && steps.is_empty() && (rest is .None) {
         o.put(" {}")
         return
     }
@@ -134,14 +148,21 @@ priv fn Emitter.members(mut o: Emitter, a: Ast, members: Vec<Member>, steps: Vec
         o.attrs(a, m.attrs)
         if m.private { o.put("priv ") }
         let lo = o.text.len()
+        let mark = o.r#scope.len()
+        for s in steps {
+            if s.after > i { o.bind_let(a, s.step) }
+        }
         o.define(a, m.sig, m.body, m.helpers, around, "${owner}.${m.sig.name.text}")
+        o.r#scope.truncate(mark)
         o.mark(lo, m.sig.name.span)
         if (m.body is .None) && i + 1 < members.len() && !members[i + 1].attrs.is_empty() { o.put(";") }
     }
-    if rest {
+    if rest is .Some(at) {
         if !members.is_empty() { o.put("\n") }
         o.line()
+        let lo = o.text.len()
         o.put("..")
+        o.mark(lo, at)
     }
     o.depth -= 1
     o.line()

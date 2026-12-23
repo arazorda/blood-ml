@@ -45,6 +45,10 @@
           "named": true
         },
         {
+          "type": "lent",
+          "named": true
+        },
+        {
           "type": "list",
           "named": true
         },
@@ -148,6 +152,10 @@
         },
         {
           "type": "keyword",
+          "named": true
+        },
+        {
+          "type": "lent",
           "named": true
         },
         {
@@ -318,6 +326,10 @@
           "named": true
         },
         {
+          "type": "lent",
+          "named": true
+        },
+        {
           "type": "list",
           "named": true
         },
@@ -410,6 +422,10 @@
         },
         {
           "type": "keyword",
+          "named": true
+        },
+        {
+          "type": "lent",
           "named": true
         },
         {
@@ -560,6 +576,10 @@
           "named": true
         },
         {
+          "type": "lent",
+          "named": true
+        },
+        {
           "type": "list",
           "named": true
         },
@@ -681,6 +701,10 @@
         },
         {
           "type": "keyword",
+          "named": true
+        },
+        {
+          "type": "lent",
           "named": true
         },
         {
@@ -849,6 +873,10 @@
         },
         {
           "type": "keyword",
+          "named": true
+        },
+        {
+          "type": "lent",
           "named": true
         },
         {

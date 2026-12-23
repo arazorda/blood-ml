@@ -109,6 +109,7 @@ priv fn words_of(src: str, braces: bool) -> Vec<Word> fails { Diag } {
 priv fn blood_words(src: str, written: Vec<Token>, braces: bool) -> Vec<Word> {
     let toks = types_last(src, written, true)
     let out: Vec<Word> = []
+    let passes = false
     let i: u64 = 1
     while i < toks.len() && !toks[i].line_start && (toks[i].kind == .Word || toks[i].text(src) == ".") {
         i += 1
@@ -118,6 +119,12 @@ priv fn blood_words(src: str, written: Vec<Token>, braces: bool) -> Vec<Word> {
         let s = t.text(src)
         if (t.kind == .End || (s is "," | ";" | "::") || s == "pub" && toks[k + 1].kind == .Word || !braces && (s is "{" | "}")) { continue }
         if t.kind == .Text { s = canonical(s) }
+        if s == "fn" && toks[k + 1].kind == .Word { passes = false }
+        if s == "fails" {
+            let bare = toks[k + 1].text(src) == "E"
+            if bare { passes = true }
+            if (bare || passes && toks[k + 1].text(src) == "{" && toks[k + 2].text(src) == "E" && toks[k + 3].text(src) == "}") { s = "fails with" }
+        }
         out.push(Word { text: unescaped(s), at: t.span, soft: s is "(" | ")" })
     }
     out
@@ -126,6 +133,7 @@ priv fn blood_words(src: str, written: Vec<Token>, braces: bool) -> Vec<Word> {
 /// A string without what can be written in two ways: `$x` and `${x}`, a line break and `\n`, and a dollar
 /// that stands for itself, which is `@@` here. In its holes brackets don't count.
 priv fn canonical(s: str) -> str {
+    if !s.starts_with("\"") { return s.clone() }
     let whole = s.replace("r#", "").replace("$$$$", "@@").replace("\n", "\\n")
     let out = ""
     let open_: Vec<u64> = []
@@ -138,7 +146,14 @@ priv fn canonical(s: str) -> str {
             if (b == '{') { open_[open_.len() - 1] += 1 } else if b == '}' && depth > 1 { open_[open_.len() - 1] -= 1 } else if b == '}' {
                 out.push("}")
                 open_.truncate(open_.len() - 1)
-            } else if !(b is '_' | '(' | ')' | ' ' | ';' | ',') {
+            } else if is_word_byte(b) {
+                let word = word_at(whole, i)
+                out.push(without_tail(word))
+                next = i + word.len()
+            } else if b == '\'' && character_end(whole, i, whole.len()) > 0 {
+                next = character_end(whole, i, whole.len())
+                out.push(whole[i..next])
+            } else if !(b is '(' | ')' | ' ' | ';' | ',') {
                 if b == '"' { open_.push(0) }
                 out.push(whole[i..next])
             }
@@ -148,7 +163,7 @@ priv fn canonical(s: str) -> str {
             next += 1
         } else if b == '$' && next < whole.len() && is_word_start(whole.byte(next)) {
             let word = word_at(whole, next)
-            out.push("{${word.replace("_", "")}}")
+            out.push("{${without_tail(word)}}")
             next += word.len()
         } else if b == '$' { out.push("@@") } else {
             if b == '\\' && next < whole.len() { next += char_size(whole.byte(next)) }
@@ -158,6 +173,15 @@ priv fn canonical(s: str) -> str {
         i = next
     }
     out
+}
+
+/// `word` without the `_` that a keyword gets here.
+priv fn without_tail(word: str) -> str {
+    let end = word.len()
+    while end > 0 && word.byte(end - 1) == '_' {
+        end -= 1
+    }
+    word[0..end].clone()
 }
 
 /// How many bytes the character has that begins with `b`.

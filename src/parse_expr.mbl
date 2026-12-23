@@ -247,8 +247,13 @@ def Parser.prefix(mut p : Parser) -> ExprId
   let lo = p.here().span.lo
   for op in ["-", "~"]
     if p.eat(op) then
+      let number = if p.at_kind(.Number) then p.here_text() else ""
       let operand = p.prefix()?
       let span = p.span_from(lo)
+      if op == "-" and not number.is_empty() and not (p.ast.exprs[operand.raw].kind is .Lit { .. }) then
+        let at = p.ast.exprs[operand.raw].span
+        let rest = p.span_text(Span { lo = at.lo + number.len(), hi = at.hi })
+        fail bad(span, "this could be about `$number` or `-$number`", "write `(-$number)$rest` or `-($number$rest)`")
       return p.ast.expr(span, .Unary { op = op.clone(), operand })
   if p.eat("move") then
     let operand = p.applied()?

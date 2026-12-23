@@ -61,6 +61,8 @@ pub struct Emitter {
     pub in_rule: bool = false
     /// Inside a `quote`, whose code is only written down here.
     pub in_quote: bool = false
+    /// What is in scope round that `quote`, for its splices.
+    pub host: Vec<Bound> = []
     /// The modules in which code was left out for a mistake.
     pub gaps: Vec<str> = []
     /// Imported names and the full paths they stand for.
@@ -155,6 +157,7 @@ pub fn emit(m: Module, file: str, mut names: Names) -> Emitted {
         if (it.kind is .Section { name, imports }) {
             o.put("\n")
             o.section(m, i + 1, name.text, imports)
+            known.push(Known { full: name.text.clone(), short: "" })
             for x in imports {
                 known.push(Known { full: x.path.clone(), short: x.alias.text.clone() })
             }
@@ -283,6 +286,17 @@ pub fn Emitter.note(mut o: Emitter, name: str, span: Span) {
             o.errors.push(bad(span, "`${name}` must be the last thing its loop does", "nothing may happen after a `${name}(..)`; carry the work in the loop's values instead"))
         }
         _ => (),
+    }
+}
+
+/// Refuses `name` in a `quote` when only the code that builds the `quote` knows it.
+priv fn Emitter.unspliced(mut o: Emitter, name: str, span: Span) {
+    if !o.in_quote || (o.lookup(name) is .Some(_)) || o.defines(name) || o.alias_of(name) { return }
+    for b in o.host {
+        if b.name == name {
+            o.errors.push(bad(span, "the code in this `quote` can't see `${name}`, which belongs to the code building it", "write `$$${name}` to put its value here"))
+            return
+        }
     }
 }
 
@@ -509,19 +523,19 @@ priv fn Emitter.operand(mut o: Emitter, a: Ast, id: ExprId) {
     o.mark(lo, e.span)
 }
 
+/// `id` where a `(`, `{` or `.` follows it, so that `Vec.new @u64` can only be the thing used at a type.
+priv fn Emitter.used_at(mut o: Emitter, a: Ast, id: ExprId) {
+    let .Applied { base, types } = a.exprs[id.raw].kind else { return o.operand(a, id) }
+    let lo = o.text.len()
+    o.operand(a, base)
+    o.put(if o.in_quote { "::<" } else { "<" })
+    o.types(a, types)
+    o.put(">")
+    o.mark(lo, a.exprs[id.raw].span)
+}
+
 /// One side of an operator: brackets unless `id` binds at least as tightly as `least`.
 priv fn Emitter.side(mut o: Emitter, a: Ast, id: ExprId, least: u64) {
-    if ((a.exprs[id.raw].kind is .Applied { base, types }) && !o.in_quote) {
-        if ((a.exprs[base.raw].kind is .Field { base: owner, name }) && starts_upper(name)) {
-            let lo = o.text.len()
-            o.operand(a, owner)
-            o.put("<")
-            o.types(a, types)
-            o.put(">.${escaped(name)}")
-            o.mark(lo, a.exprs[id.raw].span)
-            return
-        }
-    }
     match a.exprs[id.raw].kind {
         .Binary { op, .. } if tightness(op) >= least && tightness(op) < BITS && least < BITS => o.expr(a, id),
         .Unary { .. } => o.expr(a, id),
@@ -576,7 +590,7 @@ priv fn Emitter.call(mut o: Emitter, a: Ast, id: ExprId, first: Option<Arg>, arg
     }
     let path = dotted(a, id)
     if o.newtype_path(path) is .None {
-        o.operand(a, id)
+        o.used_at(a, id)
         o.args(a, [], first, args)
         return
     }
@@ -660,7 +674,7 @@ pub fn Emitter.args(mut o: Emitter, a: Ast, before: Vec<str>, first: Option<Arg>
         some = true
     }
     let named = args.any({ x => a.exprs[x.value.raw].kind is .Labelled { .. } })
-    let behind = named && (a.exprs[args[args.len() - 1].value.raw].kind is .Lambda { .. })
+    let behind = named && o.as_lambda(a, args[args.len() - 1].value)
     for i in 0..args.len() {
         if behind && i + 1 == args.len() { break }
         if some { o.put(", ") }
@@ -674,6 +688,21 @@ pub fn Emitter.args(mut o: Emitter, a: Ast, before: Vec<str>, first: Option<Arg>
     }
 }
 
+/// Whether `id` is a lambda once it is Blood: one as written, a helper or a newtype.
+priv fn Emitter.as_lambda(o: Emitter, a: Ast, id: ExprId) -> bool {
+    (a.exprs[id.raw].kind is .Lambda { .. }) || (o.helper_at(a, id) is .Some(_)) || (o.newtype_path(dotted(a, id)) is .Some(_))
+}
+
+/// `id` where a value goes. A newtype there is the function that wraps one.
+priv fn Emitter.value(mut o: Emitter, a: Ast, id: ExprId) {
+    let path = dotted(a, id)
+    if (o.helper_at(a, id) is .None) && (o.newtype_path(path) is .Some(_)) {
+        let lo = o.text.len()
+        o.put("{ raw => ${o.type_path(path)} { raw } }")
+        o.mark(lo, a.exprs[id.raw].span)
+    } else { o.expr(a, id) }
+}
+
 /// A helper or newtype handed over by name becomes a lambda: neither is a function Blood knows.
 priv fn Emitter.arg(mut o: Emitter, a: Ast, x: Arg) {
     let span = a.exprs[x.value.raw].span
@@ -682,14 +711,9 @@ priv fn Emitter.arg(mut o: Emitter, a: Ast, x: Arg) {
         o.helper_lambda(a, k, span)
         return
     }
-    let path = dotted(a, x.value)
-    if o.newtype_path(path) is .Some(_) {
-        o.put("{ raw => ${o.type_path(path)} { raw } }")
-        return
-    }
     if x.access is .Mut { o.touch(a, x.value) }
     o.put(access_word(x.access))
-    o.expr(a, x.value)
+    o.value(a, x.value)
 }
 
 /// `value |> f(rest)` is `f(value, rest)`; a `?` on the right stays outside the call.
@@ -723,12 +747,13 @@ pub fn Emitter.expr(mut o: Emitter, a: Ast, id: ExprId) {
                 o.kept_helper(a, k, e.span)
                 return
             }
+            o.unspliced(name, e.span)
             o.note(name, e.span)
             o.put(o.resolved(name))
         }
         .Variant { name } => o.put(".${escaped(name)}"),
         .Field { base, name } => {
-            o.operand(a, base)
+            o.used_at(a, base)
             o.put(".${escaped(name)}")
         }
         .Call { callee, args } => o.call(a, callee, .None, args),
@@ -743,7 +768,10 @@ pub fn Emitter.expr(mut o: Emitter, a: Ast, id: ExprId) {
             o.put("[")
             if from is .Some(x) { o.operand(a, x) }
             o.put("..")
+            let bare = (from is .None) && (to is .Some(x)) && (a.exprs[x.raw].kind is .Splice { .. })
+            if bare { o.put("(") }
             if to is .Some(x) { o.operand(a, x) }
+            if bare { o.put(")") }
             o.put("]")
         }
         .Construct { head, fields, rest } => o.construct(a, head, fields, rest),
@@ -751,7 +779,7 @@ pub fn Emitter.expr(mut o: Emitter, a: Ast, id: ExprId) {
             o.put("[")
             for i in 0..items.len() {
                 if i > 0 { o.put(", ") }
-                o.expr(a, items[i])
+                o.value(a, items[i])
             }
             o.put("]")
         }
@@ -759,20 +787,27 @@ pub fn Emitter.expr(mut o: Emitter, a: Ast, id: ExprId) {
             o.put("(")
             for i in 0..items.len() {
                 if i > 0 { o.put(", ") }
-                o.expr(a, items[i])
+                o.value(a, items[i])
             }
             o.put(")")
         }
         .Each { source, keep } => o.each(a, source, keep),
         .Applied { base, types } => {
-            o.operand(a, base)
-            o.put(if o.in_quote { "::<" } else { "<" })
-            o.types(a, types)
-            o.put(">")
+            if ((a.exprs[base.raw].kind is .Field { base: owner, name }) && starts_upper(name) && starts_upper(last_part(dotted(a, owner)))) {
+                o.operand(a, owner)
+                o.put("<")
+                o.types(a, types)
+                o.put(">.${escaped(name)}")
+            } else { o.used_at(a, id) }
         }
         .Unary { op, operand } => {
             o.put(op)
+            let at = o.text.len()
             o.operand(a, operand)
+            if (op == "-" && !(a.exprs[operand.raw].kind is .Lit { .. }) && at < o.text.len() && is_digit(o.text.byte(at))) {
+                o.insert(at, "(")
+                o.put(")")
+            }
         }
         .Binary { op, lhs, rhs } => {
             let p = tightness(op)
@@ -826,7 +861,7 @@ pub fn Emitter.expr(mut o: Emitter, a: Ast, id: ExprId) {
                 o.ty(a, t)
             }
             o.put(" = ")
-            o.expr(a, value)
+            o.value(a, value)
             if otherwise is .Some(x) {
                 o.put(" else ")
                 o.braces(a, x)
@@ -1009,9 +1044,11 @@ pub fn Emitter.expr(mut o: Emitter, a: Ast, id: ExprId) {
             if o.lookup("b") == .Some(.Outer) && !o.changed.contains("b") { o.changed.push("b") }
             o.put("quote ")
             let outer = std.mem.replace(mut o.in_quote, true)
+            let around = std.mem.replace(mut o.host, std.mem.take(mut o.r#scope))
             o.frames.push(.Steps)
-            o.braces(a, body)
+            o.body(a, body, .None, a.exprs[body.raw].kind is .Splices { .. })
             o.leave()
+            o.r#scope = std.mem.replace(mut o.host, around)
             o.in_quote = outer
         }
         .Splice { value } => o.splice(a, value, false),
@@ -1035,11 +1072,13 @@ pub fn Emitter.expr(mut o: Emitter, a: Ast, id: ExprId) {
 /// `$x`, or `$(..)` for anything longer and wherever a `<` could follow a name.
 priv fn Emitter.splice(mut o: Emitter, a: Ast, value: ExprId, bracketed: bool) {
     let outer = std.mem.replace(mut o.in_quote, false)
+    let quoted = if outer { std.mem.replace(mut o.r#scope, std.mem.take(mut o.host)) } else { [] }
     let e = a.exprs[value.raw]
-    let short = !bracketed && (e.kind is .Name { name }) && o.resolved(name) == name
+    let short = !bracketed && (e.kind is .Name { name }) && o.resolved(name) == name && (o.helper_at(a, value) is .None)
     o.put(if short { "$$" } else { "$$(" })
     o.expr(a, value)
     if !short { o.put(")") }
+    if outer { o.host = std.mem.replace(mut o.r#scope, move quoted) }
     o.in_quote = outer
 }
 
@@ -1146,6 +1185,7 @@ priv fn Emitter.string(mut o: Emitter, a: Ast, parts: Vec<StrPart>, block: bool,
         match part {
             .Text { raw } => o.put(raw),
             .Name { name } => {
+                o.unspliced(name, at)
                 o.note(name, at)
                 o.put("$${")
                 o.put(o.resolved(name))
@@ -1162,7 +1202,7 @@ priv fn Emitter.string(mut o: Emitter, a: Ast, parts: Vec<StrPart>, block: bool,
 }
 
 priv fn Emitter.construct(mut o: Emitter, a: Ast, head: ExprId, fields: Vec<FieldInit>, rest: Option<ExprId>) {
-    o.expr(a, head)
+    o.used_at(a, head)
     o.put(if ((a.exprs[head.raw].kind is .Variant { name }) && name.is_empty()) { "{" } else { " {" })
     let some = false
     for f in fields {
@@ -1171,8 +1211,11 @@ priv fn Emitter.construct(mut o: Emitter, a: Ast, head: ExprId, fields: Vec<Fiel
         o.named(f.name)
         if f.value is .Some(v) {
             o.put(": ")
-            o.expr(a, v)
-        } else { o.note(f.name.text, f.name.span) }
+            o.value(a, v)
+        } else {
+            o.unspliced(f.name.text, f.name.span)
+            o.note(f.name.text, f.name.span)
+        }
     }
     if rest is .Some(r) {
         o.put(if some { ", " } else { " " })

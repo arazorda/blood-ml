@@ -109,6 +109,7 @@ priv fn goes_on(src: str, s: Span) -> bool {
     if s.hi >= src.len() || s.lo >= s.hi { return false }
     let b = src.byte(s.hi)
     if b == '(' || b == '[' || b == '?' { return true }
+    if (b == '{') { return src[s.lo..s.hi] == "." }
     if b == '.' { return s.hi + 1 < src.len() && is_word_start(src.byte(s.hi + 1)) }
     b == ' ' && s.hi + 1 < src.len() && src.byte(s.hi + 1) == '{' && starts_upper(last_part(src[s.lo..s.hi].clone()))
 }

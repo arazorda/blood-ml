@@ -9,7 +9,7 @@ module.exports = grammar({
   rules: {
     source: $ => repeat($._item),
 
-    _item: $ => choice($.definition, $.module, $.import, $.test, $.lent, $._token),
+    _item: $ => choice($.definition, $.module, $.import, $.test, $._token),
 
     module: $ => prec(2, seq('module', $.path)),
     import: $ => prec.right(2, seq('import', $.path, optional(choice(seq('as', $.identifier), $.names)))),
@@ -21,14 +21,15 @@ module.exports = grammar({
       field('name', $.name),
       optional($.parameters),
     )),
-    // After the first dot any word can be a name, and so can a member's before its brackets.
-    name: $ => prec.right(seq(choice($.identifier, $.type, alias($.keyword, $.identifier)), repeat(seq(token.immediate('.'), choice($.identifier, $.type))))),
+    // Any word can name a member, before its brackets or after a dot.
+    name: $ => prec.right(seq($._any, repeat(seq(token.immediate('.'), $._any)))),
+    _any: $ => choice($._word, $.type, alias($.keyword, $.identifier)),
     path: $ => prec.right(seq(choice($.identifier, $.type), repeat(seq(token.immediate('.'), choice($.identifier, $.type))))),
 
     parameters: $ => seq(token.immediate('('), repeat(choice($.parameter, $._token)), ')'),
     parameter: $ => prec(1, seq($._word, choice(',', ':'))),
 
-    // `from s`, `from (a, b)` and `from nothing`, after a type.
+    // `from s`, `from (a, b)` and `from nothing`, after a type, which may be in brackets.
     lent: $ => prec.right(3, seq('from', choice($.identifier, alias($._apart, $.group)))),
     _apart: $ => seq('(', repeat($._token), ')'),
 
@@ -39,7 +40,7 @@ module.exports = grammar({
     _token: $ => choice(
       $.keyword, $.splice, $.call, $.member, $.variant, $.group, $.list, $.braces,
       $.string, $.text, $.raw, $.attribute, $.character, $.number, $.boolean, $.self,
-      $.type, $._word, $.operator, $.punctuation, $.stray,
+      $.type, $._word, $.lent, $.operator, $.punctuation, $.stray,
     ),
     group: $ => seq(choice('(', token.immediate('(')), repeat($._token), ')'),
     list: $ => seq(choice('[', token.immediate('[')), repeat($._token), ']'),
@@ -48,7 +49,7 @@ module.exports = grammar({
 
     call: $ => prec(2, seq(field('function', $._word), alias(token.immediate('('), '('), repeat($._token), ')')),
     member: $ => prec.right(1, seq(token.immediate('.'), choice(
-      seq(field('function', $._word), alias(token.immediate('('), '('), repeat($._token), ')'),
+      seq(field('function', choice($._word, alias($.keyword, $.identifier))), alias(token.immediate('('), '('), repeat($._token), ')'),
       field('name', choice($._word, $.type, $.number, alias($.keyword, $.identifier))),
       $.splice,
       seq('$', $.group),
