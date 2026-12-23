@@ -1,0 +1,188 @@
+--- Warnings and edits for the text the editor actually has open.
+module blood_ml
+
+import std.json (Value)
+import std.sys (Process, Fs)
+
+record Warning
+  path  : str
+  diag  : Diag
+  level : u64 = 2
+
+def lint_words(s : str) -> str =
+  s.replace("@derive(Copy)", "deriving Copy").replace("`struct`", "`record`").replace("`enum`", "`data`")
+
+--- Blood sometimes reports the whole definition with a null span. Match only a full name
+--- belonging to this project. Never read a path supplied by a diagnostic.
+def lint_warning(k : Checked, hand : Vec str, v : Value) -> Option Warning =
+  let file = text_at(v, "span.file")
+  let symbol = text_at(v, "symbol")
+  let lo = number_at(v, "span.byte_lo")
+  let hi = number_at(v, "span.byte_hi")
+  let message = text_at(v, "message")
+  if message.is_empty() or hi < lo then return .None
+  let warning = Warning {
+    path = file.clone(),
+    level = if text_at(v, "severity") == "Advice" then 3 else 2,
+    diag = bad(Span { lo, hi }, message, text_at(v, "fix"))
+  }
+  if hand.contains(file) then return .Some(warning)
+  for d in k.drafts
+    let m = d.made
+    if not file.is_empty() and file != m.to_ then continue
+    let at : Option Span = if file.is_empty() then .None else source_of(m, lo, hi)
+    if at is .None then
+      for n in m.defs
+        if n.text == symbol then at = .Some(n.span)
+    if at is .Some(span) then
+      warning.path = m.from_.clone()
+      warning.diag = bad(span, lint_words(message), lint_words(warning.diag.help))
+      return .Some(warning)
+  .None
+
+--- A whole-definition lint in a hand-written file has no span either. Read top-level
+--- names once, using Blood tokens so that strings and comments cannot supply a match.
+def hand_names(root : str, files : Vec str) -> Map str (str, Span)
+  needs Fs =
+  let names : Map str (str, Span) = Map.new()
+  for file in files
+    let src = Fs.read_text("$root/$file") ?? continue
+    let tokens = case try lex_blood(src) of
+      .Ok(lexed) -> lexed.tokens
+      .Err(_)    -> continue
+    let home = ""
+    let depth : u64 = 0
+    for i in 0..tokens.len() - 1
+      let word = tokens[i].text(src)
+      if opens(word) then depth += 1
+      if closes(word) and depth > 0 then depth -= 1
+      if depth > 0 or tokens[i + 1].kind != .Word then continue
+      if word == "namespace" then home = path_at(src, tokens, i + 1).0
+      if word is ("struct" | "enum" | "fn" | "const" | "type" | "trait" | "layer" | "service" | "bundle") then
+        let (name, end) = path_at(src, tokens, i + 1)
+        names.insert("$home.$name", (file.clone(), Span { lo = tokens[i + 1].span.lo, hi = tokens[end - 1].span.hi }))
+  names
+
+def warnings(k : Checked, hand : Vec str) -> Vec Warning
+  needs Fs, Process =
+  let out : Vec Warning = []
+  for i in 0..k.drafts.len()
+    let m = k.drafts[i].made
+    let ix = k.index[i]
+    for imp in ix.imports
+      let n = imp.alias
+      let used = false
+      for l in m.links
+        if l.name != n.text or l.at == n.span or ix.home(l.at.lo) != ix.home(n.span.lo) then continue
+        if l.to_ is .Far(path) and path == imp.path then used = true
+      if not used and not m.src.contains("@${n.text}.") then
+        out.push(Warning { path = m.from_.clone(), diag = bad(n.span, "unused import `${n.text}`", "") })
+  let result = query(k, ["lint", "--json"]) ?? return out
+  let list = result.get_view("diagnostics") ?? return out
+  if list.len() == 0 then return out
+  let names = hand_names(k.project.root, hand)
+  for i in 0..list.len()
+    let item = list.at(i) ?? continue
+    if lint_warning(k, hand, item) is .Some(w) then out.push(w)
+    else if text_at(item, "span.file").is_empty() and names.get_cloned(text_at(item, "symbol")) is .Some((path, span)) then
+      let level : u64 = if text_at(item, "severity") == "Advice" then 3 else 2
+      out.push(Warning { path, level, diag = bad(span, text_at(item, "message"), text_at(item, "fix")) })
+  out
+
+def diagnostic(src : str, d : Diag, bytes : bool, level : u64, extra : str) -> str =
+  let help = if d.help.is_empty() then "" else "\n${d.help}"
+  "{\"range\":${range_json(src, visible_span(src, d.span), bytes)},\"severity\":$level,\"source\":\"blood-ml\",\"message\":${std.json.encode("${d.message}$help")}$extra}"
+
+def related(s : Server, root : str, d : Diag, drafts : Vec Draft) -> str =
+  if not d.message.contains("already defined, at ") and not d.message.contains("same name as ") then return ""
+  for draft in drafts
+    let m = draft.made
+    let mark = "at ${m.from_}:"
+    let lo = (d.message.find(mark) ?? continue) + mark.len()
+    let place = d.message[lo..d.message.len()].clone()
+    let parts = place.split(":")
+    let line = std.num.parse_u64(parts[0]) ?? continue
+    let col = if parts.len() > 1 then std.num.parse_u64(parts[1]) ?? 1 else 1
+    if line == 0 or col == 0 then continue
+    let at = offset_of(m.src, line - 1, 0)
+    for n in m.defs
+      if place_of(m.src, n.span.lo).line == line then at = n.span.lo
+    let span = visible_span(m.src, Span { lo = at, hi = word_end(m.src, at, m.src.len()) })
+    let loc = location(s.address("$root/${m.from_}"), m.src, span, s.bytes)
+    return ",\"relatedInformation\":[{\"location\":$loc,\"message\":\"First declared here\"}]"
+  ""
+
+def fix(src : str, d : Diag) -> Option (str, Span, str) =
+  let span = d.span
+  let wrote = piece(src, span)
+  if d.message.starts_with("blood-ml spells") then
+    if wrote == "&&" then return .Some(("Write and", span, " and "))
+    if wrote == "||" then return .Some(("Write or", span, " or "))
+    if wrote == "!" then return .Some(("Write not", span, "not "))
+  if wrote == "Clone" and d.message == "`Clone` can't be derived" then
+    let start = line_start(src, span.lo)
+    let end = line_end(src, span.hi)
+    let before = src[start..span.lo].trim()
+    let after = src[span.hi..end].trim()
+    if before == "deriving" and after.is_empty() then
+      return .Some(("Remove deriving Clone", Span { lo = start, hi = std.num.min(end + 1, src.len()) }, ""))
+    if before.ends_with(",") then
+      let comma = src[start..span.lo].rfind(",") ?? return .None
+      return .Some(("Remove Clone", Span { lo = start + comma, hi = span.hi }, ""))
+    if after.starts_with(",") then
+      let comma = src[span.hi..end].find(",") ?? return .None
+      return .Some(("Remove Clone", Span { lo = span.lo, hi = span.hi + comma + 1 }, ""))
+  if wrote == "mut" and d.help == "delete this `mut`" then
+    let hi = span.hi
+    while hi < src.len() and src.byte(hi) == ' '
+      hi += 1
+    return .Some(("Remove mut", Span { lo = span.lo, hi }, ""))
+  if d.help.starts_with("add `?` to pass") and wrote.ends_with(")") then
+    return .Some(("Propagate the failure with ?", Span { lo = span.hi, hi = span.hi }, "?"))
+  if d.message == "`$wrote` is only borrowed here, so it can't be given away" and d.help.contains("`$wrote.clone()`") then
+    return .Some(("Clone $wrote here", span, "$wrote.clone()"))
+  if d.help.starts_with("it may be the one you get with `import ") then
+    let names = quoted(d.help)
+    if names.len() != 1 then return .None
+    let mod_ = parse(src).module
+    let start = mod_.name.span.hi
+    for it in mod_.items
+      if it.kind is .Section { name, .. } and name.span.lo < span.lo then start = name.span.hi
+    let at = line_end(src, start)
+    return .Some((names[0].clone(), Span { lo = at, hi = at }, "\n${names[0]}"))
+  .None
+
+--- Offer a signature change only for a plain parameter of an ordinary definition,
+--- with a link from the offending value. A trait promise would require changing its impls too.
+def access_fix(k : Checked, file : u64, d : Diag) -> Option (str, Span, str) =
+  let mode = if d.help.starts_with("write `mut` before the parameter") then "mut"
+  else if d.help.starts_with("plain parameters are borrows: write `move ") then "move"
+  else return .None
+  let (target, span) = linked(k.drafts, file, d.span.lo)?
+  if target != file then return .None
+  for it in k.trees[file].module.items
+    if not inside(it.span, d.span.lo) then continue
+    let .Def { sig, body, .. } = it.kind else continue
+    if not inside(k.trees[file].module.ast.exprs[body.raw].span, d.span.lo) then continue
+    for p in sig.params
+      if p.name.span == span and p.access == .Read then
+        return .Some(("Declare $mode ${p.name.text}", Span { lo = span.lo, hi = span.lo }, "$mode "))
+  .None
+
+def action(uri, src : str, bytes : bool, change : (str, Span, str)) -> str =
+  let (title, span, replacement) = change
+  let edit = edits_for(uri, [text_edit(src, span, bytes, replacement)])
+  "{\"title\":${std.json.encode(title)},\"kind\":\"quickfix\",\"edit\":$edit}"
+
+def fixes(s : Server, path : str, v : Value) -> str =
+  let src = s.open.get_cloned(path) ?? return "[]"
+  let ds = s.errors.get_cloned(path) ?? return "[]"
+  let lo = offset_from(src, number_at(v, "params.range.start.line"), number_at(v, "params.range.start.character"), s.bytes)
+  let hi = offset_from(src, number_at(v, "params.range.end.line"), number_at(v, "params.range.end.character"), s.bytes)
+  let out : Vec str = []
+  for d in ds
+    if d.span.hi < lo or d.span.lo > hi or d.span.hi > src.len() then continue
+    if fix(src, d) is .Some(change) then out.push(action(s.address(path), src, s.bytes, change))
+    if s.find(path) is .Some((c, file)) and access_fix(s.checked[c], file, d) is .Some(change) then
+      out.push(action(s.address(path), src, s.bytes, change))
+  array_json(out)

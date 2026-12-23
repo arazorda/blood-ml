@@ -127,3 +127,59 @@ priv fn Talk.request(mut t: Talk, method: str, params: str) -> Option<std.json.V
     };
     .None
 }
+
+/// Run small read-only queries against exactly the same copy that passed through check.
+priv fn query(k: Checked, words: Vec<str>) -> Option<std.json.Value> needs { std.sys.Process } {
+    let cmd = std.sys.command("blood")
+    for arg in words {
+        std.sys.arg(mut cmd, arg)
+    }
+    std.sys.in_dir(mut cmd, k.folder)
+    let result = std.sys.Process.run_status(cmd) ?? return .None
+    if exit_code(result.status) != 0 { return .None };
+    .Some(std.json.Value.parse(result.stdout) ?? return .None)
+}
+
+/// Give the Blood reader a complete declaration. Its normal printer already knows how to
+/// spell type variables, access modes, constraints, callbacks and effects.
+priv fn show_sig(sig: str) -> str {
+    let fn_ = sig.starts_with("fn ") || sig.starts_with("pub fn ") || sig.starts_with("priv fn ")
+    let src = "namespace editor\n${sig} {}"
+    if fn_ || sig.contains("struct ") || sig.contains("enum ") {
+        let parsed = try {
+            let p = reader(src, Names {})?
+            p.module()?
+        }
+        if (parsed is .Ok(m)) && m.items.len() == 1 {
+            let o = Printer { src: src.clone(), notes: [] }
+            o.module(m)
+            if o.errors.is_empty() {
+                let text = o.text[line_end(o.text, 0)..o.text.len()].trim()
+                if fn_ { return before_body(text) }
+                return text
+            }
+        }
+    }
+    ml_type([], sig.replace("struct ", "record ").replace("enum ", "data ").replace("fn ", "def ").replace("needs { ", "needs ").replace("fails { ", "fails ").replace(" }", ""))
+}
+
+priv fn shown_name(k: Checked, path: str) -> Option<str> needs { std.sys.Process } {
+    let info = query(k, ["show", "--sig", "--docs", "--json", path.clone()])?
+    let sig = text_at(info, "sig")
+    if sig.is_empty() || text_at(info, "name") != path { return .None }
+    let label = show_sig(sig)
+    let out = "```mbl\n${label}\n```"
+    let doc = text_at(info, "doc")
+    if !doc.is_empty() { out.push("\n\n${doc}") }
+    if field_at(info, "member_docs") is .Some(members) {
+        for i in 0..std.num.min(members.len(), 12) {
+            let item = members.at(i) ?? continue
+            let ty = text_at(item, "ty")
+            let name = text_at(item, "name")
+            let detail = if ty.is_empty() { name } else { "${name} : ${ml_type([], ty)}" }
+            out.push("\n\n- `${detail}` ${text_at(item, "doc")}")
+        }
+        if members.len() > 12 { out.push("\n- …") }
+    };
+    .Some(out)
+}
