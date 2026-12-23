@@ -5,7 +5,7 @@ pub def parse_item(mut p : Parser) -> Item
   fails Diag =
   let docs = p.docs_here()
   let lo = p.here().span.lo
-  let attrs = p.attrs()?
+  let attrs = p.attrs(mut docs)?
   let public = p.eat("pub")
   let linear_ = p.at("linear") and (p.next_is("record") or p.next_is("data"))
   if linear_ then
@@ -30,8 +30,9 @@ pub def parse_item(mut p : Parser) -> Item
         "definitions start with a word such as `def`, `type`, `record`, `data`, `trait` or `test`")
   Item { docs, attrs, public, span = p.span_from(lo), kind }
 
---- `@inline @overflow(wrap)`, on the line of what they are about or the lines above it.
-pub def Parser.attrs(mut p : Parser) -> Vec Attr
+--- `@inline @overflow(wrap)`, on the line of what they are about or the lines above it. A `---` between
+--- them and that is added to its `docs`.
+pub def Parser.attrs(mut p : Parser, mut docs : Vec str) -> Vec Attr
   fails Diag =
   let out : Vec Attr = []
   while p.at("@")
@@ -45,6 +46,8 @@ pub def Parser.attrs(mut p : Parser) -> Vec Attr
       for x in move p.listed(")", \(mut p) -> p.argument()?)?
         args.push(x.value)
     out.push(Attr { name, args })
+    for d in move p.docs_here()
+      docs.push(d)
     -- What they are about may be on a line of its own, in the same column.
     if p.here().line_start and p.here().col == p.toks[p.start].col then p.start = p.pos
   out
@@ -93,7 +96,7 @@ def parse_deriving(mut p : Parser) -> Vec TypeId
 def parse_field(mut p : Parser) -> FieldDecl
   fails Diag =
   let docs = p.docs_here()
-  let attrs = p.attrs()?
+  let attrs = p.attrs(mut docs)?
   let public = p.eat("pub")
   -- After a dot any word can be a name, so any can name a field.
   let name = if p.next_is(":") then p.foreign_name("a field")? else p.name("a field")?
@@ -143,7 +146,7 @@ def parse_data(mut p : Parser, linear_ : bool) -> ItemKind
 
 def parse_variant(mut p : Parser, move docs : Vec str) -> VariantDecl
   fails Diag =
-  let attrs = p.attrs()?
+  let attrs = p.attrs(mut docs)?
   let name = p.name("a variant")?
   if not starts_upper(name.text) then fail bad(name.span, "variants start with a capital letter", "")
   let shape : VariantShape =
@@ -187,7 +190,8 @@ pub def parse_params(mut p : Parser) -> Vec Param
   while not p.at(")")
     let group : Vec (Name, Access, Vec Attr) = []
     while true
-      let attrs = p.attrs()?
+      let ignored : Vec str = []
+      let attrs = p.attrs(mut ignored)?
       let access = p.access()
       group.push((p.name("a parameter")?, access, attrs))
       if not p.eat(",") then break
@@ -224,7 +228,7 @@ pub def parse_helpers(mut p : Parser) -> Vec Member
 def parse_helper(mut p : Parser) -> Option Member
   fails Diag =
   let docs = p.docs_here()
-  let attrs = p.attrs()?
+  let attrs = p.attrs(mut docs)?
   if not p.at("def") then fail p.unexpected("a helper's `def`")
   let (sig, col) = parse_signature(mut p)?
   if sig.name.text.contains(".") then fail bad(sig.name.span, "a helper has a plain name", "")

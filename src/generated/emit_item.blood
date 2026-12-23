@@ -102,7 +102,7 @@ pub fn Emitter.item(mut o: Emitter, a: Ast, it: Item) {
     o.flush_side()
 }
 
-/// Blood treats an unmarked definition as public, so blood-ml attrs both kinds.
+/// Blood treats an unmarked definition as public, so blood-ml marks both kinds.
 pub fn vis(public: bool) -> str {
     if public { "pub " } else { "priv " }
 }

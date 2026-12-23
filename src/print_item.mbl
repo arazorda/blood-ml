@@ -17,11 +17,28 @@ pub def Printer.module(mut p : Printer, m : Module) =
   p.put("\n")
   for it in m.items
     p.opening = false
+    -- What is written between its attributes and the definition goes above both.
+    p.flush(it.span.lo)
+    let start = starts_at(m.ast, it)
+    if p.next < p.notes.len() and p.notes[p.next].at < start then
+      if blank_before(p.src, it.span.lo) then p.put("\n")
+      p.opening = true
+      p.flush(start)
+      p.opening = true
     p.begin(it.span.lo)
     p.item(m.ast, it)
     p.trailing(it.span.hi)
   p.flush(p.src.len())
   p.put("\n")
+
+--- Where the definition itself is, after its attributes.
+def starts_at(a : Ast, it : Item) -> u64 =
+  case it.kind of
+    .Refined { name, .. } | .Record { name, .. } | .Data { name, .. } | .Const { name, .. } | .Newtype { name, .. }
+      | .Trait { name, .. } | .Service { name, .. } | .Layer { name, .. } | .Bundle { name, .. } -> name.span.lo
+    .Def { sig, .. }     -> sig.name.span.lo
+    .Impl { trait_, .. } -> a.types[trait_.raw].span.lo
+    .Test { body, .. }   -> a.exprs[body.raw].span.lo
 
 def Printer.item(mut p : Printer, a : Ast, it : Item) =
   p.attrs_above(a, it.attrs)

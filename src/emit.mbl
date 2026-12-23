@@ -1041,7 +1041,7 @@ def Emitter.tail(mut o : Emitter, a : Ast, id : ExprId, name : str) =
       if args.len() > 0 then o.args(a, [], .None, args)
     .Return { .. } | .Fail { .. } -> o.expr(a, id)
     .Unit -> o.put("break")
-    .Assign { .. } | .For { .. } | .While { .. } | .Let { .. } | .Defer { .. } | .Assert { .. } ->
+    .Assign { .. } | .For { otherwise = .None, .. } | .While { .. } | .Let { .. } | .Defer { .. } | .Assert { .. } ->
       o.expr(a, id)
       o.line()
       o.put("break")

@@ -509,7 +509,7 @@ priv fn Parser.primary(mut p: Parser) -> ExprId fails { Diag } {
         })?
         let span = p.span_from(lo)
         if !len.is_empty() {
-            if items.len() > 1 { fail bad(span, "`[x; n]` holds nothing else", "") }
+            if items.len() > 1 || (source is .Some(_)) { fail bad(span, "`[x; n]` holds nothing else", "") }
             return p.ast.expr(span, .Repeat { value: items[0], len })
         }
         if source is .Some(x) {

@@ -33,8 +33,12 @@ pub fn Emitter.define(mut o: Emitter, a: Ast, sig: Signature, body: Option<ExprI
     o.put("fn ")
     o.signature(a, sig, around, sig.params.len())
     if (body is .Some(b)) && around.extern_ {
+        let name = if ((a.exprs[b.raw].kind is .Block { stmts }) && stmts.len() == 1) { stmts[0] } else { b }
+        if (!(a.exprs[name.raw].kind is .Str { .. })) {
+            o.errors.push(bad(sig.name.span, "in an `extern service`, `${sig.name.text}` can only be the name of a symbol", "write it as `= \"symbol\"`, or leave it out"))
+        }
         o.put(" = ")
-        o.expr(a, b)
+        o.expr(a, name)
     } else if body is .Some(b) {
         o.put(" ")
         o.body(a, b, .None, true)
@@ -338,17 +342,24 @@ pub fn Emitter.attrs(mut o: Emitter, a: Ast, attrs: Vec<Attr>) {
 /// The same on its line, with a space after each.
 pub fn Emitter.attrs_beside(mut o: Emitter, a: Ast, attrs: Vec<Attr>) {
     for m in attrs {
-        o.put("@${o.type_path(m.name.text)}")
+        o.put("@${if m.name.text.contains(".") { o.type_path(m.name.text) } else { m.name.text }}")
         if !m.args.is_empty() {
             o.put("(")
             for i in 0..m.args.len() {
                 if i > 0 { o.put(", ") }
-                o.expr(a, m.args[i])
+                o.setting(a, m.args[i])
             }
             o.put(")")
         }
         o.put(" ")
     }
+}
+
+priv fn Emitter.setting(mut o: Emitter, a: Ast, id: ExprId) {
+    if (a.exprs[id.raw].kind is .Labelled { name, value }) {
+        o.put("${name.text}: ")
+        o.setting(a, value)
+    } else if (a.exprs[id.raw].kind is .Name { name }) { o.put(name) } else { o.expr(a, id) }
 }
 
 pub fn Emitter.params(mut o: Emitter, a: Ast, params: Vec<Param>) {

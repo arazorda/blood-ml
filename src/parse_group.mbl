@@ -5,7 +5,7 @@ module blood_ml
 def parse_member(mut p : Parser, wants_body : bool) -> Member
   fails Diag =
   let docs = p.docs_here()
-  let attrs = p.attrs()?
+  let attrs = p.attrs(mut docs)?
   if p.at("pub") then
     fail bad(p.here().span, "members have no `pub` of their own", "they are as visible as what holds them")
   if not p.at("def") then fail p.unexpected("a `def`")
@@ -36,7 +36,7 @@ pub def parse_trait(mut p : Parser) -> ItemKind
   if p.at("given") then
     fail bad(p.here().span, "Blood's traits can't require other traits",
       "ask for both where they are used: `given Ord a, ${name.text} a`")
-  -- One with no functions only attrs types.
+  -- One with no functions only marks types.
   let members : Vec Member =
     if p.at_block() then p.members("the trait's functions", \(mut p) -> promised(mut p))? else []
   .Trait { name, params, members }

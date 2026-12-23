@@ -85,7 +85,7 @@ pub def Emitter.item(mut o : Emitter, a : Ast, it : Item) =
   o.put("\n")
   o.flush_side()
 
---- Blood treats an unmarked definition as public, so blood-ml attrs both kinds.
+--- Blood treats an unmarked definition as public, so blood-ml marks both kinds.
 pub def vis(public : bool) -> str = if public then "pub " else "priv "
 
 def Emitter.head(

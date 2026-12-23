@@ -3,7 +3,7 @@ namespace blood_ml
 
 /// `src` as blood-ml, or what is in the way. `names` are the whole package's.
 pub fn convert(src: str, names: Names) -> Result<str, Vec<Diag>> {
-    let (m, p) = match (try read_blood(src)) {
+    let (m, p) = match (try read_blood(src, names)) {
         .Ok(x) => x,
         .Err(e) => return .Err([e]),
     }
@@ -36,8 +36,8 @@ priv fn BloodReader.barred(p: BloodReader, s: Span) -> bool {
     p.bars.any({ b => b.0 == s.lo && b.1.is_empty() })
 }
 
-priv fn read_blood(src: str) -> (Module, BloodReader) fails { Diag } {
-    let p = reader(src)?
+priv fn read_blood(src: str, names: Names) -> (Module, BloodReader) fails { Diag } {
+    let p = reader(src, names)?
     let m = p.module()?;
     (move m, move p)
 }

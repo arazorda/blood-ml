@@ -11,6 +11,8 @@ pub struct BloodReader {
     priv header: bool = false
     /// Blood's type variables, and the letters that stand for them.
     priv vars: Vec<(str, str)> = []
+    /// What the package defines, by its last name.
+    priv taken: Vec<str> = []
     /// The letter for whatever a callback fails with.
     priv row: str = "e"
     /// What an `ensures` calls the result.
@@ -31,9 +33,9 @@ pub struct BloodReader {
 
 /// The tokens of `src`, with the types of `Option<u64>.None` moved to the end, as in `Option.None<u64>`.
 /// Both mean the same to Blood, and blood-ml has only the second.
-priv fn reader(src: str) -> BloodReader fails { Diag } {
+priv fn reader(src: str, names: Names) -> BloodReader fails { Diag } {
     let BloodLexed { tokens, notes } = lex_blood(src)?
-    BloodReader { src: src.clone(), toks: discard_first(src, derive_last(src, types_last(src, tokens))), notes: move notes }
+    BloodReader { src: src.clone(), toks: discard_first(src, derive_last(src, types_last(src, tokens))), notes: move notes, taken: [ last_part(d) for d in names.defs ] }
 }
 
 /// `@derive(..)` after the other attributes, where blood-ml's `deriving` puts it.

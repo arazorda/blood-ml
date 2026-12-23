@@ -4,7 +4,7 @@ namespace blood_ml
 pub fn parse_item(mut p: Parser) -> Item fails { Diag } {
     let docs = p.docs_here()
     let lo = p.here().span.lo
-    let attrs = p.attrs()?
+    let attrs = p.attrs(mut docs)?
     let public = p.eat("pub")
     let linear_ = p.at("linear") && (p.next_is("record") || p.next_is("data"))
     if linear_ {
@@ -19,8 +19,9 @@ pub fn parse_item(mut p: Parser) -> Item fails { Diag } {
     Item { docs, attrs, public, span: p.span_from(lo), kind }
 }
 
-/// `@inline @overflow(wrap)`, on the line of what they are about or the lines above it.
-pub fn Parser.attrs(mut p: Parser) -> Vec<Attr> fails { Diag } {
+/// `@inline @overflow(wrap)`, on the line of what they are about or the lines above it. A `---` between
+/// them and that is added to its `docs`.
+pub fn Parser.attrs(mut p: Parser, mut docs: Vec<str>) -> Vec<Attr> fails { Diag } {
     let out: Vec<Attr> = []
     while p.at("@") {
         let at = p.take().span
@@ -35,6 +36,9 @@ pub fn Parser.attrs(mut p: Parser) -> Vec<Attr> fails { Diag } {
             }
         }
         out.push(Attr { name, args })
+        for d in move p.docs_here() {
+            docs.push(d)
+        }
         if p.here().line_start && p.here().col == p.toks[p.start].col { p.start = p.pos }
     }
     out
@@ -87,7 +91,7 @@ priv fn parse_deriving(mut p: Parser) -> Vec<TypeId> fails { Diag } {
 
 priv fn parse_field(mut p: Parser) -> FieldDecl fails { Diag } {
     let docs = p.docs_here()
-    let attrs = p.attrs()?
+    let attrs = p.attrs(mut docs)?
     let public = p.eat("pub")
     let name = if p.next_is(":") { p.foreign_name("a field")? } else { p.name("a field")? }
     let _ = p.expect(":")?
@@ -141,7 +145,7 @@ priv fn parse_data(mut p: Parser, linear_: bool) -> ItemKind fails { Diag } {
 }
 
 priv fn parse_variant(mut p: Parser, move docs: Vec<str>) -> VariantDecl fails { Diag } {
-    let attrs = p.attrs()?
+    let attrs = p.attrs(mut docs)?
     let name = p.name("a variant")?
     if !starts_upper(name.text) { fail bad(name.span, "variants start with a capital letter", "") }
     let shape: VariantShape = {
@@ -187,7 +191,8 @@ pub fn parse_params(mut p: Parser) -> Vec<Param> fails { Diag } {
     while !p.at(")") {
         let group: Vec<(Name, Access, Vec<Attr>)> = []
         while true {
-            let attrs = p.attrs()?
+            let ignored: Vec<str> = []
+            let attrs = p.attrs(mut ignored)?
             let access = p.access()
             group.push((p.name("a parameter")?, access, attrs))
             if !p.eat(",") { break }
@@ -228,7 +233,7 @@ pub fn parse_helpers(mut p: Parser) -> Vec<Member> fails { Diag } {
 
 priv fn parse_helper(mut p: Parser) -> Option<Member> fails { Diag } {
     let docs = p.docs_here()
-    let attrs = p.attrs()?
+    let attrs = p.attrs(mut docs)?
     if !p.at("def") { fail p.unexpected("a helper's `def`") }
     let (sig, col) = parse_signature(mut p)?
     if sig.name.text.contains(".") { fail bad(sig.name.span, "a helper has a plain name", "") }

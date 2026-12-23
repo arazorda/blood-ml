@@ -79,27 +79,34 @@ def BloodReader.generics(mut p : BloodReader) -> (Vec str, Vec Given, Vec str)
 --- What the type variable `name` is called here: `k` for `K`, or the next free letter, and `key` for `Key`.
 def BloodReader.free_letter(p : BloodReader, name : str) -> str =
   let small = std.text.ascii_lower_str(name)
-  if name.len() > 1 and is_var_name(small) and not p.vars.any(\v -> v.1 == small) then return small.clone()
+  if name.len() > 1 and is_var_name(small) and p.is_free(small) then return small.clone()
   let letters = "${small[0..1]}abcdfghijklmnopqrstuvwxyz"
   for i in 0..letters.len()
     let one = letters[i..i + 1].clone()
-    if not p.vars.any(\v -> v.1 == one) then return one
+    if p.is_free(one) then return one
   small.clone()
+
+--- Whether no other type variable is called `name`, and nothing in the package or this file.
+def BloodReader.is_free(p : BloodReader, name : str) -> bool =
+  for i in 1..p.toks.len()
+    if p.word(i) == name and p.word(i - 1) is ("struct" | "enum" | "type") then return false
+  not p.vars.any(\v -> v.1 == name) and not p.taken.contains(name)
 
 def BloodReader.struct_(mut p : BloodReader, public, linear_ : bool, move deriving_ : Vec TypeId) -> ItemKind
   fails Diag =
   let name = p.path()?
   let (params, given_, linear_vars) = p.generics()?
   if not given_.is_empty() or not linear_vars.is_empty() then fail p.beyond("a bound on a type's variable", "")
-  let fields = p.fields(public)?
+  let fields = p.fields(public, false)?
   .Record { name, linear_, params, fields, deriving_ }
 
 --- `{ pub x: T, .. }`. In a type others can't see, whether a field is `pub` makes no difference.
-def BloodReader.fields(mut p : BloodReader, public : bool) -> Vec FieldDecl
+def BloodReader.fields(mut p : BloodReader, public, in_variant : bool) -> Vec FieldDecl
   fails Diag =
   p.expect("{")?
   p.listed("}", \(mut p) ->
     let attrs = p.plain_attrs()?
+    if in_variant and p.at("priv") then fail p.beyond("a hidden field in a variant", "leave this definition in a `.blood` file")
     let shown = p.eat("pub") or not p.eat("priv")
     let name = p.plain()?
     p.expect(":")?
@@ -117,7 +124,7 @@ def BloodReader.enum_(mut p : BloodReader, linear_ : bool, move deriving_ : Vec 
     let attrs = p.plain_attrs()?
     if p.at("priv") then fail p.beyond("a hidden variant", "leave this definition in a `.blood` file")
     let name = p.plain()?
-    let shape : VariantShape = if p.at("{") then .Fields { fields = p.fields(false)? }
+    let shape : VariantShape = if p.at("{") then .Fields { fields = p.fields(false, true)? }
     else if p.eat("(") then .Items { types = p.listed(")", \(mut p) -> p.ty()?)? }
     else .Bare
     VariantDecl { docs = [], attrs, name, shape })?

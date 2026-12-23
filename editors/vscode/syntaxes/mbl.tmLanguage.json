@@ -126,7 +126,7 @@
           }
         },
         {
-          "match": "^\\s*(pub\\s+)?((?:shareable|linear)\\s+)?(type|record|data|newtype|trait|service|layer|bundle)\\s+([A-Z][A-Za-z0-9_.]*)",
+          "match": "^\\s*(pub\\s+)?((?:(?:shareable|linear|extern)\\s+)+)?(type|record|data|newtype|trait|service|layer|bundle)\\s+([A-Z][A-Za-z0-9_.]*)",
           "captures": {
             "1": {
               "name": "keyword.other.mbl"

@@ -25,7 +25,7 @@ These hold in hand-written `.blood` files too.
 | Some numbers need a type: `let n = 0` is fine if later lines settle it, but not on its own. | `let n : u64 = 0`. |
 | `Overflow` isn't in scope everywhere, though `Malformed` is. | Write `std.Overflow`. |
 | A module's name can't hold a hyphen, though a package's can. | `module my_app` in the package `my-app`. |
-| Names from `is` end with their line: `let ok = o is .Some(n)`, then `n`, is refused. | Use `case`, or use `n` in the same condition. |
+| Names from `is` end with their line: `let ok = o is .Some(n)`, then `n`, is refused. Those in the `if` of a `case` branch don't reach its body either. | Use `case`, or use `n` in the same condition. |
 
 ### Functions
 

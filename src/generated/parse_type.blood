@@ -11,7 +11,6 @@ pub fn is_clause(word: str) -> bool {
     false
 }
 
-/// A single lowercase letter: `a` in `Vec a`.
 /// The types whose names start with a small letter, which can't be variables.
 priv const SCALARS: [str; 13] = ["u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64", "f16", "f32", "f64", "bool", "str"]
 
@@ -23,6 +22,7 @@ pub fn is_var_name(name: str) -> bool {
     is_word_start(name.byte(0)) && !starts_upper(name) && !name.contains(".") && !is_reserved(name) && !is_clause(name)
 }
 
+/// A single lowercase letter: `a` in `Vec a`.
 pub fn is_type_var(name: str) -> bool {
     name.len() == 1 && name.byte(0) >= 'a' && name.byte(0) <= 'z'
 }

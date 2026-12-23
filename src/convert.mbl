@@ -6,7 +6,7 @@ module blood_ml
 
 --- `src` as blood-ml, or what is in the way. `names` are the whole package's.
 pub def convert(src : str, names : Names) -> Result str (Vec Diag) =
-  let (m, p) = case try read_blood(src) of
+  let (m, p) = case try read_blood(src, names) of
     .Ok(x)  -> x
     .Err(e) -> return .Err([e])
   -- Short names are only a nicety, so without them if one gets in the way of another.
@@ -30,9 +30,9 @@ pub def convert(src : str, names : Names) -> Result str (Vec Diag) =
 --- Whether one of the bars of `|x| ..` is at `s`, and nothing in what blood-ml writes.
 def BloodReader.barred(p : BloodReader, s : Span) -> bool = p.bars.any \b -> b.0 == s.lo and b.1.is_empty()
 
-def read_blood(src : str) -> (Module, BloodReader)
+def read_blood(src : str, names : Names) -> (Module, BloodReader)
   fails Diag =
-  let p = reader(src)?
+  let p = reader(src, names)?
   let m = p.module()?
   (move m, move p)
 

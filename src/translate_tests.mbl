@@ -401,3 +401,24 @@ test "`do` runs steps where only a value can go" =
 test "a layer can stand in for a service, and C has services too" =
   assert blood_of("def f() =\n  provide Fs = MemFs, Host\n    g()").contains("provide { Fs = MemFs, Host } {")
   assert blood_of("shareable extern service S\n  @c_symbol(\"x\")\n  def a(n : u64) -> i32\n  def b() = \"b\"").contains("priv shareable extern service S {\n    @c_symbol(\"x\")\n    fn a(n: u64) -> i32\n\n    fn b() = \"b\"\n}")
+
+test "a doc below an attribute is still the definition's" =
+  assert blood_of("@inline\n--- Doc.\ndef f() = ()").contains("/// Doc.\n@inline\npriv fn f()")
+  assert blood_of("record R\n  @x\n  --- Doc.\n  a : u64").contains("    /// Doc.\n    @x priv a: u64")
+  assert blood_of("trait T\n  @x\n  --- Doc.\n  def f() -> u64").contains("    /// Doc.\n    @x\n    fn f() -> u64")
+
+test "what an attribute says isn't looked up" =
+  let src = "module m\nimport a.b (max as wrap, json)\n@overflow(wrap) @json.Name(x = wrap) @wrap\ndef f() = ()"
+  case translated(src) of
+    .Ok(m)  -> assert m.text.contains("@overflow(wrap) @a.b.json.Name(x: wrap) @wrap\n")
+    .Err(_) -> assert false
+
+test "odd corners of the newer forms" =
+  assert complaint("def f() = [7; 3 for x in xs if x > 1]").contains("holds nothing else")
+  assert blood_of("extern service S\n  def a() -> i32 =\n    \"sleep\"").contains("fn a() -> i32 = \"sleep\"")
+  assert complaint("extern service S\n  def a() -> i32 = 1 + 1").contains("only be the name of a symbol")
+  let named = "def f() =\n  loop go(i = 0) =\n    for x in xs\n      if x > i then return x\n    else return 0"
+  assert blood_of(named).contains("break for x in xs {")
+
+test "a definition with a mistake is known by its name" =
+  assert std.text.join(parse("module m\n@a.b(c(1), 2) @d\npub def lost(x : u64, = 1\nextern service S(\n").lost, " ") == "lost S"

@@ -337,8 +337,21 @@ def Parser.name_after_word(p : Parser, from_ : u64) -> Option str =
   let i = from_
   while i + 1 < p.toks.len()
     let word = p.text_at(i)
-    if word == "pub" or word == "linear" or word == "shareable" then
+    if word is ("pub" | "linear" | "shareable" | "extern") then
       i += 1
+      continue
+    if word == "@" then
+      -- An attribute: its name, and what is in its brackets.
+      i += 2
+      while p.text_at(i) == "." and i + 1 < p.toks.len()
+        i += 2
+      if p.text_at(i) == "(" then
+        let depth : u64 = 0
+        while i < p.toks.len()
+          if p.text_at(i) == "(" then depth += 1
+          if p.text_at(i) == ")" then depth -= 1
+          i += 1
+          if depth == 0 then break
       continue
     if p.toks[i].kind != .Word or p.toks[i + 1].kind != .Word or p.toks[i + 1].line_start then return .None
     let name = p.text_at(i + 1)

@@ -345,3 +345,24 @@ test "steps where only a value can go" {
 test "arguments with names, and strings of bytes" {
     assert (converted("priv fn f() { g(1, width: 3, on: { => h() }); k(b\"\\x00$$\", c\"x\") }\n") == "def f() =\n  g(1, width = 3, on = \\() -> h())\n  k(b\"\\x00$$\", c\"x\")\n")
 }
+
+test "comments between attributes and their definition stay with it" {
+    assert (converted("@inline\n/// Doc of f.\npub fn f() {}\n\n@cold // rare\n// Why.\npriv fn g() {}\n") == """
+    --- Doc of f.
+    @inline
+    pub def f() = ()
+
+    -- rare
+    -- Why.
+    @cold
+    def g() = ()
+
+    """)
+}
+
+test "a type variable never takes the name of a type" {
+    assert (converted("pub struct point { pub a: u64 }\npriv fn f<Point>(x: Point, y: point) {}\n").contains("def f(x : p, y : point) = ()"))
+    let names = Names { defs: ["other.key"] }
+    assert ((convert("namespace m\nfn f<Key>(x: Key) {}\n", names) is .Ok(out)) && out.contains("(x : k)"))
+    assert (converted("enum E { A { priv x: u64 } }\n") == "! blood-ml has no way to write a hidden field in a variant")
+}

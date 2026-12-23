@@ -475,7 +475,7 @@ def Parser.primary(mut p : Parser) -> ExprId
       item)?
     let span = p.span_from(lo)
     if not len.is_empty() then
-      if items.len() > 1 then fail bad(span, "`[x; n]` holds nothing else", "")
+      if items.len() > 1 or source is .Some(_) then fail bad(span, "`[x; n]` holds nothing else", "")
       return p.ast.expr(span, .Repeat { value = items[0], len })
     if source is .Some(x) then
       if items.len() > 1 then

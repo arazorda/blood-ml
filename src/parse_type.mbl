@@ -12,7 +12,6 @@ pub def is_clause(word : str) -> bool =
     if c == word then return true
   false
 
---- A single lowercase letter: `a` in `Vec a`.
 --- The types whose names start with a small letter, which can't be variables.
 const SCALARS : [str; 13] = [
   "u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64", "f16", "f32", "f64", "bool", "str"
@@ -24,6 +23,7 @@ pub def is_var_name(name : str) -> bool =
     if s == name then return false
   is_word_start(name.byte(0)) and not starts_upper(name) and not name.contains(".") and not is_reserved(name) and not is_clause(name)
 
+--- A single lowercase letter: `a` in `Vec a`.
 pub def is_type_var(name : str) -> bool = name.len() == 1 and name.byte(0) >= 'a' and name.byte(0) <= 'z'
 
 --- A type where a function type may stand bare: `f : a -> b fails e`.

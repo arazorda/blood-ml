@@ -74,7 +74,7 @@ pub fn Printer.trailing(mut p: Printer, hi: u64) {
     p.put_note()
 }
 
-priv fn blank_before(src: str, at: u64) -> bool {
+pub fn blank_before(src: str, at: u64) -> bool {
     let i = at
     let breaks: u64 = 0
     while i > 0 && (src.byte(i - 1) is ' ' | '\n' | '\r' | '\t') {

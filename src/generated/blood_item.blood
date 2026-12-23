@@ -88,28 +88,37 @@ priv fn BloodReader.generics(mut p: BloodReader) -> (Vec<str>, Vec<Given>, Vec<s
 /// What the type variable `name` is called here: `k` for `K`, or the next free letter, and `key` for `Key`.
 priv fn BloodReader.free_letter(p: BloodReader, name: str) -> str {
     let small = std.text.ascii_lower_str(name)
-    if (name.len() > 1 && is_var_name(small) && !p.vars.any({ v => v.1 == small })) { return small.clone() }
+    if name.len() > 1 && is_var_name(small) && p.is_free(small) { return small.clone() }
     let letters = "${small[0..1]}abcdfghijklmnopqrstuvwxyz"
     for i in 0..letters.len() {
         let one = letters[i..(i + 1)].clone()
-        if (!p.vars.any({ v => v.1 == one })) { return one }
+        if p.is_free(one) { return one }
     }
     small.clone()
+}
+
+/// Whether no other type variable is called `name`, and nothing in the package or this file.
+priv fn BloodReader.is_free(p: BloodReader, name: str) -> bool {
+    for i in 1..p.toks.len() {
+        if p.word(i) == name && (p.word(i - 1) is "struct" | "enum" | "type") { return false }
+    }
+    !p.vars.any({ v => v.1 == name }) && !p.taken.contains(name)
 }
 
 priv fn BloodReader.struct_(mut p: BloodReader, public: bool, linear_: bool, move deriving_: Vec<TypeId>) -> ItemKind fails { Diag } {
     let name = p.path()?
     let (params, given_, linear_vars) = p.generics()?
     if !given_.is_empty() || !linear_vars.is_empty() { fail p.beyond("a bound on a type's variable", "") }
-    let fields = p.fields(public)?;
+    let fields = p.fields(public, false)?;
     .Record { name, linear_, params, fields, deriving_ }
 }
 
 /// `{ pub x: T, .. }`. In a type others can't see, whether a field is `pub` makes no difference.
-priv fn BloodReader.fields(mut p: BloodReader, public: bool) -> Vec<FieldDecl> fails { Diag } {
+priv fn BloodReader.fields(mut p: BloodReader, public: bool, in_variant: bool) -> Vec<FieldDecl> fails { Diag } {
     p.expect("{")?
     p.listed("}", { mut p =>
         let attrs = p.plain_attrs()?
+        if in_variant && p.at("priv") { fail p.beyond("a hidden field in a variant", "leave this definition in a `.blood` file") }
         let shown = p.eat("pub") || !p.eat("priv")
         let name = p.plain()?
         p.expect(":")?
@@ -128,7 +137,7 @@ priv fn BloodReader.enum_(mut p: BloodReader, linear_: bool, move deriving_: Vec
         let attrs = p.plain_attrs()?
         if p.at("priv") { fail p.beyond("a hidden variant", "leave this definition in a `.blood` file") }
         let name = p.plain()?
-        let shape: VariantShape = if (p.at("{")) { .Fields { fields: p.fields(false)? } } else if p.eat("(") { .Items { types: p.listed(")", { mut p => p.ty()? })? } } else { .Bare }
+        let shape: VariantShape = if (p.at("{")) { .Fields { fields: p.fields(false, true)? } } else if p.eat("(") { .Items { types: p.listed(")", { mut p => p.ty()? })? } } else { .Bare }
         VariantDecl { docs: [], attrs, name, shape }
     })?;
     .Data { name, linear_, params, variants, deriving_ }
