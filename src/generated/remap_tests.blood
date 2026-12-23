@@ -210,7 +210,7 @@ priv fn misplaced(src: str) -> Vec<str> needs { std.sys.Fs, std.sys.Process, std
     let p = Project { root: root.clone(), home: root, packages: [""], srcs: [""] }
     let b = translate(p)?
     for c in b.complaints {
-        problem.push(c.clone())
+        problem.push(render(c.diag, b.made[c.file].from_, b.made[c.file].src))
     }
     write_build(p, b)?
     let ran = blood(p, ["--all-errors", "check"])?
@@ -298,4 +298,48 @@ test "what a `quote`, a layer and named arguments can't do" {
         let got = explain(m, code, message, Span { lo: 0, hi: 6 })
         assert got.message == ours
     }
+}
+
+test "a duplicate points back into the other source file" {
+    let a = sample()
+    let b = sample()
+    b.from_ = "src/b.mbl"
+    b.to_ = "src/generated/b.blood"
+    let report = "[load] rejected duplicate_definition: shop.add (first declared at src/generated/a.blood:4:1, duplicate at src/generated/b.blood:4:1) (src/generated/b.blood) at src/generated/b.blood:4:1"
+    let made: Vec<Made> = [a, b]
+    let out = Diagnostics {}
+    out.show(made, placed(report, "/p", made))
+    assert out.messages.len() == 2
+    assert out.messages[0].contains("src/b.mbl:3:5")
+    assert out.messages[1].contains("note: first declared here") && out.messages[1].contains("src/a.mbl:3:5")
+}
+
+test "a private record pattern must be unambiguous in the refused function" {
+    for (pat, expected) in ([("Box { x }", "Box { x }"), ("(Box { x }, Box { .. })", "read")]) {
+        let src = "module shop\ndef other(b : Box) = let Box { x } = b\ndef read(b : Box) -> u64 =\n  case b of\n    ${pat} -> x\n"
+        let m = translate_one("a.mbl", src, "a.blood", parse(src), mut Names {}).made
+        let pos = place_of(m.text, m.text.find("priv fn read")?)
+        let span = spot(m, Refused { path: "a.blood", line: pos.line, col: 1, code: "privacy_violation", message: "priv struct pattern" })
+        assert src[span.lo..span.hi] == expected
+    }
+}
+
+test "effect and control flow errors suggest an action in blood-ml" {
+    let m = sample()
+    for (code, word) in [("missing_provider", "needs"), ("ambiguous_provider", "one provider"), ("provider_cycle", "needs"), ("layer_captures_borrow", "move"), ("unreachable_catch_arm", "earlier branches"), ("invalid_pattern_guard", "read-only"), ("jump_out_of_defer", "early exit")] {
+        let d = explain(m, code, "", Span { lo: 0, hi: 0 })
+        assert d.help.contains(word) && !d.message.contains(code)
+    }
+    let missing = explain(m, "missing_provider", "layer `shop.One` needs `shop.Clock`, which nothing provides here", Span { lo: 0, hi: 0 })
+    assert missing.message.contains("`One`") && missing.help.contains("`needs Clock`")
+    assert ml_wording([], "`struct` and `enum` do not match `@derive(Copy)`") == "`record` and `data` do not match `deriving Copy`"
+    assert ml_wording([], "`match` arm `_ => x`") == "`case` arm `_ -> x`"
+}
+
+test "positions clamp very long lines and offsets without splitting character counts" {
+    let s = "α\nβγ\n"
+    assert (place_of(s, 5) == Place { line: 2, col: 2 })
+    assert (place_of(s, 100) == Place { line: 3, col: 1 })
+    assert offset_of(s, 1, std.u64.MAX) == 7
+    assert offset_of(s, 1, 1) == 4 && offset_of(s, 100, 0) == s.len()
 }

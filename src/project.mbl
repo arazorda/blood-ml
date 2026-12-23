@@ -17,8 +17,8 @@ pub record Project
 
 --- Everything one build produced: files to write, and what to tell the user about the rest.
 pub record Build
-  pub made       : Vec Made
-  pub complaints : Vec str
+  pub made       : Vec Made = []
+  pub complaints : Vec Placed = []
 
 const FOLDER : str = "generated"
 
@@ -243,19 +243,23 @@ pub def written_by_hand(p : Project, src : str) -> Vec str
 pub def translate(p : Project) -> Build
   needs Fs
   fails IoError, Malformed =
-  let b = Build { made = [], complaints = [] }
+  let b = Build {}
   for d in move drafts(p, Map.new())?
-    for e in d.errors
-      b.complaints.push(render(e, d.made.from_, d.made.src))
+    for e in move d.errors
+      b.complaints.push(Placed { file = b.made.len(), code = "blood_ml", diag = e })
     b.made.push(d.made)
   b
 
 --- Adds what a hand-written file defines, and which of its methods may change what they are called on. One
 --- that Blood couldn't read either adds nothing.
 pub def add_blood_names(src : str, mut names : Names) =
+  let _ = blood_definition(src, "", mut names)
+
+--- Find a declaration for a file-less lint, or collect them all when `wanted` is empty.
+pub def blood_definition(src, wanted : str, mut names : Names) -> Option Span =
   let toks = case try lex_blood(src) of
     .Ok(BloodLexed { tokens, .. }) -> tokens
-    .Err(_) -> return
+    .Err(_) -> return .None
   let home = ""
   let depth : u64 = 0
   for i in 0..toks.len() - 1
@@ -268,10 +272,14 @@ pub def add_blood_names(src : str, mut names : Names) =
       home = path
     if not (word is ("fn" | "struct" | "enum" | "const" | "type" | "trait" | "service" | "layer" | "bundle")) then continue
     let (name, next) = path_at(src, toks, i + 1)
+    if not wanted.is_empty() then
+      if "$home.$name" == wanted then return .Some(Span { lo = toks[i + 1].span.lo, hi = toks[next - 1].span.hi })
+      continue
     names.defs.push("$home.$name")
     if word != "fn" or not name.contains(".") then continue
     let open_ = std.num.max(next, angle_end(src, toks, next))
     if open_ + 1 < toks.len() and toks[open_ + 1].text(src) is ("mut" | "move") then names.changing.push(last_part(name))
+  .None
 
 --- `src`, already parsed, as Blood. `names` are the whole package's.
 pub def translate_one(from_, src, to_ : str, parsed : Parsed, mut names : Names) -> Draft =

@@ -1,0 +1,89 @@
+--- Blood reports byte ranges for expressions, a name for a whole definition, and
+--- a file and line for dead code. Only report findings we can tie to this project.
+module blood_ml
+
+import std.json (Value)
+import std.sys (Fs, IoError, Process)
+
+pub def lint_project(p : Project, made : Vec Made, args : Vec str, mut out : Diagnostics)
+  needs Fs, Process
+  fails IoError, Malformed =
+  let ran = blood(p, args)?
+  let report = Value.parse(ran.stdout) ?? return out.problem("${ran.stdout}${ran.stderr}")
+  let findings = report.get("findings") ??
+    let message = text_at(report, "message")
+    return out.problem(if message.is_empty() then "${ran.stdout}${ran.stderr}" else "blood lint: $message\n")
+  if not findings.is_array() or exit_code(ran.status) > 1 then
+    return out.problem("${ran.stdout}${ran.stderr}")
+  let local : Vec str = []
+  for src in p.srcs
+    for file in move written_by_hand(p, src)?
+      if file != joined(src, "package.blood") and file != joined(src, "workspace.blood") then local.push(file)
+  for i in 0..findings.len()
+    let f = findings.at(i) ?? continue
+    let file = text_at(f, "span.file")
+    let name = text_at(f, "def_name")
+    let rule = text_at(f, "rule")
+    let level = text_at(f, "severity")
+    let message = text_at(f, "message")
+    let help = text_at(f, "suggestion")
+    let span = Span { lo = number_at(f, "span.byte_lo"), hi = number_at(f, "span.byte_hi") }
+    for m in made
+      let at = lint_span(m, file, name, span) ?? continue
+      out.add(level, rule, bad(at, ml_wording(m.known, message), ml_wording(m.known, help)), m.from_, m.src)
+      break
+    for path in local
+      if not file.is_empty() and file != path then continue
+      let src = Fs.read_text("${p.root}/$path")?
+      if file.is_empty() then
+        span = blood_definition(src, name, mut Names {}) ?? continue
+      out.add(level, rule, bad(span, message, help), path, src)
+      break
+  for m in made
+    unused_imports(m, mut out)
+  let dead = report.get("dead") ?? return
+  for kind in ["dead", "test_only"]
+    let items = dead.get(kind) ?? continue
+    for i in 0..items.len()
+      let item = items.at(i) ?? continue
+      let file = text_at(item, "file")
+      let line = number_at(item, "line")
+      if line == 0 then continue
+      let level = if kind == "dead" then "warning" else "advice"
+      let message = if kind == "dead" then "nothing uses this definition" else "only tests use this definition"
+      for m in made
+        if m.to_ != file then continue
+        let span = source_of_line(m, line) ?? continue
+        out.add(level, kind, Diag { span, message = message.clone() }, m.from_, m.src)
+      if local.contains(file) then
+        let src = Fs.read_text("${p.root}/$file")?
+        let lo = offset_of(src, line - 1, 0)
+        out.add(level, kind, Diag { span = Span { lo, hi = line_end(src, lo) }, message = message.clone() }, file, src)
+
+pub def lint_span(m : Made, file, name : str, s : Span) -> Option Span =
+  if not file.is_empty() then
+    if file != m.to_ then return .None
+    if source_of(m, s.lo, s.hi) is .Some(at) then return .Some(at)
+  for d in m.defs
+    if d.text == name then return .Some(d.span)
+  .None
+
+--- An import is its own first link. Count only references to that alias in its
+--- own module, never a local of the same name. Attributes and method owners are
+--- expanded by the emitter without a link.
+pub def unused_imports(m : Made, mut out : Diagnostics) =
+  if not m.src.contains("import ") then return
+  let module_ = parse(m.src).module
+  let imports = module_.imports.clone()
+  for it in module_.items
+    if it.kind is .Section { imports = next, .. } then
+      check_imports(m, imports, it.span.lo, mut out)
+      imports = next.clone()
+  check_imports(m, imports, m.src.len(), mut out)
+
+def check_imports(m : Made, imports : Vec Import, end : u64, mut out : Diagnostics) =
+  for imp in imports
+    let alias = imp.alias
+    if m.links.any(\l -> l.at.lo >= alias.span.hi and l.at.lo < end and l.name == alias.text and l.to_ is .Far(path) and path == imp.path) then continue
+    if m.text.contains("@${escaped_path(imp.path)}.") or m.defs.any(\d -> d.text.contains(".${alias.text}.")) then continue
+    out.add("warning", "unused_import", bad(alias.span, "nothing uses the import `${alias.text}`", "remove it from the imports"), m.from_, m.src)

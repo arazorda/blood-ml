@@ -53,10 +53,14 @@ priv fn count_chars(src: str, lo: u64, hi: u64) -> u64 {
 pub fn place_of(src: str, at: u64) -> Place {
     let end = if at < src.len() { at } else { src.len() }
     let line: u64 = 1
+    let start: u64 = 0
     for i in 0..end {
-        if src.byte(i) == '\n' { line += 1 }
+        if src.byte(i) == '\n' {
+            line += 1
+            start = i + 1
+        }
     }
-    Place { line, col: count_chars(src, line_start(src, end), end) + 1 }
+    Place { line, col: count_chars(src, start, end) + 1 }
 }
 
 /// The byte offset of 0-based `line` and 0-based byte `col`, clamped to the end of that line.
@@ -67,12 +71,29 @@ pub fn offset_of(src: str, line: u64, col: u64) -> u64 {
         if src.byte(at) == '\n' { left -= 1 }
         at += 1
     }
-    let end = line_end(src, at)
-    if at + col < end { at + col } else { end }
+    let start = at
+    while at < src.len() && at - start < col && src.byte(at) != '\n' {
+        at += 1
+    }
+    at
 }
 
 /// `d` as a terminal message: what, where, the source line with the span underlined, and the fix.
 pub fn render(d: Diag, path: str, src: str) -> str {
+    render_as(d, path, src, "error", false)
+}
+
+priv fn painted(text: str, ink: str, color: bool) -> str {
+    if color { "\x1b[${ink}m${text}\x1b[0m" } else { text.clone() }
+}
+
+pub fn render_as(d: Diag, path: str, src: str, level: str, color: bool) -> str {
+    let ink = match level {
+        "error" => "1;31",
+        "warning" => "1;33",
+        _ => "1;36",
+    }
+    let label = painted("${level}:", ink, color)
     let at = place_of(src, d.span.lo)
     let lo = line_start(src, d.span.lo)
     let end = line_end(src, d.span.lo)
@@ -81,10 +102,10 @@ pub fn render(d: Diag, path: str, src: str) -> str {
     let stop = if d.span.hi < end { d.span.hi } else { end }
     let width = if stop > d.span.lo { count_chars(src, d.span.lo, stop) } else { 1 }
     let out = {
-        "error: ${d.message}\n${pad} --> ${path}:${at.line}:${at.col}\n${pad} |\n${gutter} | ${src[lo..end]}\n${pad} | "
+        "${label} ${d.message}\n${pad} --> ${path}:${at.line}:${at.col}\n${pad} |\n${gutter} | ${src[lo..end]}\n${pad} | "
     }
     out.push(repeat(" ", at.col - 1))
-    out.push(repeat("^", width))
+    out.push(painted(repeat("^", width), ink, color))
     out.push("\n")
     if !d.help.is_empty() { out.push("${pad} = help: ${d.help}\n") }
     out

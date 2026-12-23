@@ -144,3 +144,17 @@ test "a source folder of `.` is the package's own" =
     assert (find_project("/p")? ?? fail NotFound {}).srcs == [""]
     std.sys.write_text("/p/package.blood", "Package { name: \"p\", src: \"./lib\" }\n")?
     assert (find_project("/p")? ?? fail NotFound {}).srcs == ["lib"]
+
+test "clean removes only stamped Blood even when the source no longer parses" =
+  provide MemFs
+    package_at("/p")?
+    build("/p")?
+    let p = find_project("/p")? ?? fail NotFound {}
+    std.sys.write_text("/p/src/deep/a.mbl", "def broken(")?
+    std.sys.write_text("/p/src/generated/deep/hand.blood", "namespace p\n")?
+    std.sys.write_text("/p/src/generated/deep/readme", BANNER)?
+    write_build(p, Build {})?
+    assert not Fs.exists("/p/src/generated/deep/a.blood")?
+    assert Fs.read_text("/p/src/deep/a.mbl")? == "def broken("
+    assert Fs.read_text("/p/src/generated/deep/hand.blood")? == "namespace p\n"
+    assert Fs.exists("/p/src/generated/deep/readme")?

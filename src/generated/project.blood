@@ -15,8 +15,8 @@ pub struct Project {
 
 /// Everything one build produced: files to write, and what to tell the user about the rest.
 pub struct Build {
-    pub made: Vec<Made>
-    pub complaints: Vec<str>
+    pub made: Vec<Made> = []
+    pub complaints: Vec<Placed> = []
 }
 
 priv const FOLDER: str = "generated"
@@ -248,10 +248,10 @@ pub fn written_by_hand(p: Project, src: str) -> Vec<str> needs { std.sys.Fs } fa
 
 /// What to write for `p`, or what is wrong with it.
 pub fn translate(p: Project) -> Build needs { std.sys.Fs } fails { std.sys.IoError, Malformed } {
-    let b = Build { made: [], complaints: [] }
+    let b = Build {}
     for d in move drafts(p, Map.new())? {
-        for e in d.errors {
-            b.complaints.push(render(e, d.made.from_, d.made.src))
+        for e in move d.errors {
+            b.complaints.push(Placed { file: b.made.len(), code: "blood_ml", diag: e })
         }
         b.made.push(d.made)
     }
@@ -261,9 +261,14 @@ pub fn translate(p: Project) -> Build needs { std.sys.Fs } fails { std.sys.IoErr
 /// Adds what a hand-written file defines, and which of its methods may change what they are called on. One
 /// that Blood couldn't read either adds nothing.
 pub fn add_blood_names(src: str, mut names: Names) {
+    let _ = blood_definition(src, "", mut names)
+}
+
+/// Find a declaration for a file-less lint, or collect them all when `wanted` is empty.
+pub fn blood_definition(src: str, wanted: str, mut names: Names) -> Option<Span> {
     let toks = match (try lex_blood(src)) {
         .Ok(BloodLexed { tokens, .. }) => tokens,
-        .Err(_) => return,
+        .Err(_) => return .None,
     }
     let home = ""
     let depth: u64 = 0
@@ -278,11 +283,16 @@ pub fn add_blood_names(src: str, mut names: Names) {
         }
         if !(word is "fn" | "struct" | "enum" | "const" | "type" | "trait" | "service" | "layer" | "bundle") { continue }
         let (name, next) = path_at(src, toks, i + 1)
+        if !wanted.is_empty() {
+            if ("${home}.${name}" == wanted) { return .Some(Span { lo: toks[i + 1].span.lo, hi: toks[next - 1].span.hi }) }
+            continue
+        }
         names.defs.push("${home}.${name}")
         if word != "fn" || !name.contains(".") { continue }
         let open_ = std.num.max(next, angle_end(src, toks, next))
         if open_ + 1 < toks.len() && (toks[open_ + 1].text(src) is "mut" | "move") { names.changing.push(last_part(name)) }
-    }
+    };
+    .None
 }
 
 /// `src`, already parsed, as Blood. `names` are the whole package's.
