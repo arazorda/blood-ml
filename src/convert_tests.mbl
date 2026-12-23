@@ -346,7 +346,8 @@ test "comments between attributes and their definition stay with it" =
 
 test "a type variable never takes the name of a type" =
   assert converted("pub struct point { pub a: u64 }\npriv fn f<Point>(x: Point, y: point) {}\n").contains("def f(x : p, y : point) = ()")
-  let names = Names { defs = ["other.key"] }
+  let names = Names {}
+  let _ = names.defs.insert("other.key")
   assert convert("namespace m\nfn f<Key>(x: Key) {}\n", names) is .Ok(out) and out.contains("(x : k)")
   assert converted("enum E { A { priv x: u64 } }\n") == "! blood-ml has no way to write a hidden field in a variant"
 
@@ -572,8 +573,8 @@ test "a constant isn't the type variable of its name" =
 test "names of the package count wherever they are written" =
   let names = Names {}
   add_blood_names("namespace m\n\n  const r#t: u64 = 8\n@inline\npub fn S.a.get<T>(mut s: S) { let x = { const_ } }\nservice Fs { fn no() }\n", mut names)
-  assert names.defs == ["m.t", "m.S.a.get", "m.Fs"]
-  assert names.changing == ["m.S.a.get"]
+  assert [d.clone() for d in names.defs.items_view()] == ["m.t", "m.S.a.get", "m.Fs"]
+  assert [c.clone() for c in names.changing.items_view()] == ["m.S.a.get"]
   -- `t` is taken, so the variable gets another letter.
   let out = convert("namespace m\n\nfn f<T: Zero>(x: T) -> T { T.zero() }\n", names)
   assert out is .Ok(s) and s.contains("a.zero()")
@@ -612,7 +613,9 @@ test "method calls and shadowed functions keep their paths" =
   for body in ["fn f(join: str) { $calls }", "fn f() { let join = 1; $calls }", "fn f(std: T) { $calls }", "fn f() { x.y.f(); x.y.f() }", "fn f() { std.other.join(); $calls }"]
     let out = converted(body)
     assert not out.starts_with("!") and not out.contains("import ")
-  let .Ok(out) = convert("namespace m\nfn f() { $calls }", Names { defs = ["m.join"] }) else fail NotFound {}
+  let defs = Names {}
+  let _ = defs.defs.insert("m.join")
+  let .Ok(out) = convert("namespace m\nfn f() { $calls }", defs) else fail NotFound {}
   assert not out.contains("import ")
 
 test "conversion reports independent refusals and skips nested methods" =

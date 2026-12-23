@@ -62,8 +62,8 @@ pub fn Parser.here_text(p: Parser) -> str {
 
 priv fn token_is(p: Parser, i: u64, want: str) -> bool {
     if i >= p.toks.len() { return false }
-    let t = p.toks[i];
-    (t.kind == .Word || t.kind == .Op) && p.src[t.span.lo..t.span.hi] == want
+    let t = p.toks[i]
+    t.span.hi - t.span.lo == want.len() && (t.kind == .Word || t.kind == .Op) && spells(p.src, t.span.lo, t.span.hi, want)
 }
 
 /// The end of the last token taken.
@@ -189,8 +189,15 @@ pub fn Parser.foreign_name(mut p: Parser, what: str) -> Name fails { Diag } {
 }
 
 /// A field to fill or take apart. Only `name = ..` can be a reserved word: alone it is also a local.
-pub fn Parser.field_name(mut p: Parser) -> Name fails { Diag } {
-    if p.next_is("=") { p.foreign_name("a field")? } else { p.name("a field")? }
+/// `example` is what may follow its `=`.
+pub fn Parser.field_name(mut p: Parser, example: str) -> Name fails { Diag } {
+    let after = p.toks[std.num.min(p.pos + 1, p.toks.len() - 1)]
+    if is_reserved(p.here_text()) && after.kind == .Word && !after.line_start { fail p.unexpected("a field") }
+    let name = p.foreign_name("a field")?
+    if is_reserved(name.text) && !p.at("=") && !p.at(":") {
+        fail bad(name.span, "`${name.text}` is a keyword, so it can't also be a local", "write `${name.text} = ${example}`")
+    }
+    name
 }
 
 /// `shop.cart` or `Line.total`: names joined by tight dots.

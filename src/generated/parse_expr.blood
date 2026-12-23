@@ -453,7 +453,7 @@ priv fn Parser.construct(mut p: Parser, lo: u64, head: ExprId) -> ExprId fails {
                 rest = .Some(p.expression()?)
                 break
             }
-            let name = p.field_name()?
+            let name = p.field_name("value")?
             if p.at(":") {
                 fail bad(p.here().span, "`:` gives a type; a value uses `=`", "write `${name.text} = ..`")
             }

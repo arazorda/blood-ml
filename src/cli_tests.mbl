@@ -9,7 +9,7 @@ test "the version in the executable agrees with the package" =
     assert field_texts(Fs.read_text("package.blood")?, "version") == [VERSION]
 
 test "each starter translates, is formatted and passes its own test" =
-  provide std.sys.Host
+  provide std.sys.Host, std.tasks.PoolTasks
     let dir = std.test.TempDir.new()?
     defer dir.close_quiet()
     let root = Fs.resolve(dir.path())?
@@ -69,7 +69,7 @@ test "diagnostics use character columns and half-open byte spans, without color 
     assert number_at(x, "col") == 3 and number_at(x, "byte_lo") == 4 and number_at(x, "byte_hi") == 5
 
 test "lint includes local Blood and maps advice, dead code and imports to the source" =
-  provide std.sys.Host
+  provide std.sys.Host, std.tasks.PoolTasks
     let dir = std.test.TempDir.new()?
     defer dir.close_quiet()
     let root = Fs.resolve(dir.path())?

@@ -430,7 +430,7 @@ def Parser.construct(mut p : Parser, lo : u64, head : ExprId) -> ExprId
       if p.eat("..") then
         rest = .Some(p.expression()?)
         break
-      let name = p.field_name()?
+      let name = p.field_name("value")?
       if p.at(":") then
         fail bad(p.here().span, "`:` gives a type; a value uses `=`", "write `${name.text} = ..`")
       let value : Option ExprId = if p.eat("=") then .Some(if p.at_block() then p.block()? else p.expression()?) else .None

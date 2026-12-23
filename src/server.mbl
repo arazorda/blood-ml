@@ -232,7 +232,7 @@ pub record Checked
   pub drafts  : Vec Draft = []
   pub trees   : Vec Parsed = []
   names       : Names = Names {}
-  helpers     : Vec (Vec str) = []
+  lifted      : Vec (Map u64 str) = []
 
 pub def Checked.refresh(mut k : Checked, open : Map str str)
   needs Fs
@@ -247,7 +247,6 @@ pub def Checked.refresh(mut k : Checked, open : Map str str)
   if not same then
     k.trees.clear()
     k.drafts.clear()
-    k.helpers.clear()
   let sources : Vec str = []
   let changed : Vec bool = []
   for i in 0..files.len()
@@ -259,26 +258,14 @@ pub def Checked.refresh(mut k : Checked, open : Map str str)
     names.add(k.trees[i].module)
     changed.push(fresh)
     sources.push(src)
-  let reuse =
-    same and names.defs == k.names.defs and names.newtypes == k.names.newtypes
-      and names.changing == k.names.changing and names.reading == k.names.reading and names.words == k.names.words
+  let reuse = same and names == k.names
   k.names = names.clone()
+  let lifted = [names.lift(t.module) for t in k.trees]
   for i in 0..files.len()
-    -- Emitting a file adds just its lifted helpers to the names later files have to avoid.
-    if reuse and not changed[i] then
-      for h in k.helpers[i]
-        names.defs.push(h.clone())
-      continue
-    let before = names.defs.len()
-    let d = translate_one(files[i].0, sources[i], files[i].1, k.trees[i], mut names)
-    let added = names.defs.slice(before, names.defs.len())
-    if same then
-      if added != k.helpers[i] then reuse = false
-      k.helpers[i] = added
-      k.drafts[i] = d
-    else
-      k.helpers.push(added)
-      k.drafts.push(d)
+    if reuse and not changed[i] and lifted[i] == k.lifted[i] then continue
+    let d = translate_one(files[i].0, sources[i], files[i].1, k.trees[i], names, lifted[i])
+    if same then k.drafts[i] = d else k.drafts.push(d)
+  k.lifted = lifted
 
 --- Checks `p` and shows what is wrong. Returns what is wrong with no file in particular.
 def Server.check(mut s : Server, move p : Project) -> str

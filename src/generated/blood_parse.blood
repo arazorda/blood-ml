@@ -46,17 +46,17 @@ priv fn reader(src: str, names: Names) -> BloodReader fails { Diag } {
     add_blood_names(src, mut own)
     let taken: Vec<str> = []
     let nearby: Vec<str> = []
-    for full in names.defs {
+    for full in names.defs.items_view() {
         taken.push(last_part(full))
     }
-    for full in own.defs {
+    for full in own.defs.items_view() {
         taken.push(last_part(full))
         nearby.push(last_part(full))
     }
     for i in 0..tokens.len() {
         if tokens[i].text(src) != "namespace" || i + 1 >= tokens.len() { continue }
         let (home, _) = path_at(src, tokens, i + 1)
-        for full in names.defs {
+        for full in names.defs.items_view() {
             if (full == "${home}.${last_part(full)}") { nearby.push(last_part(full)) }
         }
     }

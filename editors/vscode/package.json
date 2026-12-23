@@ -2,7 +2,7 @@
   "name": "blood-ml",
   "displayName": "blood-ml",
   "description": "blood-ml: readable, ML-style syntax for Blood. Colours, errors as you type, hover, go to definition and formatting.",
-  "version": "0.0.9",
+  "version": "0.0.10",
   "publisher": "arazorda",
   "license": "MIT",
   "repository": { "type": "git", "url": "https://github.com/arazorda/blood-ml.git", "directory": "editors/vscode" },

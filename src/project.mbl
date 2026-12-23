@@ -172,22 +172,21 @@ pub def project_files(p : Project, open : Map str str) -> (Vec (str, str), Names
 --- Translates every `.mbl` file of `p` without writing anything. `open` has the text of files that may
 --- differ from the disk, by their path from `root`.
 pub def drafts(p : Project, open : Map str str) -> Vec Draft
-  needs Fs
+  needs Fs, std.tasks.Tasks
   fails IoError, Malformed =
   let (files, names) = project_files(p, open)?
   let sources : Vec str = []
   for (f, _) in files
     let text = open.get_cloned(f) ?? Fs.read_text("${p.root}/$f")?
     sources.push(move text)
-  let parsed = [parse(src) for src in sources]
+  let parsed = std.tasks.par_map_dynamic(sources, 1, \src -> parse(src))
   -- Any file may use or clash with a name from another, so all are known before the first is written.
   for q in parsed
     names.add(q.module)
-  let out : Vec Draft = []
-  for i in 0..files.len()
-    let (f, to) = files[i]
-    out.push(translate_one(f, sources[i], to, parsed[i], mut names))
-  out
+  let lifted = [names.lift(q.module) for q in parsed]
+  let every = [i for i in 0..files.len()]
+  std.tasks.par_map_dynamic(every, 1, \i ->
+    translate_one(files[i].0, sources[i], files[i].1, parsed[i], names, lifted[i]))
 
 --- Everything the package or workspace `p` defines.
 pub def package_names(p : Project) -> Names
@@ -249,7 +248,7 @@ pub def written_by_hand(p : Project, src : str) -> Vec str
 
 --- What to write for `p`, or what is wrong with it.
 pub def translate(p : Project) -> Build
-  needs Fs
+  needs Fs, std.tasks.Tasks
   fails IoError, Malformed =
   let b = Build {}
   for d in move drafts(p, Map.new())?
@@ -283,7 +282,7 @@ pub def blood_definition(src, wanted : str, mut names : Names) -> Option Span =
     if not wanted.is_empty() then
       if "$home.$name" == wanted then return .Some(Span { lo = toks[i + 1].span.lo, hi = toks[next - 1].span.hi })
       continue
-    names.defs.push("$home.$name")
+    let _ = names.defs.insert("$home.$name")
     if word != "fn" or not name.contains(".") then continue
     let open_ = std.num.max(next, angle_end(src, toks, next))
     if open_ + 1 >= toks.len() or toks[open_].text(src) != "(" or toks[open_ + 1].text(src) == ")" then continue
@@ -302,9 +301,9 @@ pub def blood_definition(src, wanted : str, mut names : Names) -> Option Span =
   .None
 
 --- `src`, already parsed, as Blood. `names` are the whole package's.
-pub def translate_one(from_, src, to_ : str, parsed : Parsed, mut names : Names) -> Draft =
+pub def translate_one(from_, src, to_ : str, parsed : Parsed, names : Names, lifted : Map u64 str) -> Draft =
   let base = from_.split("/")
-  let e = emit(parsed.module, "${base[base.len() - 1]}", mut names)
+  let e = emit(parsed.module, "${base[base.len() - 1]}", names, lifted)
   let Emitted { gaps, text, segs, links, defs, known, errors = unwritable, unused_imports } = move e
   let errors = parsed.errors.clone()
   for x in move unwritable
@@ -326,18 +325,22 @@ pub def write_build(p : Project, b : Build)
   -- All of it is checked before any of it is touched.
   stays_home(p)?
   let old : Vec str = []
+  let safe : Set str = Set.new()
   for src in p.srcs
     let folder = joined(src, FOLDER)
     if Fs.exists("${p.root}/$folder")? then
       no_link(p.root, folder)?
+      let _ = safe.insert(folder.clone())
       find_files(p.root, folder, ".blood", mut old)?
+  let wanted : Set str = Set.new()
   for m in b.made
+    let _ = wanted.insert(m.to_.clone())
     let folder = m.to_[0..m.to_.rfind("/") ?? 0].clone()
     while folder.contains("/") and not Fs.exists("${p.root}/$folder")?
       folder = folder[0..folder.rfind("/") ?? 0].clone()
-    if Fs.exists("${p.root}/$folder")? then no_link(p.root, folder)?
+    if safe.insert(folder.clone()) and Fs.exists("${p.root}/$folder")? then no_link(p.root, folder)?
   for f in old
-    if b.made.any(\m -> m.to_ == f) then continue
+    if wanted.contains(f) then continue
     if Fs.read_text("${p.root}/$f")?.starts_with(BANNER) then Fs.remove("${p.root}/$f")?
   for m in b.made
     let path = "${p.root}/${m.to_}"
@@ -347,7 +350,18 @@ pub def write_build(p : Project, b : Build)
       if not now.starts_with(BANNER) then
         fail Occupied { message = "${m.to_} wasn't made by blood-ml, so it was left alone; move it out of the generated folder" }
     Fs.make_dir_all(path[0..path.rfind("/") ?? 0].clone())?
-    std.sys.write_text(path, m.text)?
+    replace_text(path, m.text)?
+
+--- Puts `text` at `path` in one step, without waiting for the disk: what is lost can be made again.
+pub def replace_text(path, text : str)
+  needs Fs
+  fails IoError =
+  let f = std.sys.AtomicFile.create(path, 420)?
+  case try f.write_all(std.bytes.of_str(text)) of
+    .Ok(_) -> std.sys.AtomicFile.commit(move f)?
+    .Err(e) ->
+      std.sys.AtomicFile.abort(move f)
+      fail e
 
 --- Refuses a project whose sources are somewhere else, through a link or a `..`: nothing there is ours to
 --- write or delete, and Blood wouldn't read it either.

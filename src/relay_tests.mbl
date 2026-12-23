@@ -4,8 +4,7 @@ module blood_ml
 --- `pieces` as they come out, `|` between what is written at each step.
 def relayed(pieces : Vec str) -> str =
   let src = "module shop\n\ndef add(a, b : u64) -> u64 =\n  a + b\n"
-  let names = Names {}
-  let made : Vec Made = [translate_one("a.mbl", src, "generated/a.blood", parse(src), mut names).made]
+  let made : Vec Made = [translate_one("a.mbl", src, "generated/a.blood", parse(src), Names {}, Map.new()).made]
   let r = Relay {}
   let out : Vec str = []
   for p in pieces
@@ -33,7 +32,7 @@ test "debug messages and assertion failures can arrive in pieces" =
 
 test "test output remaps anywhere in a line and preserves arbitrary bytes" =
   let src = "module shop\n\ndef add(a, b : u64) -> u64 =\n  a + b\n"
-  let made : Vec Made = [translate_one("a.mbl", src, "generated/a.blood", parse(src), mut Names {}).made]
+  let made : Vec Made = [translate_one("a.mbl", src, "generated/a.blood", parse(src), Names {}, Map.new()).made]
   let r = Relay { lines = true }
   assert r.feed("  fail cases=1: generated/a.bl", "", made).is_empty()
   let got = r.feed("ood:5: 44\nnext\nlast", "", made)

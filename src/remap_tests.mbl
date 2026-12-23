@@ -5,8 +5,7 @@ import std.sys (Fs)
 
 def sample() -> Made =
   let src = "module shop\n\ndef add(a, b : u64) -> u64 =\n  a + b\n"
-  let names = Names {}
-  translate_one("src/a.mbl", src, "src/generated/a.blood", parse(src), mut names).made
+  translate_one("src/a.mbl", src, "src/generated/a.blood", parse(src), Names {}, Map.new()).made
 
 test "a generated place becomes the source's" =
   let m = sample()
@@ -197,7 +196,7 @@ layer Rates.Sum(k : u64) provides Rates
 
 --- Every marked line of `src` without its refusal, and every refusal without its mark.
 def misplaced(src : str) -> Vec str
-  needs Fs, std.sys.Process, std.sys.Env
+  needs Fs, std.sys.Process, std.sys.Env, std.tasks.Tasks
   fails std.sys.IoError, std.Malformed, Occupied =
   let dir = std.test.TempDir.new()?
   let problem : Vec str = []
@@ -230,7 +229,7 @@ def misplaced(src : str) -> Vec str
   problem
 
 test "Blood's refusals land on the .mbl line that caused them" =
-  provide std.sys.Host
+  provide std.sys.Host, std.tasks.PoolTasks
     assert std.text.join(misplaced(MISTAKES)?, "\n") == ""
     assert std.text.join(misplaced(UNKNOWN)?, "\n") == ""
     assert std.text.join(misplaced(TWICE)?, "\n") == ""
@@ -238,7 +237,7 @@ test "Blood's refusals land on the .mbl line that caused them" =
 
 test "the whole of what is wrong is pointed at" =
   let src = "module m\ndef f(n : u64) -> str = g(n).x + h(n)\ndef k() -> P = P { a = 1 }\n"
-  let m = translate_one("a.mbl", src, "a.blood", parse(src), mut Names {}).made
+  let m = translate_one("a.mbl", src, "a.blood", parse(src), Names {}, Map.new()).made
   let g = place_of(m.text, m.text.find("g(n)")?)
   let there = Refused { path = "a.blood", line = g.line, col = g.col, code = "type_mismatch", message = "" }
   let s = spot(m, there)
@@ -269,8 +268,7 @@ test "a guess is only passed on when it is close" =
 
 test "a function that can't be kept" =
   let src = "module shop\n\ndef f(b : u64) =\n  let g : fn u64 -> u64 = \\x -> x + b\n"
-  let names = Names {}
-  let m = translate_one("src/a.mbl", src, "src/generated/a.blood", parse(src), mut names).made
+  let m = translate_one("src/a.mbl", src, "src/generated/a.blood", parse(src), Names {}, Map.new()).made
   let p = place_of(m.text, m.text.find("{ x =>")?)
   let report = "[check] unsupported closure: a closure is second-class: pass a closure literal (such as `{ x => f(x) }`) (shop.f) at src/generated/a.blood:${p.line}:${p.col} (expr 2)"
   let made : Vec Made = [move m]
@@ -309,7 +307,7 @@ test "a duplicate points back into the other source file" =
 test "a private record pattern must be unambiguous in the refused function" =
   for (pat, expected) in [("Box { x }", "Box { x }"), ("(Box { x }, Box { .. })", "read")]
     let src = "module shop\ndef other(b : Box) = let Box { x } = b\ndef read(b : Box) -> u64 =\n  case b of\n    $pat -> x\n"
-    let m = translate_one("a.mbl", src, "a.blood", parse(src), mut Names {}).made
+    let m = translate_one("a.mbl", src, "a.blood", parse(src), Names {}, Map.new()).made
     let pos = place_of(m.text, m.text.find("priv fn read")?)
     let span = spot(m, Refused { path = "a.blood", line = pos.line, col = 1, code = "privacy_violation", message = "priv struct pattern" })
     assert src[span.lo..span.hi] == expected

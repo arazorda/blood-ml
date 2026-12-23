@@ -53,7 +53,8 @@ pub def format(src : str) -> Result str (Vec Diag) =
 def blood_for(p : Parsed) -> str =
   let names = Names {}
   names.add(p.module)
-  emit(p.module, "", mut names).text
+  let lifted = names.lift(p.module)
+  emit(p.module, "", names, lifted).text
 
 --- Every comment, without the space that may differ.
 def comments_in(src : str) -> Vec str =

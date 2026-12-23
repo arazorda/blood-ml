@@ -29,7 +29,8 @@ pub def convert_source(src : str, names : Names, shorten : bool) -> Result str (
   let help = "this is a bug in blood-ml; please report it with the file"
   let changed = "blood-ml would change what this means, so it left the file alone"
   let all_ = names.clone()
-  let direct = emit(settled(m), "", mut all_)
+  let lifted = all_.lift(m)
+  let direct = emit(settled(m), "", all_, lifted)
   if not direct.errors.is_empty() then return .Err([direct.errors[0].clone()])
   let there = case try words_of(direct.text) of
     .Ok(x)  -> x
@@ -65,7 +66,8 @@ def differs(out : str, there : Vec Word, names : Names)
   let back = parse(out)
   if not back.errors.is_empty() then fail bad(start, "blood-ml can't read what it made of this file: ${render(back.errors[0], "the result", out)}", help)
   let all_ = names.clone()
-  let again = emit(settled(back.module), "", mut all_)
+  let lifted = all_.lift(back.module)
+  let again = emit(settled(back.module), "", all_, lifted)
   if not again.errors.is_empty() then fail bad(start, "blood-ml can't use what it made of this file: ${render(again.errors[0], "the result", out)}", help)
   let here = words_of(again.text)?
   if apart(there, here, false, 0, 0) is .Some(found) then

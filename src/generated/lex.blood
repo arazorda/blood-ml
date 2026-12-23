@@ -170,7 +170,7 @@ pub fn number_end(src: str, at: u64, end: u64, whole: bool) -> u64 {
 }
 
 /// Compares bytes, since a slice could end inside a character.
-priv fn spells(src: str, at: u64, end: u64, op: str) -> bool {
+pub fn spells(src: str, at: u64, end: u64, op: str) -> bool {
     if at + op.len() > end { return false }
     for i in 0..op.len() {
         if src.byte(at + i) != op.byte(i) { return false }

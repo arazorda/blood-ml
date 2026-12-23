@@ -72,16 +72,11 @@ priv fn Emitter.plan_helpers(mut o: Emitter, a: Ast, sig: Signature, body: Optio
             if !o.defines(n.text) && !o.alias_of(n.text) { hidden.push(Bound { name: n.text, kind: .Hidden, at: n.span }) }
         }
     }
-    let prefix = std.text.ascii_lower_str(std.text.join([ "${s}" for s in owner.split(".") ], "_"))
     for h in helpers {
         if o.helper_named(h.sig.name.text) is .Some(_) {
             o.errors.push(bad(h.sig.name.span, "there are two helpers called `${h.sig.name.text}`", ""))
         }
-        let full = "${prefix}_${h.sig.name.text}"
-        while o.defines(full) || o.names.words.contains(full) {
-            full.push("_")
-        }
-        o.names.defs.push("${o.home}.${full}")
+        let full = o.lifted.get_cloned(h.sig.name.span.lo) ?? ""
         o.helpers.push(Helper { name: h.sig.name.text.clone(), full, at: h.sig.name.span, reads: [], changes: [], inputs: [ (p.name.text.clone(), p.access) for p in h.sig.params ], fails_: h.sig.fails_.len() > 0 })
     }
     o.outer_types = Map.new()

@@ -1,4 +1,4 @@
---- What v0.08 added, in use.
+--- What v0.0.8 added, in use.
 module forms.rest
 
 import std.meta (DerivePlan, ImplFn, Schema)

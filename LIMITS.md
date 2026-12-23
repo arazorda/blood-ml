@@ -32,6 +32,7 @@ These hold in hand-written `.blood` files too.
 | Calling a function that returns a `view str` directly on `x ?? ""`, `if`, `case` or another such call is refused ("a view into this value outlives the copy of it made here"). | Name it with `let` first, or take the part inside each branch. |
 | Passing a `view str` slice (inline or in a `let`) to a function taking `str` that has any `s.clone()` return path is refused with `view_escapes`, even with `-> str from nothing`. Reported in [anomalyco/blood#363](https://github.com/anomalyco/blood/issues/363) and [anomalyco/blood#1610](https://github.com/anomalyco/blood/issues/1610) (fixed on `dev`). | Take `view str` on the callee, avoid `s.clone()`, or pass `(text, start, end)`. |
 | An unannotated `let` with an `if` mixing `[item]` and `Vec a` fails in both branch orders (`expected [T; 1], found Vec<T>` and vice versa). Reported as [anomalyco/blood#2928](https://github.com/anomalyco/blood/issues/2928). | Annotate the binding: `let base : Vec a = if .. then [item] else xs.clone()`. |
+| In a `case` over an owned or linear value (`case move r of`), a literal subpattern or guard in a sibling arm (such as `.Err { e = .Bad { code = 1u32 } }`) forces the whole scrutinee into borrow mode, rejecting moving out of another arm with `view_escapes`. Tracked as [anomalyco/blood#1428](https://github.com/anomalyco/blood/issues/1428). | Bind the field as a variable (`.Err { e = .Bad { code } }`) and check `code == 1u32` inside the arm body. |
 
 ### Functions
 

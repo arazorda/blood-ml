@@ -78,15 +78,10 @@ def Emitter.plan_helpers(
     -- Those the module also defines stay visible.
     for n in move locals
       if not o.defines(n.text) and not o.alias_of(n.text) then hidden.push(Bound { name = n.text, kind = .Hidden, at = n.span })
-  let prefix = std.text.ascii_lower_str(std.text.join(["$s" for s in owner.split(".")], "_"))
   for h in helpers
     if o.helper_named(h.sig.name.text) is .Some(_) then
       o.errors.push(bad(h.sig.name.span, "there are two helpers called `${h.sig.name.text}`", ""))
-    let full = "${prefix}_${h.sig.name.text}"
-    -- No name in any file can be this one, so nothing hides it and nobody else calls it.
-    while o.defines(full) or o.names.words.contains(full)
-      full.push("_")
-    o.names.defs.push("${o.home}.$full")
+    let full = o.lifted.get_cloned(h.sig.name.span.lo) ?? ""
     o.helpers.push(Helper {
       name = h.sig.name.text.clone(),
       full,

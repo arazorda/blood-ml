@@ -49,15 +49,15 @@ def reader(src : str, names : Names) -> BloodReader
   add_blood_names(src, mut own)
   let taken : Vec str = []
   let nearby : Vec str = []
-  for full in names.defs
+  for full in names.defs.items_view()
     taken.push(last_part(full))
-  for full in own.defs
+  for full in own.defs.items_view()
     taken.push(last_part(full))
     nearby.push(last_part(full))
   for i in 0..tokens.len()
     if tokens[i].text(src) != "namespace" or i + 1 >= tokens.len() then continue
     let (home, _) = path_at(src, tokens, i + 1)
-    for full in names.defs
+    for full in names.defs.items_view()
       if full == "$home.${last_part(full)}" then nearby.push(last_part(full))
   let toks = discard_first(src, derive_last(src, types_last(src, one_way(src, tokens), false)))
   BloodReader { src = src.clone(), toks, notes = move notes, taken, nearby }

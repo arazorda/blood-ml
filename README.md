@@ -51,7 +51,7 @@ pub def total(prices : Vec u64, off : Percent) -> u64 =
     def cut(price : u64) -> u64 = discount(price, off)
 ```
 
-This is v0.09, and blood-ml is written in itself: see [src](src). The syntax, what comes later and why are in [FUTURE.md](FUTURE.md); what to watch out for is in [LIMITS.md](LIMITS.md).
+This is v0.0.10, and blood-ml is written in itself: see [src](src). The syntax, what comes later and why are in [FUTURE.md](FUTURE.md); what to watch out for is in [LIMITS.md](LIMITS.md).
 
 ## Use it
 
@@ -93,7 +93,7 @@ Your files are never touched while you type: unsaved text is checked in a copy u
 ## Examples
 
 * [examples/ledger](examples/ledger): a 350-line budget report. Try `blood-ml run -- sample.txt` there.
-* [examples/shop](examples/shop): the v0.01 and v0.02 examples from `FUTURE.md`.
+* [examples/shop](examples/shop): the v0.0.1 and v0.0.2 examples from `FUTURE.md`.
 * [examples/forms](examples/forms): every form at least once.
 * [examples/tea](examples/tea): most of the language on one page, as in [this picture](examples/tea/tea.png).
 * [examples/today](examples/today): a to-do list in a native window, using Blood's `ui`. Run `blood pkg fetch` there, then `blood-ml run -- list.md`.

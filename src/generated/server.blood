@@ -249,7 +249,7 @@ pub struct Checked {
     pub drafts: Vec<Draft> = []
     pub trees: Vec<Parsed> = []
     priv names: Names = Names {}
-    priv helpers: Vec<Vec<str>> = []
+    priv lifted: Vec<Map<u64, str>> = []
 }
 
 pub fn Checked.refresh(mut k: Checked, open: Map<str, str>) needs { std.sys.Fs } fails { std.sys.IoError, Malformed } {
@@ -264,7 +264,6 @@ pub fn Checked.refresh(mut k: Checked, open: Map<str, str>) needs { std.sys.Fs }
     if !same {
         k.trees.clear()
         k.drafts.clear()
-        k.helpers.clear()
     }
     let sources: Vec<str> = []
     let changed: Vec<bool> = []
@@ -277,29 +276,15 @@ pub fn Checked.refresh(mut k: Checked, open: Map<str, str>) needs { std.sys.Fs }
         changed.push(fresh)
         sources.push(src)
     }
-    let reuse = {
-        same && names.defs == k.names.defs && names.newtypes == k.names.newtypes && names.changing == k.names.changing && names.reading == k.names.reading && names.words == k.names.words
-    }
+    let reuse = same && names == k.names
     k.names = names.clone()
+    let lifted = [ names.lift(t.module) for t in k.trees ]
     for i in 0..files.len() {
-        if reuse && !changed[i] {
-            for h in k.helpers[i] {
-                names.defs.push(h.clone())
-            }
-            continue
-        }
-        let before = names.defs.len()
-        let d = translate_one(files[i].0, sources[i], files[i].1, k.trees[i], mut names)
-        let added = names.defs.slice(before, names.defs.len())
-        if same {
-            if added != k.helpers[i] { reuse = false }
-            k.helpers[i] = added
-            k.drafts[i] = d
-        } else {
-            k.helpers.push(added)
-            k.drafts.push(d)
-        }
+        if reuse && !changed[i] && lifted[i] == k.lifted[i] { continue }
+        let d = translate_one(files[i].0, sources[i], files[i].1, k.trees[i], names, lifted[i])
+        if same { k.drafts[i] = d } else { k.drafts.push(d) }
     }
+    k.lifted = lifted
 }
 
 /// Checks `p` and shows what is wrong. Returns what is wrong with no file in particular.

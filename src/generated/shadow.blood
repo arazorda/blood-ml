@@ -14,7 +14,7 @@ priv fn put(folder: str, rel: str, text: str, mut kept: Set<str>) needs { std.sy
     let path = "${folder}/${rel}"
     if (std.sys.Fs.read_text(path) ?? "") == text && std.sys.Fs.exists(path)? { return }
     std.sys.Fs.make_dir_all(path[0..(path.rfind("/") ?? 0)].clone())?
-    std.sys.write_text(path, text)?
+    replace_text(path, text)?
 }
 
 /// Makes the copy in `folder` match `p`, with `drafts` as its generated files. A module with a gap in it

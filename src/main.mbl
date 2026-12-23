@@ -4,7 +4,7 @@ module blood_ml
 import std.os (Libc)
 import std.sys (ColorMode, IoError, Process, Stdio, Fs)
 
-pub const VERSION : str = "0.0.9"
+pub const VERSION : str = "0.0.10"
 
 const USAGE : str = """
   usage: blood-ml COMMAND [OPTIONS]
@@ -28,7 +28,7 @@ const USAGE : str = """
 data NewKind = App | Lib | Workspace deriving Copy, Eq
 
 pub def main() -> () =
-  provide std.sys.Host, Libc
+  provide std.sys.Host, Libc, std.tasks.PoolTasks
     let args = std.os.args()
     let code =
       try command(args)?
@@ -48,7 +48,7 @@ def failed(args : Vec str, message : str) -> u8
   out.finish() ?? 1
 
 pub def command(args : Vec str) -> u8
-  needs Fs, Process, Stdio, std.sys.Env, Libc
+  needs Fs, Process, Stdio, std.sys.Env, Libc, std.tasks.Tasks
   fails IoError, Malformed, Occupied =
   let verb = if args.len() > 0 then args[0].clone() else ""
   let rest = if args.len() > 1 then args.slice(1, args.len()) else []

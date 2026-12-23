@@ -1,4 +1,4 @@
---- Every v0.06 and v0.07 form at least once.
+--- Every v0.0.6 and v0.0.7 form at least once.
 module forms.more
 
 import std.sys (Fs)

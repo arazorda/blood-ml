@@ -3,7 +3,12 @@ module blood_ml
 
 import std.sys (MemFs, Fs)
 
-def draft_of(src : str) -> Draft = translate_one("a.mbl", src, "generated/a.blood", parse(src), mut Names {})
+def draft_of(src : str) -> Draft =
+  let parsed = parse(src)
+  let names = Names {}
+  names.add(parsed.module)
+  let lifted = names.lift(parsed.module)
+  translate_one("a.mbl", src, "generated/a.blood", parsed, names, lifted)
 
 test "messages are cut out of whatever arrives" =
   let q = Inbox {}
@@ -89,7 +94,7 @@ test "a definition is shown as it was written, up to its body" =
   assert headline(src, src.find("R")?) == "```mbl\nrecord R\n```"
 
 test "only files of the package itself are read, saved or not" =
-  provide MemFs
+  provide MemFs, std.tasks.PoolTasks
     Fs.make_dir_all("/p/inner")?
     std.sys.write_text("/p/package.blood", "Package { name: \"p\" }\n")?
     std.sys.write_text("/p/inner/package.blood", "Package { name: \"q\" }\n")?
@@ -100,7 +105,7 @@ test "only files of the package itself are read, saved or not" =
     assert std.text.join([d.made.from_.clone() for d in drafts(p, open)?], " ") == "new.mbl sub/s.mbl"
 
 test "a copy holds the unsaved text, what others wrote, and nothing old" =
-  provide MemFs, std.sys.Process.Test
+  provide MemFs, std.sys.Process.Test, std.tasks.PoolTasks
     Fs.make_dir_all("/p/src")?
     std.sys.write_text("/p/package.blood", "Package { name: \"p\" }\n")?
     std.sys.write_text("/p/src/a.mbl", "module m\ndef f() -> u64 = 1\n")?
@@ -167,8 +172,9 @@ def checked_sources(sources : Vec str) -> Checked =
   for src in sources
     k.trees.push(parse(src))
     names.add(k.trees[k.trees.len() - 1].module)
+  let lifted = [names.lift(t.module) for t in k.trees]
   for i in 0..sources.len()
-    k.drafts.push(translate_one("$i.mbl", sources[i], "generated/$i.blood", k.trees[i], mut names))
+    k.drafts.push(translate_one("$i.mbl", sources[i], "generated/$i.blood", k.trees[i], names, lifted[i]))
   k
 
 test "show signatures use the same printer as convert" =
@@ -277,7 +283,7 @@ test "quick fixes use the actual diagnostic span" =
   assert replacement.is_empty() and piece(src, span) == "mut "
 
 test "an edit in a different file invalidates a lifted helper name" =
-  provide MemFs
+  provide MemFs, std.tasks.PoolTasks
     Fs.make_dir_all("/p")?
     std.sys.write_text("/p/package.blood", "Package { name: \"p\" }")?
     let p = find_project("/p")? ?? fail NotFound {}

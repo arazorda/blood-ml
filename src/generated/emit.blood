@@ -69,6 +69,7 @@ pub struct Emitter {
     pub home: str = ""
     /// What the package defines.
     pub names: Names = Names {}
+    pub lifted: Map<u64, str> = Map.new()
     /// The `where` helpers in reach, and what the code written since they were set has used.
     pub helpers: Vec<Helper> = []
     pub outer_types: Map<str, str> = Map.new()
@@ -133,17 +134,18 @@ pub fn escaped_path(path: str) -> str {
 }
 
 /// Full paths of what a package defines, in every file of it.
-@derive(Default)
+@derive(Default, Eq)
 pub struct Names {
-    pub defs: Vec<str> = []
+    pub defs: Set<str> = Set.new()
     /// These are built and matched like `OrderId(5)`.
-    pub newtypes: Vec<str> = []
+    pub newtypes: Set<str> = Set.new()
     /// Methods, without their types, that may change what they are called on.
-    pub changing: Vec<str> = []
+    pub changing: Set<str> = Set.new()
+    pub short: Set<str> = Set.new()
     /// Methods seen with a borrowed receiver. A changing one with the same name wins.
-    pub reading: Vec<str> = []
+    pub reading: Set<str> = Set.new()
     /// Those with a `_` that some file uses for whatever it likes.
-    pub words: Vec<str> = []
+    pub words: Set<str> = Set.new()
 }
 
 /// The commonest methods of Blood's own types that only read.
@@ -153,7 +155,7 @@ pub fn Names.add(mut n: Names, m: Module) {
     let home = m.name.text.clone()
     let imports = m.imports.clone()
     for w in m.words {
-        n.words.push(w.clone())
+        let _ = n.words.insert(w.clone())
     }
     for it in m.items {
         if (it.kind is .Section { name, imports: next }) {
@@ -162,8 +164,10 @@ pub fn Names.add(mut n: Names, m: Module) {
         }
         if item_name(it) is .Some(name) {
             let full = "${home}.${name.text}"
-            if (it.kind is .Newtype { .. }) { n.newtypes.push(full.clone()) }
-            n.defs.push(full)
+            if (it.kind is .Newtype { .. }) {
+                let _ = n.newtypes.insert(full.clone())
+            }
+            let _ = n.defs.insert(full)
         }
         match it.kind {
             .Def { sig, .. } if sig.name.text.contains(".") => {
@@ -205,13 +209,56 @@ priv fn Names.add_method(mut n: Names, name: str, sig: Signature) {
 /// Called for a method with at least one input: `m.Line.total` for a type, or `total` for a trait.
 pub fn Names.method(mut n: Names, name: str, access: Access) {
     if access is .Read {
-        if !n.reading.contains(name) { n.reading.push(name.clone()) }
-    } else if !n.changing.contains(name) { n.changing.push(name.clone()) }
+        let _ = n.reading.insert(name.clone())
+    } else {
+        let _ = n.changing.insert(name.clone())
+        let _ = n.short.insert(last_part(name))
+    }
 }
 
-/// `names` are those of the whole package; the helpers written here are added to them.
-pub fn emit(m: Module, file: str, mut names: Names) -> Emitted {
-    let o = Emitter { home: m.name.text.clone(), names: std.mem.take(mut names) }
+/// What Blood calls each `where` helper of `m`, by where its name starts. No name in any file is one of
+/// these, so nothing hides it and nobody else calls it.
+pub fn Names.lift(mut n: Names, m: Module) -> Map<u64, str> {
+    let out: Map<u64, str> = Map.new()
+    let home = m.name.text.clone()
+    for it in m.items {
+        match it.kind {
+            .Section { name, .. } => { home = name.text.clone() }
+            .Def { sig, helpers, .. } => n.lift_all(home, sig.name.text, helpers, mut out),
+            .Trait { name, members, .. } | .Service { name, members, .. } | .Layer { name, members, .. } => {
+                for x in members {
+                    n.lift_all(home, "${name.text}.${x.sig.name.text}", x.helpers, mut out)
+                }
+            }
+            .Impl { for_, members, .. } => {
+                for x in members {
+                    n.lift_all(home, "${impl_owner(m.ast, for_)}.${x.sig.name.text}", x.helpers, mut out)
+                }
+            }
+            _ => (),
+        }
+    }
+    out
+}
+
+pub fn impl_owner(a: Ast, for_: TypeId) -> str {
+    if (a.types[for_.raw].kind is .Path { name, .. }) { name.clone() } else { "impl" }
+}
+
+priv fn Names.lift_all(mut n: Names, home: str, owner: str, helpers: Vec<Member>, mut out: Map<u64, str>) {
+    let prefix = std.text.ascii_lower_str(owner.replace(".", "_"))
+    for h in helpers {
+        let full = "${prefix}_${h.sig.name.text}"
+        while (n.words.contains(full) || !n.defs.insert("${home}.${full}")) {
+            full.push("_")
+        }
+        out.insert(h.sig.name.span.lo, full)
+    }
+}
+
+/// `names` are those of the whole package, and `lifted` what its helpers here are called.
+pub fn emit(m: Module, file: str, names: Names, lifted: Map<u64, str>) -> Emitted {
+    let o = Emitter { home: m.name.text.clone(), names: names.clone(), lifted: lifted.clone() }
     o.put("${BANNER}${file}. Edit that file instead.\n")
     let unused_imports: Vec<Import> = []
     let imports = m.imports.clone()
@@ -226,8 +273,7 @@ pub fn emit(m: Module, file: str, mut names: Names) -> Emitted {
         } else { o.item(m.ast, it) }
     }
     o.unused(imports, mut unused_imports)
-    let Emitter { text, segs, links, defs, known, errors, gaps, names: all_, .. } = move o
-    names = all_
+    let Emitter { text, segs, links, defs, known, errors, gaps, .. } = move o
     Emitted { gaps, text, segs, links, defs, known, errors, unused_imports }
 }
 
@@ -835,7 +881,7 @@ priv fn Emitter.only_reads(o: Emitter, a: Ast, base: ExprId, name: str) -> bool 
         if o.names.reading.contains(full) { return true }
         if o.names.reading.contains(name) && !o.names.changing.contains(name) { return true }
     }
-    if (o.names.changing.any({ c => c == name || c.ends_with(".${name}") })) { return false }
+    if o.names.short.contains(name) { return false }
     for r in READS {
         if r == name { return true }
     }

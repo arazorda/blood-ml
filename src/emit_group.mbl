@@ -38,7 +38,7 @@ pub def Emitter.group(mut o : Emitter, a : Ast, it : Item) =
       o.ty(a, for_)
       if derived then o.put(";")
       else
-        let owner = if a.types[for_.raw].kind is .Path { name, .. } then name.clone() else "impl"
+        let owner = impl_owner(a, for_)
         o.members(a, members, [], .None, Around {
           vars,
           given_ = given_.clone(),

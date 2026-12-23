@@ -8,7 +8,7 @@ test "the version in the executable agrees with the package" {
 }
 
 test "each starter translates, is formatted and passes its own test" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
         let root = std.sys.Fs.resolve(dir.path())?
@@ -78,7 +78,7 @@ test "diagnostics use character columns and half-open byte spans, without color 
 }
 
 test "lint includes local Blood and maps advice, dead code and imports to the source" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
         let root = std.sys.Fs.resolve(dir.path())?

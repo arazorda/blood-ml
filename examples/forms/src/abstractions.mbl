@@ -1,4 +1,4 @@
---- Every v0.02 form at least once: newtypes, helpers, traits, services, layers and concurrency.
+--- Every v0.0.2 form at least once: newtypes, helpers, traits, services, layers and concurrency.
 module forms.abstractions
 
 import std.sys (Fs, MemFs, IoError, Clock, write_text)

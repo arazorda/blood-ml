@@ -91,8 +91,10 @@ test "formatting generated modules settles once and preserves their Blood and no
   assert twice == once
   assert once.contains("import std.num (max) $note\n\n-- second\n")
   assert once.ends_with("$note\n")
-  let (a, b) = (Names {}, Names {})
-  assert emit(parse(src).module, "", mut a).text == emit(parse(once).module, "", mut b).text
+  let (a, b) = (parse(src).module, parse(once).module)
+  let (na, nb) = (Names {}, Names {})
+  let (la, lb) = (na.lift(a), nb.lift(b))
+  assert emit(a, "", na, la).text == emit(b, "", nb, lb).text
 
 test "unified diffs preserve line endings, context and offsets across hunks" =
   assert unified("m", "a", "a") == ""

@@ -19,7 +19,7 @@ def put(folder, rel, text : str, mut kept : Set str)
   let path = "$folder/$rel"
   if (Fs.read_text(path) ?? "") == text and Fs.exists(path)? then return
   Fs.make_dir_all(path[0..path.rfind("/") ?? 0].clone())?
-  std.sys.write_text(path, text)?
+  replace_text(path, text)?
 
 --- Makes the copy in `folder` match `p`, with `drafts` as its generated files. A module with a gap in it
 --- gets the function that fills gaps.

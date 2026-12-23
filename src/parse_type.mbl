@@ -261,7 +261,8 @@ def Parser.pattern_fields(mut p : Parser) -> (Vec PatField, bool)
         break
       if (p.at("move") or p.at("mut")) and not p.next_is("=") and p.toks[p.pos + 1].kind == .Word then
         fail bad_pattern_access(p.here().span, p.here_text())
-      let name = p.field_name()?
+      let name = p.field_name("name")?
+      if p.at(":") then fail bad(p.here().span, "`:` gives a type; a pattern uses `=`", "write `${name.text} = ..`")
       let pat : Option PatId = if p.eat("=") then .Some(p.pattern()?) else .None
       fields.push(PatField { name, pat })
       if not p.eat(",") then break

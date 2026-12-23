@@ -4,12 +4,12 @@ module blood_ml
 import std.sys (Fs, IoError, MemFs)
 
 def build(root : str)
-  needs Fs
+  needs Fs, std.tasks.Tasks
   fails IoError, std.Malformed, Occupied, NotFound =
   build_from("$root/src")?
 
 def build_from(folder : str)
-  needs Fs
+  needs Fs, std.tasks.Tasks
   fails IoError, std.Malformed, Occupied, NotFound =
   case find_project(folder)? of
     .Some(p) ->
@@ -32,7 +32,7 @@ test "the source folder is read from any layout of manifest" =
   assert field_texts("Package { name: \"x\", deps: [Dep { src: \"no\" }] }", "src").is_empty()
 
 test "only our own leftovers are deleted" =
-  provide MemFs
+  provide MemFs, std.tasks.PoolTasks
     package_at("/p")?
     Fs.make_dir_all("/p/src/generated")?
     std.sys.write_text("/p/src/generated/gone.blood", "${BANNER}gone.mbl. Edit that file instead.\n")?
@@ -42,7 +42,7 @@ test "only our own leftovers are deleted" =
     assert Fs.read_text("/p/src/generated/mine.blood")? == "namespace p\n"
 
 test "a link out of the generated folder is left alone" =
-  provide std.sys.Host
+  provide std.sys.Host, std.tasks.PoolTasks
     let dir = std.test.TempDir.new()?
     defer dir.close_quiet()
     let root = Fs.resolve(dir.path())?
@@ -61,7 +61,7 @@ test "a link out of the generated folder is left alone" =
     assert Fs.list("$root/theirs")?.len() == 1
 
 test "sources outside the package are left alone" =
-  provide std.sys.Host
+  provide std.sys.Host, std.tasks.PoolTasks
     let dir = std.test.TempDir.new()?
     defer dir.close_quiet()
     let root = Fs.resolve(dir.path())?
@@ -91,7 +91,7 @@ test "folders that are never read" =
   assert not is_unread("src/a.blood") and not is_unread("generated.blood")
 
 test "a hand-written file in the way is refused, not replaced" =
-  provide MemFs
+  provide MemFs, std.tasks.PoolTasks
     package_at("/p")?
     Fs.make_dir_all("/p/src/generated/deep")?
     std.sys.write_text("/p/src/generated/deep/a.blood", "namespace p\n")?
@@ -116,7 +116,7 @@ def workspace_at(root : str)
   std.sys.write_text("$root/one/a.mbl", "module one\nimport two (Id)\ndef f() -> Id = Id(1)\n")?
 
 test "every member of a workspace is translated, from anywhere in it" =
-  provide MemFs
+  provide MemFs, std.tasks.PoolTasks
     workspace_at("/w")?
     for from_ in ["/w", "/w/one", "/w/libs/two"]
       let p = find_project(from_)?.ok_or(NotFound {})?
@@ -146,7 +146,7 @@ test "a source folder of `.` is the package's own" =
     assert (find_project("/p")? ?? fail NotFound {}).srcs == ["lib"]
 
 test "clean removes only stamped Blood even when the source no longer parses" =
-  provide MemFs
+  provide MemFs, std.tasks.PoolTasks
     package_at("/p")?
     build("/p")?
     let p = find_project("/p")? ?? fail NotFound {}
@@ -165,5 +165,28 @@ test "hand-written Blood methods tell helpers which receivers only read" =
   assert names.reading.contains("m.Line.total") and not names.changing.contains("m.Line.total")
   assert names.changing.contains("m.Line.bump") and not names.reading.contains("m.Line.bump")
   let src = "module m\ndef f(mut line : Line) -> u64 = part()\n  where\n    def part() -> u64 = line.total()\n"
-  let out = translate_one("a.mbl", src, "generated/a.blood", parse(src), mut names).made.text
+  let parsed = parse(src)
+  let lifted = names.lift(parsed.module)
+  let out = translate_one("a.mbl", src, "generated/a.blood", parsed, names, lifted).made.text
   assert out.contains("fn f_part(line: Line)")
+
+test "parallel translation gives colliding helpers in two files distinct deterministic names" =
+  provide MemFs, std.tasks.PoolTasks
+    Fs.make_dir_all("/p/src")?
+    std.sys.write_text("/p/package.blood", "Package { name: \"p\" }\n")?
+    std.sys.write_text("/p/src/a.mbl", "module p\nrecord Line\n  n : u64\ndef Line.total(l : Line) -> u64 = x()\n  where\n    def x() -> u64 = l.n\n")?
+    std.sys.write_text("/p/src/b.mbl", "module p\ndef line_total() -> u64 = x()\n  where\n    def x() -> u64 = 1\n")?
+    let p = find_project("/p")? ?? fail NotFound {}
+    let b = translate(p)?
+    assert b.complaints.is_empty() and b.made.len() == 2
+    assert b.made[0].text.contains("priv fn line_total_x(")
+    assert b.made[1].text.contains("priv fn line_total_x_(")
+
+test "replace_text writes and overwrites atomically in MemFs" =
+  provide MemFs
+    Fs.make_dir_all("/p")?
+    replace_text("/p/out.blood", "first\n")?
+    assert Fs.read_text("/p/out.blood")? == "first\n"
+    replace_text("/p/out.blood", "second\n")?
+    assert Fs.read_text("/p/out.blood")? == "second\n"
+    assert Fs.list("/p")?.len() == 1

@@ -149,7 +149,7 @@ pub def number_end(src : str, at, end : u64, whole : bool) -> u64 =
   i
 
 --- Compares bytes, since a slice could end inside a character.
-def spells(src : str, at, end : u64, op : str) -> bool =
+pub def spells(src : str, at, end : u64, op : str) -> bool =
   if at + op.len() > end then return false
   for i in 0..op.len()
     if src.byte(at + i) != op.byte(i) then return false

@@ -40,7 +40,7 @@ pub fn Emitter.group(mut o: Emitter, a: Ast, it: Item) {
             o.put(" for ")
             o.ty(a, for_)
             if derived { o.put(";") } else {
-                let owner = if (a.types[for_.raw].kind is .Path { name, .. }) { name.clone() } else { "impl" }
+                let owner = impl_owner(a, for_)
                 o.members(a, members, [], .None, Around { vars, given_: given_.clone(), linear_vars: linear_vars.clone(), kind: .Impl(for_) }, owner)
             }
             o.mark(lo, a.types[trait_.raw].span)
