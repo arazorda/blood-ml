@@ -72,6 +72,8 @@ pub struct Emitter {
     pub side_segs: Vec<Seg> = []
     /// What `Self` means in a helper, which is written outside its `impl`.
     pub self_ty: Option<TypeId> = .None
+    pub self_var: str = ""
+    pub self_bound: str = ""
     /// Inside a refinement's rule, where `self` is the value being checked.
     pub in_rule: bool = false
     /// Inside a `quote`, whose code is only written down here.
@@ -82,6 +84,7 @@ pub struct Emitter {
     pub gaps: Vec<str> = []
     /// Imported names and the full paths they stand for.
     priv alias: Map<str, str> = Map.new()
+    priv used: Set<str> = Set.new()
 }
 
 /// `short` is what this file calls the thing whose full path is `full`.
@@ -99,6 +102,7 @@ pub struct Emitted {
     pub defs: Vec<Name>
     pub known: Vec<Known>
     pub errors: Vec<Diag>
+    pub unused_imports: Vec<Import> = []
 }
 
 /// What stands in for code with a mistake in it, so the rest can be checked. A file with mistakes is only
@@ -131,12 +135,14 @@ pub struct Names {
     pub newtypes: Vec<str> = []
     /// Methods, without their types, that may change what they are called on.
     pub changing: Vec<str> = []
+    /// Methods seen with a borrowed receiver. A changing one with the same name wins.
+    pub reading: Vec<str> = []
     /// Those with a `_` that some file uses for whatever it likes.
     pub words: Vec<str> = []
 }
 
 /// The commonest methods of Blood's own types that only read.
-priv const READS: [str; 44] = ["len", "is_empty", "contains", "get", "get_view", "get_cloned", "lookup", "clone", "slice", "view_of", "map", "filter", "fold", "any", "all", "find", "find_from", "rfind", "starts_with", "ends_with", "trim", "split", "lines", "replace", "byte", "chars", "keys_view", "values_view", "items_view", "for_each", "cmp", "is_some", "is_none", "is_ok", "is_err", "join", "to_str", "to_u64", "to_i64", "to_f64", "to_f32", "to_u8", "to_u32", "to_owned"]
+priv const READS: [str; 75] = ["all", "any", "binary_search", "byte", "cap", "capacity", "chars", "clone", "cmp", "contains", "contains_bytes", "contains_str", "count", "ends_with", "entries", "find", "find_from", "find_index", "floor_char_boundary", "fold", "for_each", "get_cloned", "get_cloned_str", "get_str", "get_view", "get_view_str", "index_of", "index_of_opt", "index_of_slice", "index_of_str", "is_char_boundary", "is_disjoint", "is_empty", "is_err", "is_none", "is_ok", "is_some", "is_subset", "is_superset", "items", "items_view", "keys", "keys_view", "len", "lines", "lookup", "lookup_bytes", "lookup_str", "rfind", "slice", "split", "starts_with", "strip_prefix", "strip_suffix", "to_f32", "to_f64", "to_i16", "to_i32", "to_i64", "to_i8", "to_str", "to_str_ascii", "to_str_range", "to_u16", "to_u32", "to_u64", "to_u8", "trim", "trim_end", "trim_start", "values", "values_view", "view_of", "view_range", "view_span"]
 
 pub fn Names.add(mut n: Names, m: Module) {
     let home = m.name.text.clone()
@@ -164,30 +170,53 @@ pub fn Names.add(mut n: Names, m: Module) {
 
 priv fn Names.add_method(mut n: Names, sig: Signature) {
     if sig.params.is_empty() { return }
-    if !(sig.params[0].access is .Read) { n.changing.push(last_part(sig.name.text)) }
+    n.method(last_part(sig.name.text), sig.params[0].access)
+}
+
+/// Called for a method with at least one input, with just the part after the last dot.
+pub fn Names.method(mut n: Names, name: str, access: Access) {
+    if access is .Read {
+        if !n.reading.contains(name) { n.reading.push(name.clone()) }
+    } else { n.changing.push(name.clone()) }
 }
 
 /// `names` are those of the whole package; the helpers written here are added to them.
 pub fn emit(m: Module, file: str, mut names: Names) -> Emitted {
     let o = Emitter { home: m.name.text.clone(), names: std.mem.take(mut names) }
     o.put("${BANNER}${file}. Edit that file instead.\n")
+    let unused_imports: Vec<Import> = []
+    let start: u64 = 0
     o.section(m, 0, m.name.text, m.imports)
     for i in 0..m.items.len() {
         let it = m.items[i]
         if (it.kind is .Section { name, imports }) {
             o.put("\n")
-            o.section(m, i + 1, name.text, imports)
+            o.unused(m, start, mut unused_imports)
+            start = i + 1
+            o.section(m, start, name.text, imports)
         } else { o.item(m.ast, it) }
     }
+    o.unused(m, start, mut unused_imports)
     let Emitter { text, segs, links, defs, known, errors, gaps, names: all_, .. } = move o
     names = all_
-    Emitted { gaps, text, segs, links, defs, known, errors }
+    Emitted { gaps, text, segs, links, defs, known, errors, unused_imports }
+}
+
+priv fn Emitter.unused(o: Emitter, m: Module, start: u64, mut out: Vec<Import>) {
+    if start == 0 { o.collect_unused(m.imports, mut out) } else if (m.items[start - 1].kind is .Section { imports, .. }) { o.collect_unused(imports, mut out) }
+}
+
+priv fn Emitter.collect_unused(o: Emitter, imports: Vec<Import>, mut out: Vec<Import>) {
+    for i in imports {
+        if !o.used.contains(i.alias.text) { out.push(i.clone()) }
+    }
 }
 
 /// Starts the module `home`, whose definitions are those from `at` to the next `module` line.
 priv fn Emitter.section(mut o: Emitter, m: Module, at: u64, home: str, imports: Vec<Import>) {
     o.home = home.clone()
     o.alias = Map.new()
+    o.used = Set.new()
     o.known.push(Known { full: home.clone(), short: "" })
     for i in imports {
         if o.alias.contains(i.alias.text) {
@@ -244,6 +273,7 @@ priv fn Emitter.insert(mut o: Emitter, at: u64, s: str) {
 
 pub fn Emitter.named(mut o: Emitter, n: Name) {
     let lo = o.text.len()
+    if n.text.contains(".") { o.use_alias(n.text) }
     o.put(o.def_name(n.text))
     o.mark(lo, n.span)
 }
@@ -270,6 +300,15 @@ pub fn Emitter.bind(mut o: Emitter, name: str, at: Span) {
 
 pub fn Emitter.link(mut o: Emitter, at: Span, name: str, move to_: Goal) {
     o.links.push(Link { at, name: name.clone(), to_ })
+}
+
+/// A temporary with a `_` can't hide any written name in the package.
+pub fn Emitter.fresh(o: Emitter, base: str) -> str {
+    let word = base.clone()
+    while o.names.words.contains(word) {
+        word.push("_")
+    }
+    word
 }
 
 /// Takes the names bound since `mark` out of scope, to put back with `rebind`.
@@ -302,9 +341,42 @@ pub fn Emitter.lookup(o: Emitter, name: str) -> Option<NameKind> {
     .Some(o.r#scope[o.nearest(name)?].kind)
 }
 
+/// The first word is the only one an import can stand for.
+pub fn Emitter.use_alias(mut o: Emitter, path: str) {
+    let head = path[0..(path.find(".") ?? path.len())].clone()
+    if o.alias.contains(head) {
+        let _ = o.used.insert(head)
+    }
+}
+
+/// A written path to a type or variant, with the module it belongs to.
+pub fn Emitter.full_path(o: Emitter, path: str) -> str {
+    let dot = path.find(".") ?? path.len()
+    let head = path[0..dot].clone()
+    if o.alias.get_view(head) is .Some(p) { return "${p}${path[dot..path.len()]}" }
+    if o.names.defs.contains(path) { return path.clone() }
+    let i = path.rfind(".") ?? 0
+    if i > 0 && o.names.defs.contains(path[0..i].clone()) { return path.clone() }
+    "${o.home}.${path}"
+}
+
+pub fn Emitter.member_def(mut o: Emitter, owner: str, n: Name) {
+    o.defs.push(Name { text: "${owner}.${n.text}", span: n.span })
+    o.link(n.span, n.text, .Here(n.span))
+}
+
+priv fn Emitter.field_links(mut o: Emitter, path: str, fields: Vec<PatField>) {
+    if path.starts_with(".") { return }
+    let owner = o.full_path(path)
+    for f in fields {
+        o.link(f.name.span, f.name.text, .Far("${owner}.${f.name.text}"))
+    }
+}
+
 /// Records what each part of `path`, which `span` starts with, stands for.
 priv fn Emitter.link_path(mut o: Emitter, path: str, span: Span) {
     if path.starts_with(".") { return }
+    o.use_alias(path)
     let full = o.home.clone()
     let lo = span.lo
     for part in path.split(".") {
@@ -316,6 +388,7 @@ priv fn Emitter.link_path(mut o: Emitter, path: str, span: Span) {
 
 /// Records a use of `name`, and refuses it where it can't be used.
 pub fn Emitter.note(mut o: Emitter, name: str, span: Span) {
+    if o.in_rule && name == "self" || name == "Self" && !o.self_var.is_empty() { return }
     if o.nearest(name) is .Some(i) { o.link(span, name, .Here(o.r#scope[i].at)) } else { o.link_path(name, span) }
     match o.lookup(name) {
         .Some(.Outer) => if !o.seen.contains(name) { o.seen.push(name.clone()) },
@@ -351,6 +424,7 @@ priv fn Emitter.unspliced(mut o: Emitter, name: str, span: Span) {
 /// `name` as Blood should read it: a local, an import's full path, or a sibling definition.
 pub fn Emitter.resolved(o: Emitter, name: str) -> str {
     if o.in_rule && name == "self" { return name.clone() }
+    if name == "Self" && !o.self_var.is_empty() { return o.self_var.clone() }
     if o.lookup(name) is .Some(_) { return escaped(name) }
     if o.alias.get_cloned(name) is .Some(path) { return escaped_path(path) }
     escaped(name)
@@ -382,6 +456,7 @@ pub fn Emitter.ty(mut o: Emitter, a: Ast, id: TypeId) {
     let t = a.types[id.raw]
     let lo = o.text.len()
     match t.kind {
+        .Path { name, .. } if name == "Self" && !o.self_var.is_empty() => o.put(o.self_var),
         .Path { name, .. } if name == "Self" && (o.self_ty is .Some(_)) => {
             if o.self_ty is .Some(t) { o.ty(a, t) }
         }
@@ -507,6 +582,7 @@ pub fn Emitter.pat(mut o: Emitter, a: Ast, id: PatId) {
             }
         }
         .Record { path, fields, rest } => {
+            o.field_links(path, fields)
             o.put(o.pat_path(path))
             o.pat_fields(a, fields, rest)
         }
@@ -583,6 +659,7 @@ priv fn Emitter.head_of(mut o: Emitter, a: Ast, id: ExprId) {
         return
     }
     let lo = o.text.len()
+    o.link_path(dotted(a, id), a.exprs[id.raw].span)
     o.put(o.type_path(dotted(a, id)))
     o.mark(lo, a.exprs[id.raw].span)
 }
@@ -671,7 +748,7 @@ priv fn Emitter.range(mut o: Emitter, a: Ast, over: Range, mark: u64, before_bra
 priv fn Emitter.call(mut o: Emitter, a: Ast, id: ExprId, first: Option<Arg>, args: Vec<Arg>) {
     let span = a.exprs[id.raw].span
     let named = if (a.exprs[id.raw].kind is .Applied { base, .. }) { base } else { id }
-    if ((a.exprs[named.raw].kind is .Field { base, name }) && !o.only_reads(name)) { o.touch(a, base) }
+    if ((a.exprs[named.raw].kind is .Field { base, name }) && !o.helpers.is_empty() && !o.only_reads(name)) { o.touch(a, base) }
     if o.refuses_types(a, id) { return }
     if o.helper_at(a, id) is .Some(k) {
         o.call_helper(a, k, span, first, args)
@@ -713,13 +790,13 @@ priv fn Emitter.refuses_types(mut o: Emitter, a: Ast, id: ExprId) -> bool {
 }
 
 /// Whether a method called `name` can't change what it is called on. Without types there is no telling
-/// whose method it is, so only the commonest ones are trusted.
+/// whose method it is, so a single changing receiver rules the name out.
 priv fn Emitter.only_reads(o: Emitter, name: str) -> bool {
     if o.names.changing.contains(name) { return false }
     for r in READS {
         if r == name { return true }
     }
-    false
+    o.names.reading.contains(name) && !std_changes(name)
 }
 
 /// Notes that `id` might be changed, for the parameter it is part of.
@@ -1156,7 +1233,7 @@ priv fn Emitter.each(mut o: Emitter, a: Ast, source: ExprId, keep: Option<ExprId
 }
 
 /// `id is OrderId(3)` is a `match`, since Blood's `is` can't look into a record. One that names what is
-/// inside only checks the type that way, and then tests the value inside.
+/// inside checks the wrapper in a `match` and leaves the binding to an `is` on its payload.
 priv fn Emitter.is_(mut o: Emitter, a: Ast, value: ExprId, pat: PatId) {
     let inner = pat
     let raws = ""
@@ -1168,13 +1245,22 @@ priv fn Emitter.is_(mut o: Emitter, a: Ast, value: ExprId, pat: PatId) {
     if inner != pat && o.always_fits(a, inner) {
         o.errors.push(bad(a.pats[pat.raw].span, "this always matches, so `is` has nothing to test", "read the value with `.raw`, or take it apart with `let` or `case`"))
     }
-    if (p.kind is .Or { alts }) {
+    if ((p.kind is .Or { alts }) && alts.any({ x => o.newtype_inside(a, x) is .Some(_) })) {
+        let names: Vec<Name> = []
+        pat_names(a, inner, mut names)
+        let owner = ""
         for x in alts {
-            if o.newtype_inside(a, x) is .Some(_) {
-                o.errors.push(bad(a.pats[x.raw].span, "`is` can't choose between newtypes", "put the `|` inside, as in `id is OrderId(1 | 2)`"))
-                break
+            let q = a.pats[x.raw]
+            if ((q.kind is .Variant { path, .. }) && (o.newtype_inside(a, x) is .Some(_))) {
+                let full = o.full_path(path)
+                if owner.is_empty() { owner = full.clone() }
+                if full == owner && names.is_empty() && !o.always_fits(a, x) { continue }
             }
+            o.errors.push(bad(q.span, "these alternatives must test the same newtype without binding names", "use `case`, or put the `|` inside, as in `id is OrderId(1 | 2)`"))
+            return
         }
+        o.matches(a, value, pat)
+        return
     }
     if inner == pat {
         o.operand(a, value)
@@ -1185,25 +1271,39 @@ priv fn Emitter.is_(mut o: Emitter, a: Ast, value: ExprId, pat: PatId) {
     let names: Vec<Name> = []
     pat_names(a, inner, mut names)
     if names.is_empty() {
-        o.put("match ")
-        o.header(a, value)
-        o.put(" { ")
-        o.pat(a, pat)
-        o.put(" => true, _ => false }")
+        o.matches(a, value, pat)
         return
     }
     if (p.kind is .Tuple { .. }) {
         o.errors.push(bad(p.span, "`is` can't name a part of a tuple", "take the value apart with `case`"))
-    } else if !is_place(a, value) {
-        o.errors.push(bad(a.exprs[value.raw].span, "`is` can only take a name out of a newtype when the value has a name too", "name this with `let` first, or use `case`"))
     }
-    o.put("(match ")
+    if is_place(a, value) {
+        o.put("(match ")
+        o.header(a, value)
+        o.put(" { ")
+        o.unwrap_pattern(a, pat, "..")
+        o.put(" => true } && ")
+        o.operand(a, value)
+        o.put("${raws} is ")
+        o.pat(a, inner)
+        o.put(")")
+    } else {
+        let raw = o.fresh("_raw")
+        o.put("(match ")
+        o.header(a, value)
+        o.put(" { ")
+        o.unwrap_pattern(a, pat, "raw: ${raw}")
+        o.put(" => ${raw} }) is ")
+        o.pat(a, inner)
+    }
+}
+
+priv fn Emitter.matches(mut o: Emitter, a: Ast, value: ExprId, pat: PatId) {
+    o.put("match ")
     o.header(a, value)
-    o.put(" { ${o.any_inside(a, pat)} => true } && ")
-    o.operand(a, value)
-    o.put("${raws} is ")
-    o.pat(a, inner)
-    o.put(")")
+    o.put(" { ")
+    o.pat(a, pat)
+    o.put(" => true, _ => false }")
 }
 
 /// Whether the pattern `id` takes whatever it is given.
@@ -1217,10 +1317,16 @@ priv fn Emitter.always_fits(o: Emitter, a: Ast, id: PatId) -> bool {
     }
 }
 
-/// `OrderId { .. }` for the newtypes round what `id` tests, one in the other.
-priv fn Emitter.any_inside(o: Emitter, a: Ast, id: PatId) -> str {
-    let .Variant { path, items } = a.pats[id.raw].kind else { return ".." }
-    if o.newtype_inside(a, items[0]) is .None { "${o.type_path(path)} { .. }" } else { "${o.type_path(path)} { raw: ${o.any_inside(a, items[0])} }" }
+/// Check each wrapper by name, ignoring or binding just the innermost payload.
+priv fn Emitter.unwrap_pattern(mut o: Emitter, a: Ast, id: PatId, inside: str) {
+    let .Variant { path, items } = a.pats[id.raw].kind else { return }
+    o.link_path(path, a.pats[id.raw].span)
+    o.put("${o.type_path(path)} { ")
+    if o.newtype_inside(a, items[0]) is .None { o.put(inside) } else {
+        o.put("raw: ")
+        o.unwrap_pattern(a, items[0], inside)
+    }
+    o.put(" }")
 }
 
 /// Whether `id` can be written twice and still be worked out once: a name, or a field of one.
@@ -1279,17 +1385,20 @@ priv fn Emitter.construct(mut o: Emitter, a: Ast, head: ExprId, fields: Vec<Fiel
         o.mark(lo, a.exprs[head.raw].span)
     } else { o.used_at(a, head) }
     o.put(if ((a.exprs[head.raw].kind is .Variant { name }) && name.is_empty()) { "{" } else { " {" })
+    let explicit = if (a.exprs[head.raw].kind is .Applied { base, .. }) { dotted(a, base) } else { path.clone() }
+    let owner = if explicit.is_empty() { "" } else { o.full_path(explicit) }
     let some = false
     for f in fields {
         o.put(if some { ", " } else { " " })
         some = true
+        if !owner.is_empty() { o.link(f.name.span, f.name.text, .Far("${owner}.${f.name.text}")) }
         o.named(f.name)
         if f.value is .Some(v) {
             o.put(": ")
             o.expr(a, v)
         } else {
             o.unspliced(f.name.text, f.name.span)
-            o.note(f.name.text, f.name.span)
+            if !o.alias_of(f.name.text) || (o.lookup(f.name.text) is .Some(_)) { o.note(f.name.text, f.name.span) }
         }
     }
     if rest is .Some(r) {
@@ -1317,8 +1426,10 @@ priv fn Emitter.lambda(mut o: Emitter, a: Ast, params: Vec<LambdaParam>, ret: Op
     for i in 0..params.len() {
         if i > 0 { o.put(", ") }
         o.put(access_word(params[i].access))
-        o.named(params[i].name)
-        o.bind(params[i].name.text, params[i].name.span)
+        if params[i].pat is .Some(_) { o.put(o.fresh("_input_${i}")) } else {
+            o.named(params[i].name)
+            o.bind(params[i].name.text, params[i].name.span)
+        }
         if params[i].ty is .Some(t) {
             o.put(": ")
             o.ty(a, t)
@@ -1330,9 +1441,24 @@ priv fn Emitter.lambda(mut o: Emitter, a: Ast, params: Vec<LambdaParam>, ret: Op
     }
     o.put(if params.len() > 0 || (ret is .Some(_)) { " =>" } else { "=>" })
     let frame = std.mem.replace(mut o.frame, .Plain)
-    if (a.exprs[body.raw].kind is .Block { stmts }) {
+    if (params.any({ x => x.pat is .Some(_) }) || (a.exprs[body.raw].kind is .Block { .. })) {
         o.depth += 1
-        o.stmts(a, stmts, .None)
+        for i in 0..params.len() {
+            let .Some(pat) = params[i].pat else { continue }
+            let before = o.r#scope.len()
+            o.line()
+            o.put("let ")
+            o.pat(a, pat)
+            for k in before..o.r#scope.len() {
+                for j in mark..k {
+                    if o.r#scope[j].name == o.r#scope[k].name {
+                        o.errors.push(bad(o.r#scope[k].at, "two lambda inputs are called `${o.r#scope[k].name}`", "give them different names"))
+                    }
+                }
+            }
+            o.put(" = ${o.fresh("_input_${i}")};")
+        }
+        if (a.exprs[body.raw].kind is .Block { stmts }) { o.stmts(a, stmts, .None) } else { o.stmts(a, [body], .None) }
         o.depth -= 1
         o.line()
         o.put("}")
@@ -1520,3 +1646,15 @@ priv fn Emitter.tail(mut o: Emitter, a: Ast, id: ExprId, name: str) {
 priv fn Emitter.calls_loop(o: Emitter, a: Ast, callee: ExprId, name: str) -> bool {
     (a.exprs[callee.raw].kind is .Name { name: n }) && n == name && o.lookup(name) == .Some(.Loop)
 }
+
+/// A borrowed method in the project mustn't make e.g. `Vec.push` a read. These are the final
+/// names of functions taking `mut` or `move` first in `blood map 'std.*' --all --sig --json` on
+/// Blood 0.0.20. Include free functions too, since e.g. `std.text.push` is a method on strings.
+priv fn std_changes(name: str) -> bool {
+    for w in STD_CHANGES {
+        if w == name { return true }
+    }
+    false
+}
+
+priv const STD_CHANGES: [str; 701] = ["abort", "abort_if_cancelled", "ack_wake", "add", "add_hash", "add_u64", "advance_clock_to_next_deadline", "alloc", "alloc_bytes", "allow_spin", "and_then", "append", "append_cloned", "append_copy", "append_move", "apply", "arg", "arm", "array", "ascii", "ascii_str", "assume", "begin_array", "begin_handoff", "begin_object", "below", "bin", "bind_pat", "block_stmts", "block_tail", "bool", "bool_lit", "box_new", "box_new_shared", "box_open", "box_restore", "box_retire", "box_retire_wipe", "bytes", "bytes_biased", "call_or_override", "cancel", "chan", "chan_recv", "chunks_mut_each", "clamp", "clear", "clear_all", "close", "close_drain", "close_exit", "close_gen", "close_into", "close_quiet", "close_stdin", "clotmon_json_key_bool", "clotmon_json_key_str", "clotmon_json_key_u64", "clotmon_json_put_str", "commit", "commit_durable", "commit_durable_staged", "commit_with", "consume", "consume_pending", "controller_step", "copy_bytes", "copy_expr", "copy_from", "copy_from_slice", "copy_from_str", "copy_within", "create_dir", "crypto_volatile_zero_vec_u8", "ctl_clamp_target", "ctl_clear_strikes", "ctl_decide", "ctl_mark_recovered", "ctl_next_epoch", "ctl_reject_cooldown", "ctl_reset_cfs_dirty", "ctl_reset_cfs_windows", "darwin_add", "darwin_modify", "darwin_register", "dbg", "debit_spin", "decode", "decompress_fd", "dedup", "dedup_by", "deregister_fd", "detach", "difference", "difference_changed", "difference_with", "drain_with", "draw", "draw_limit_hit", "drift", "drop_front", "encode_component", "encode_component_bytes", "encode_form", "encode_form_bytes", "encode_utf8_at", "end", "end_array", "end_object", "end_with", "ensure", "ensure_default", "ensure_for", "ensure_str", "enter", "enter_array", "enter_object", "enum_unit", "eq_local_uint", "err", "exchange", "extend", "f32", "f64", "feed", "feed_eof", "field", "field_array", "field_bool", "field_expr", "field_f32", "field_f64", "field_i64", "field_null", "field_object", "field_opt", "field_patch", "field_raw", "field_str", "field_u64", "fill", "filter", "finish", "finish_bounded", "finish_bytes", "finish_into_wipe", "finish_reuse", "finish_with", "finish_with_reuse", "flush", "fn_call", "for_each_mut", "free", "from_bytes", "from_map", "from_mut", "from_option", "from_owned_bytes", "from_vec", "ftruncate", "get", "get_or_insert_with", "grow", "grow_u8", "holds", "i16_be", "i16_le", "i32_be", "i32_le", "i64", "i64_be", "i64_le", "i8", "if_expr", "in_dir", "inbox", "inclusive_bound", "init_in_place", "init_with", "insert", "insert_copy", "insert_str_view", "insert_top_k", "instantiated_shape", "int_span", "intersection", "intersection_changed", "intersection_with", "into_addr", "into_buf", "into_bytes", "into_empty", "into_entries", "into_fd", "into_inner", "into_io_error", "into_option", "into_parts", "into_raw", "into_sorted_vec", "into_str", "into_str_lossy", "into_vec", "io", "io_slot_bind", "job_pop", "job_push", "job_stack", "join", "join_ok", "keep", "key", "leave", "let_expr", "lit", "local", "make_dir_all", "map", "map_err", "map_or", "map_values", "mark", "mark_error", "mark_seen", "match_expr", "max", "mem_tree_bind", "mem_tree_copy_resolved", "mem_tree_copy_stat", "mem_tree_create_dir", "mem_tree_drop_ranges", "mem_tree_exchange", "mem_tree_exchange_with_ino", "mem_tree_lock", "mem_tree_make_dir_all", "mem_tree_open", "mem_tree_remove", "mem_tree_remove_tree", "mem_tree_rename", "mem_tree_resolve_mtime", "mem_tree_store_mtime", "mem_tree_symlink", "mem_tree_write", "min", "modify", "modify_fd", "named_ty", "new", "new_mutex", "newline", "next", "next_below", "next_doc", "next_elem", "next_elem_kind", "next_field", "next_field_key", "next_field_key_bytes", "next_in_chunk", "next_line", "next_line_bytes", "next_runnable", "next_u64", "normal", "normal_f32", "null", "object", "ok", "ok_or", "on_finish", "on_spawn", "one", "open", "open_bytes", "open_from", "open_map", "pal_watch_darwin_close", "pal_watch_darwin_ctx_free", "pal_watch_win_cell_free", "pal_watch_win_close_dir", "pal_watch_win_close_port", "par_for_chunks_mut", "param", "park", "park_for", "parse_bytes_into", "parse_bytes_into_with", "parse_into", "parse_into_with", "pick", "pick_tag", "pool_task_drop_drained", "pool_task_try_reap", "pop", "pop_at", "pop_back", "pop_cqe", "pop_due", "pop_first", "pop_front", "pop_last", "pop_linear", "positional_variant", "push", "push_accept", "push_ascii", "push_at", "push_back", "push_base32", "push_base64", "push_bool", "push_bounded", "push_byte", "push_bytes", "push_cancel_accept", "push_cancel_any", "push_cancel_raw", "push_cancel_recv", "push_cancel_send", "push_char", "push_civil", "push_date", "push_entry", "push_escape_byte", "push_escape_byte_with", "push_expr", "push_f32", "push_f32_sci", "push_f32_shortest", "push_f32_ties_even", "push_f64", "push_f64_sci", "push_f64_shortest", "push_f64_shortest_compact", "push_f64_ties_even", "push_f64_trimmed", "push_front", "push_hex", "push_hex_decoded", "push_hex_in", "push_hex_u64", "push_hex_u64_upper", "push_i64", "push_i64_part", "push_in", "push_le", "push_line", "push_linear", "push_pad_end", "push_pad_start", "push_pat", "push_path", "push_percent", "push_percent_bytes", "push_percent_decode", "push_percent_decode_form", "push_percent_decode_form_lossy", "push_percent_decode_lossy", "push_poll_mshot", "push_poll_wake", "push_query", "push_quoted", "push_recv_mshot", "push_row", "push_scalar", "push_send", "push_show", "push_str", "push_str_arg", "push_str_bytes", "push_str_bytes_with", "push_str_in", "push_str_part", "push_str_range", "push_str_with", "push_subtree_cv", "push_time", "push_timeout", "push_ty", "push_u16_be", "push_u16_le", "push_u24_be", "push_u24_le", "push_u32_be", "push_u32_le", "push_u64", "push_u64_be", "push_u64_le", "push_u64_pad_start", "push_u64_part", "push_u8", "push_utf8", "push_utf8_lossy", "push_windows_1252", "push_with", "push_with_query", "push_xor", "put", "put_byte", "put_bytes", "put_f32", "put_f64", "put_raw", "put_raw_or_null", "put_stat", "put_str", "put_str_bytes", "put_u16_be", "put_u16_le", "put_u24_be", "put_u24_le", "put_u32_be", "put_u32_le", "put_u64_be", "put_u64_le", "put_u8", "queue_fault", "quote_let", "quote_read", "quote_record", "quote_site", "range_f32", "range_f64", "range_i32", "range_i64", "range_u64", "raw", "read_at", "read_bool", "read_chunk", "read_f64", "read_from_borrowed_fd", "read_from_borrowed_fd_upto", "read_from_fd", "read_from_fd_upto", "read_i64", "read_jobs", "read_map_into_view", "read_null", "read_op", "read_raw", "read_some", "read_stderr_some", "read_stderr_within", "read_stdin", "read_stdout_some", "read_stdout_within", "read_str", "read_str_bytes", "read_str_raw", "read_u64", "read_walk", "read_within", "record", "record_sometimes", "recv_from_fd", "recycle_buf", "refill", "refine_guard", "refined_value", "register_addr", "register_fd", "reject", "release", "release_atomic", "release_mutex", "release_mutex_with", "release_quiet", "release_with", "remove", "remove_chan", "remove_copy", "remove_tree", "rename", "renew", "replace", "replace_top", "reraise", "reseed", "reserve", "reserve_u8", "reset", "resize", "resize_u8", "resolve_link", "resolve_next", "restore", "retain", "reverse", "rotate", "row_clear", "row_copy", "row_union_changed", "schedule_read", "seek", "self_value_stack", "seq", "set", "set_at", "set_byte", "set_bytes", "set_bytes_per_iter", "set_clock_stalled", "set_draw_limit", "set_guided", "set_recording", "set_status", "set_steal_since", "set_timer", "set_tracing", "settle", "shift_remove", "show", "shrink_to_fit", "shuffle", "signed_i64", "sim_fs_crash", "sim_fs_crash_from", "sim_fs_faults_from", "sim_fs_run", "simnet_track_poll_reg_op", "simnet_untrack_poll_reg_op", "simpoll_drop_stale", "sink_into_raw", "skip", "skip_value", "sleep_for", "sleep_until", "slice_mut", "slice_u8_mut", "sort", "sort_by", "sort_by_key", "sort_f32", "sort_f32_stable", "sort_f64", "sort_f64_stable", "sort_i32", "sort_i32_stable", "sort_i64", "sort_i64_stable", "sort_indexed_by", "sort_u32", "sort_u32_stable", "sort_u64", "sort_u64_stable", "sort_unstable", "sort_unstable_by", "spawn", "spurious_wake_one", "squeeze", "stack_append", "stack_empty", "stack_local", "stack_pop", "step", "step_handoff", "step_hw", "step_in", "store_u16_be", "store_u16_be_slice", "store_u16_le", "store_u16_le_slice", "store_u24_be", "store_u24_le", "store_u32_be", "store_u32_be_slice", "store_u32_le", "store_u32_le_slice", "store_u64_be", "store_u64_be_slice", "store_u64_le", "store_u64_le_slice", "str", "str_cap", "str_clear", "str_lit", "str_pat", "str_reserve", "str_spare_begin", "str_spare_commit", "str_with", "str_zeroize", "submit_and_wait", "swap", "swap_remove", "swep_recompute_envelope", "symlink", "symmetric_difference", "symmetric_difference_with", "take", "take_fault", "take_fired", "take_or", "take_or_default", "take_pending", "take_send_buf", "tasks_stats_emit", "tasks_stats_write_json", "telemetry_sample_linux", "test_poll_ready", "test_poll_set_interrupted", "test_poll_set_tag", "tick", "tick_with_snapshot", "timeout", "timer", "timer_sift_down", "timer_sift_up", "toggle", "trait_call", "trait_call_typed", "trim_reserve", "truncate", "truncate_zeroize", "try_box_new", "try_box_new_shared", "try_box_new_shared_with_key", "try_close", "try_debit", "try_next_line_bytes", "try_pop", "try_push_str_bytes_spare", "try_remove", "try_unwrap", "try_unwrap_atomic", "try_unwrap_mutex", "try_wait", "tuple_bind", "turn", "u16_be", "u16_le", "u32_be", "u32_le", "u64", "u64_be", "u64_le", "u64_lit", "u64_ty", "u8", "uint_lit", "uint_span", "unbind", "union", "union_changed", "union_with", "unit", "unit_f32", "unregister_addr", "unset", "unset_all", "unwrap_or", "unwrap_or_else", "update", "update_at", "update_or_insert", "utf8", "utf8_str", "val", "value", "value_stack", "values_view_mut", "variant_bind_pat", "vec", "vec_of", "view_of_mut", "volatile_zero", "volatile_zero_slice", "wait", "wait_any", "wait_timers", "wait_within", "wake_all", "wake_one", "wake_one_at", "waker", "wild_pat", "win_fill_cstat_from_attrs", "win_fill_cstat_from_find", "win_fill_cstat_from_info", "win_pack_cstat", "wipe", "wipe_with", "with_hw", "with_options", "with_value_mut", "write", "write_all", "write_byte", "write_bytes", "write_decimal", "write_i64", "write_some", "write_spare", "write_spare_u8", "write_str", "write_with", "write_zeroed_u8", "yield_now", "zeroize", "zip_walk"]

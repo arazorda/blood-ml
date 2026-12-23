@@ -204,7 +204,8 @@ test "`is` looks inside a newtype" {
     let types = "newtype Id = Option u64\nnewtype Outer = Id\n"
     assert (blood_of("${types}def f(b : B) -> u64 = if b.id is Id(.Some(n)) then n else 0").contains("if ((match b.id { Id { .. } => true } && b.id.raw is .Some(n))) { n }"))
     assert (blood_of("${types}def f(b : Outer) -> u64 = if b is Outer(Id(.Some(n))) then n else 0").contains("match b { Outer { raw: Id { .. } } => true } && b.raw.raw is .Some(n)"))
-    assert (complaint("${types}def f() -> u64 = if g() is Id(.Some(n)) then n else 0").contains("when the value has a name too"))
+    let once = blood_of("${types}def f() -> u64 = if g() is Id(.Some(n)) then n else 0")
+    assert (once.contains("(match g() { Id { raw: _raw } => _raw }) is .Some(n)") && once.split("g()").len() == 2)
 }
 
 test "a trait can be a bare marker" {
@@ -558,4 +559,140 @@ test "what is nested too deeply is refused, not crashed on" {
     assert (complaint("def f(x : u64) -> u64 =\n  x\n${repeat("  |> g\n", 3000)}") == "1003: this is nested too deeply")
     assert (blood_of("def f() -> u64 = 1${repeat(" + 1", 100)}").contains("1 + 1"))
     assert (blood_of("def f(x : u64) -> u64 =\n  x\n${repeat("  |> g\n", 100)}").contains("g(g("))
+}
+
+test "methods only read when every known receiver is borrowed" {
+    let f = "def price(mut line : Line) -> u64 = part()\n  where\n    def part() -> u64 = line.total()\n"
+    let read = "def Line.total(line : Line) -> u64 = line.price\n"
+    assert (blood_of("${f}${read}").contains("fn price_part(line: Line)"))
+    assert (blood_of("${f}${read}\ndef Cart.total(move c : Cart) = ()").contains("fn price_part(mut line: Line)"))
+    assert (blood_of("${f}\ntrait Price\n  def total(line : Self) -> u64").contains("fn price_part(line: Line)"))
+    assert blood_of(f).contains("fn price_part(mut line: Line)")
+    assert blood_of(f.replace("total", "capacity")).contains("fn price_part(line: Line)")
+    for name in ["map", "replace", "filter", "join", "get", "push"] {
+        assert (blood_of("${f}${read}".replace("total", name)).contains("fn price_part(mut line: Line)"))
+    }
+}
+
+test "trait helpers preserve the trait's parameters and allow linear receivers" {
+    let out = blood_of("trait Add a\n  def add(x : Self, n : a) -> u64 = extra(n)\n    where\n      def extra(n : a) -> u64 = x.plus(n)")
+    assert out.contains("priv fn add_add_extra<_self_type: ?Discard + Add<a>, a>(x: _self_type, n: a)")
+}
+
+test "only one input is taken apart by a tuple pattern" {
+    assert (blood_of("def f() = g(\\(a, b) -> a)").contains("g({ a, b => a })"))
+    assert blood_of("def f() = g(\\((a, b)) -> a)").contains("let (a, b) = _input_0;")
+    assert complaint("def f() = g(\\(mut (a, b)) -> a)").contains("mutable input")
+    assert complaint("def f() = g(\\(a, (a, b)) -> a)").contains("two lambda inputs")
+    assert (complaint("def f() = g(\\{ sku, price } -> sku)").contains("needs its name"))
+}
+
+test "newtype alternatives must test the same wrapper without binding names" {
+    let pre = "newtype A = u64\nnewtype B = u64\ndef f(x : A) -> bool = x is "
+    assert (blood_of("${pre}(A(1) | A(2))").contains("match x { A { raw: 1 } | A { raw: 2 } => true"))
+    for pat in ["(A(1) | B(2))", "(A(1) | A(n))", "(A(1) | A(_))", "(1 | A(2))"] {
+        assert (complaint("${pre}${pat}").contains("same newtype"))
+    }
+}
+
+priv fn metadata(src: str) -> Emitted {
+    let p = parse(src)
+    assert p.errors.is_empty()
+    let names = Names {}
+    names.add(p.module)
+    let e = emit(p.module, "a.mbl", mut names)
+    assert e.errors.is_empty()
+    e
+}
+
+test "fields, variants and members have qualified definitions" {
+    let src = """
+    module m
+    record R
+      x : u64
+    data D = A | B { y : str }
+    trait T
+      def get(it : Self) -> u64
+    impl T for R
+      def get(it : Self) -> u64 = it.x
+    service S
+      def count() -> u64
+    layer S.Fixed provides S
+      def count() -> u64 = 1
+    """
+    let e = metadata(src)
+    for path in ["m.R.x", "m.D.A", "m.D.B", "m.D.B.y", "m.T.get", "m.R.get", "m.S.count", "m.S.Fixed.count"] {
+        assert (e.defs.any({ d => d.text == path && src[d.span.lo..d.span.hi] == last_part(path) }))
+    }
+}
+
+test "links name fields of explicit constructors and patterns only" {
+    let src = """
+    module m
+    import data.types (Row as R)
+    import data.types as types
+    def f(x : R) -> R =
+      let types.Row { value = n } = x
+      let y = .{ value = n }
+      R { value = n }
+    """
+    let e = metadata(src)
+    let fields = [ l.at for l in e.links if (l.to_ is .Far(path)) && path == "data.types.Row.value" ]
+    assert fields.len() == 2
+    assert fields[0].lo == src.find("value")? && fields[1].lo == src.rfind("value")?
+    assert e.unused_imports.is_empty()
+}
+
+test "unused imports follow scopes, not the spelling of names" {
+    let src = r#"
+module m
+import a (x, y, z, T, w, a as cfg, wrap, by)
+@cfg.Name @overflow(wrap)
+def f(x : T) -> str =
+  let w = 1
+  let _ = R { by = w }
+  "$x $y ${z()}"
+module second
+import b (x, y)
+def g() = x()
+"#
+    let e = metadata(src)
+    assert [ i.path.clone() for i in e.unused_imports ] == ["a.x", "a.w", "a.wrap", "a.by", "b.y"]
+}
+
+/// Fuzz the whole file and the same fragments in a function, where the parser gets further.
+test "lexer and parser spans stay inside arbitrary text" (seed: u64) {
+    let pieces: Vec<str> = ["(", ")", "[", "]", "{", "}", "->", "?", ":", ",", "=", "|>", "a", " x ", "if ", "case ", " of", "let ", "def ", " -- ", "\n", "\n ", "\n  ", "\t", "\r\n", "0", "é", "中", "😀", "'", "\\", "\"", "$${", "$$", "r#\"", "\"\"\"\n"]
+    for trial in 0..16 {
+        let text = ""
+        for i in 0..48 {
+            text.push(pieces[std.rand.splitmix_word(seed, 48 * trial + i) % pieces.len()])
+        }
+        for src in ([text.clone(), "module m\ndef f() =\n  ${text}\ndef end() = ()"]) {
+            let l = lex(src)
+            let end: u64 = 0
+            for t in l.tokens {
+                assert end <= t.span.lo && t.span.lo <= t.span.hi && t.span.hi <= src.len()
+                assert src.is_char_boundary(t.span.lo) && src.is_char_boundary(t.span.hi)
+                assert t.kind == .End || t.span.lo < t.span.hi
+                end = t.span.hi
+            }
+            assert end == src.len() && l.tokens[l.tokens.len() - 1].kind == .End
+            let p = parse(src)
+            assert p.errors.len() >= l.errors.len()
+            for d in p.errors {
+                assert !d.message.is_empty() && d.span.lo <= d.span.hi && d.span.hi <= src.len()
+                assert src.is_char_boundary(d.span.lo) && src.is_char_boundary(d.span.hi)
+            }
+        }
+    }
+}
+
+test "deep or unfinished input gives a diagnostic" (seed: u64) {
+    let n = DEEPEST + 1 + seed % 128
+    for text in ([repeat("\"$${", n), repeat("(", n), repeat("not ", n), "\"$${a", "\"😀", "f([", "\n\tx"]) {
+        let p = parse("module m\ndef f() = ${text}")
+        assert !p.errors.is_empty()
+        assert !p.errors[0].message.is_empty()
+    }
 }

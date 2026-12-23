@@ -774,6 +774,17 @@ priv fn Parser.lambda(mut p: Parser, bare: bool) -> ExprId fails { Diag } {
 
 priv fn Parser.lambda_param(mut p: Parser) -> LambdaParam fails { Diag } {
     let access = p.access()
+    if (p.at("{")) { fail bad(p.here().span, "a record pattern needs its name", "write `\\(Line { sku, price }) -> ..`") }
+    if (p.at("(") || p.at_kind(.Word) && (p.next_is("{") || p.next_is("."))) {
+        let pat = p.pattern_one()?
+        let span = p.ast.pats[pat.raw].span
+        if access is .Mut { fail bad(span, "a pattern can't stand for a mutable input", "name the input and change its fields directly") }
+        if (!(p.ast.pats[pat.raw].kind is .Tuple { .. } | .Record { .. })) {
+            fail bad(span, "expected a tuple or a record here", "name the input and take it apart with `case`")
+        }
+        let ty: Option<TypeId> = if p.eat(":") { .Some(p.full_type()?) } else { .None }
+        return LambdaParam { name: Name { text: "", span }, access, ty, pat: .Some(pat) }
+    }
     let name = p.name("a lambda input")?
     let ty: Option<TypeId> = if p.eat(":") { .Some(p.full_type()?) } else { .None }
     LambdaParam { name, access, ty }
@@ -825,7 +836,9 @@ priv fn Parser.text_literal(mut p: Parser) -> ExprId fails { Diag } {
 }
 
 priv fn Parser.hole(mut p: Parser, lo: u64, hi: u64) -> ExprId fails { Diag } {
-    let Lexed { tokens, errors, .. } = lex_range(p.src, lo, hi, false)
+    let first = p.src[lo..hi].trim_start()
+    let layout = first.starts_with("case") && word_end(first, 0, first.len()) == 4
+    let Lexed { tokens, errors, .. } = lex_range(p.src, lo, hi, layout)
     if errors.len() > 0 { fail errors[0].clone() }
     let outer = std.mem.replace(mut p.toks, move tokens)
     let (pos, limit, start, branch) = (p.pos, p.limit, p.start, p.in_branch)

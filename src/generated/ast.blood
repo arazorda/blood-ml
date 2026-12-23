@@ -207,6 +207,8 @@ pub struct FieldInit {
 }
 
 pub struct LambdaParam {
+    /// A pattern takes the place of a name. Its span covers what is taken apart.
+    pub pat: Option<PatId> = .None
     pub name: Name
     pub access: Access
     pub ty: Option<TypeId>
