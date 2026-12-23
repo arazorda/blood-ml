@@ -640,3 +640,122 @@ test "comments between a function's own brackets" {
     assert (converted("priv fn k(n: u64, // how many\n    s: str\n    // last (of them)\n) -> u64 { n }\n") == "def k(\n  n : u64, -- how many\n  s : str\n  -- last (of them)\n) -> u64 = n\n")
     assert (converted("priv fn u() -> R {\n    .Ok(\n        // unit\n        ()\n    )\n}\n") == "def u() -> R =\n  .Ok(\n    -- unit\n    ()\n  )\n")
 }
+
+test "each namespace gets just its own imports" {
+    let file = "namespace a\nfn f() { std.num.max(1, 2); std.num.max(2, 3) }\nnamespace b // next\nfn g(a: std.sys.Fs, b: std.sys.Fs) { std.num.max(1, 2) }\n"
+    let .Ok(out) = convert(file, Names {}) else { fail NotFound {} }
+    assert out.starts_with("module a\n\nimport std.num (max)\n")
+    assert out.contains("module b -- next\n\nimport std.sys (Fs)\n\npub def g(a, b : Fs) = std.num.max(1, 2)")
+}
+
+test "method calls and shadowed functions keep their paths" {
+    let calls = "std.text.join(xs, sep); std.text.join(xs, sep)"
+    assert (converted("fn f() { ${calls} }").contains("import std.text (join)"))
+    for body in (["fn f(join: str) { ${calls} }", "fn f() { let join = 1; ${calls} }", "fn f(std: T) { ${calls} }", "fn f() { x.y.f(); x.y.f() }", "fn f() { std.other.join(); ${calls} }"]) {
+        let out = converted(body)
+        assert !out.starts_with("!") && !out.contains("import ")
+    }
+    let .Ok(out) = convert("namespace m\nfn f() { ${calls} }", Names { defs: ["m.join"] }) else { fail NotFound {} }
+    assert !out.contains("import ")
+}
+
+test "conversion reports independent refusals and skips nested methods" {
+    let file = "namespace m\nservice S {\nfn f(x: dyn A)\nfn g(y: dyn B)\n}\nfn ok() {}\nnamespace n\n@inline\nfn quote() {}\n@inline\nfn all() {}\n"
+    let .Err(errors) = convert(file, Names {}) else { fail NotFound {} }
+    assert [ place_of(file, e.span.lo).line for e in errors ] == [3, 9, 11]
+    assert errors[1].message == "`quote` is a keyword in blood-ml"
+}
+
+test "stdin converts files, declarations and expressions without leaking wrapper names" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        let cases = [("namespace m\nfn f() {}", "module m\n\npub def f() = ()\n"), ("/// Doc\nfn f() -> u64 { 1 }", "--- Doc\npub def f() -> u64 = 1\n"), ("struct A { x: u64 }", "pub record A\n  pub x : u64\n"), ("enum E { A, B }", "pub data E = A | B\n"), ("a && b // why", "a and b -- why\n"), ("match n { 0 => a, _ => b }", "case n of\n  0 -> a\n  _ -> b\n"), ("std.num.max(a, std.num.max(b, c))", "std.num.max(a, std.num.max(b, c))\n"), ("r#\"a\n  b\"#", "r#\"a\n  b\"#\n")]
+        for (input, want) in cases {
+            std.sys.Stdio.Capture.feed_text(input)
+            assert convert_cli(["--stdin"])? == 0
+            assert std.sys.Stdio.Capture.stdout_text()? == want
+            std.sys.Stdio.Capture.clear_stdout()
+        }
+        assert convert_cli(["--stdin", "--replace"])? == 2
+        std.sys.Stdio.Capture.feed_text("fn quote() {}")
+        assert convert_cli(["--stdin"])? == 1
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("<stdin>:1:4")
+        assert std.sys.Stdio.Capture.stdout_text()?.is_empty()
+    }
+    assert (convert("fn f() {}", Names {}) is .Err(_))
+}
+
+test "batch edits follow only moved paths and keep comments and unrelated strings" {
+    let before = "Package { name: \"src/core/x.blood\", // \"src/core/x.blood\"\n batches: [Batch { include: [\"src/core/*.blood\", \"src/*.blood\"], exclude: [\"src/core/x.blood\"] }] }"
+    let moved: Vec<str> = ["src/core/x.blood"]
+    let out = follow_batches(before, "src", moved, ["src/core/stay.blood"])?
+    assert (out == "Package { name: \"src/core/x.blood\", // \"src/core/x.blood\"\n batches: [Batch { include: [\"src/core/*.blood\", \"src/generated/core/*.blood\", \"src/*.blood\"], exclude: [\"src/generated/core/x.blood\"] }] }")
+}
+
+test "package conversion respects custom roots, existing targets and unread folders" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Capture } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = std.sys.Fs.resolve(dir.path())?
+        let spec = "Package { name: \"m\", src: \"lib\", batches: [Batch { name: \"all\", include: [\"lib/core/*.blood\"] }] }"
+        std.sys.write_text("${root}/package.blood", spec)?
+        let file = "namespace m\nfn f() {}\n"
+        for folder in ["lib/.hidden", "lib/generated", "lib/sub", "lib/core", "elsewhere"] {
+            std.sys.Fs.make_dir_all("${root}/${folder}")?
+            std.sys.write_text("${root}/${folder}/x.blood", file)?
+        }
+        std.sys.write_text("${root}/lib/sub/package.blood", "Package { name: \"sub\" }")?
+        std.sys.write_text("${root}/lib/core/y.blood", "namespace m\nfn quote() {}\nfn all() {}")?
+        std.sys.write_text("${root}/lib/core/z.blood", file)?
+        std.sys.write_text("${root}/lib/core/z.mbl", "module m\n")?
+        assert convert_cli(["--package", root.clone(), "--replace"])? == 1
+        assert (!std.sys.Fs.exists("${root}/lib/core/x.blood")?)
+        assert (std.sys.Fs.read_text("${root}/lib/core/x.mbl")?.contains("def f()"))
+        assert (std.sys.Fs.read_text("${root}/lib/core/z.mbl")? == "module m\n")
+        assert (!std.sys.Fs.exists("${root}/lib/core/y.mbl")?)
+        assert (std.sys.Fs.exists("${root}/lib/core/y.blood")?)
+        for folder in ["lib/.hidden", "lib/generated", "lib/sub", "elsewhere"] {
+            assert (std.sys.Fs.read_text("${root}/${folder}/x.blood")? == file)
+        }
+        assert (std.sys.Fs.read_text("${root}/package.blood")?.contains("\"lib/core/*.blood\", \"lib/generated/core/*.blood\""))
+    }
+}
+
+test "package preview leaves the manifest and the originals intact" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Capture } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = std.sys.Fs.resolve(dir.path())?
+        let spec = "Package { name: \"m\", batches: [Batch { name: \"x\", include: [\"x.blood\"] }] }"
+        std.sys.write_text("${root}/package.blood", spec)?
+        std.sys.write_text("${root}/x.blood", "namespace m\nfn f() {}")?
+        assert convert_cli(["--package", root.clone()])? == 0
+        assert (std.sys.Fs.exists("${root}/x.blood")?)
+        assert (std.sys.Fs.exists("${root}/x.mbl")?)
+        assert (!std.sys.Fs.exists("${root}/package.mbl")?)
+        assert (std.sys.Fs.read_text("${root}/package.blood")? == spec)
+    }
+}
+
+test "a batch that would claim a new file stops replacement before writing" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Capture } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = std.sys.Fs.resolve(dir.path())?
+        let spec = "Package { name: \"m\", batches: [Batch { name: \"x\", include: [\"generated/*.blood\"] }] }"
+        std.sys.write_text("${root}/package.blood", spec)?
+        std.sys.write_text("${root}/x.blood", "namespace m\nfn f() {}")?
+        let refused = {
+            try {
+                let _ = convert_cli(["--replace", "--package", root.clone()])?
+                false
+            } catch {
+                Occupied { message } => message.contains("generated/*.blood"),
+                _ => ?,
+            }
+        }
+        assert refused
+        assert (std.sys.Fs.exists("${root}/x.blood")?)
+        assert (!std.sys.Fs.exists("${root}/x.mbl")?)
+        assert (std.sys.Fs.read_text("${root}/package.blood")? == spec)
+    }
+}

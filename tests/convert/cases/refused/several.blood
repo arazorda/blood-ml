@@ -1,0 +1,6 @@
+// refused: `quote` is a keyword in blood-ml
+namespace refused.several
+fn quote() -> u64 { 2 }
+fn ordinary() -> u64 { 1 }
+fn all() -> u64 { 3 }
+test "the whole file stays" { assert quote() + ordinary() == all() }

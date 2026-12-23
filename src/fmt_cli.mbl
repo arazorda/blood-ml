@@ -1,0 +1,122 @@
+--- Formatting files, and filters for editors and scripts.
+module blood_ml
+
+import std.sys (Fs, Stdio, IoError)
+
+pub def stdin_source() -> str
+  needs Stdio
+  fails IoError, Malformed =
+  let bytes = Stdio.read_all_bytes(std.u64.MAX)?
+  bytes.to_str()?
+
+pub def format_cli(args : Vec str) -> u8
+  needs Fs, Stdio
+  fails IoError, Malformed, Occupied =
+  let check = args.contains("--check")
+  let diff = args.contains("--diff")
+  let stdin = args.contains("--stdin")
+  let files = [a.clone() for a in args if not a.starts_with("-")]
+  if stdin and not files.is_empty() or args.any(\a -> a.starts_with("-") and not a is ("--check" | "--diff" | "--stdin")) then
+    Stdio.write_err_bytes("usage: blood-ml fmt [--check] [--diff] [--stdin | FILES]\n")?
+    return 2
+  if stdin then files.push("<stdin>")
+  if files.is_empty() then
+    let p =
+      find_project(".")? ??
+        Stdio.write_err_bytes("blood-ml: no package.blood or workspace.blood here or above, so name the files to format\n")?
+        return 2
+    stays_home(p)?
+    for src in p.srcs
+      for f in move ml_files(p, src)?
+        files.push("${p.root}/$f")
+  let here = if stdin then "" else "${Fs.resolve(".")?}/"
+  let failed = false
+  for path in files
+    let shown = if path.starts_with(here) then path[here.len()..path.len()].clone() else path.clone()
+    let src = if stdin then stdin_source()? else Fs.read_text(path)?
+    case format(src) of
+      .Ok(out) ->
+        if stdin and not check and not diff then Stdio.write_out(out)?
+        else if out != src then
+          if check then failed = true
+          if diff then Stdio.write_out(unified(shown, src, out))?
+          else
+            Stdio.write_out("$shown\n")?
+            if not check then std.sys.write_text(path, out)?
+      .Err(errors) ->
+        failed = true
+        for e in errors
+          Stdio.write_err_bytes(render(e, shown, src))?
+  if failed then 1 else 0
+
+--- A run of changed lines, numbered from zero on each side.
+record Change
+  old : Span
+  new : Span
+  deriving Copy
+
+--- Formatting only inserts or drops blank lines. Each nonblank line still has a partner,
+--- so finding the changes takes one walk, even when every line changed.
+def changes(a, b : Vec str) -> Vec Change =
+  let out : Vec Change = []
+  let (i, j) : (u64, u64) = (0, 0)
+  while i < a.len() or j < b.len()
+    if i < a.len() and j < b.len() and a[i] == b[j] then
+      i += 1
+      j += 1
+      continue
+    let (x, y) = (i, j)
+    while i < a.len() or j < b.len()
+      if i < a.len() and j < b.len() and a[i] == b[j] then break
+      if j == b.len() or i < a.len() and a[i].trim().is_empty() then i += 1
+      else if i == a.len() or b[j].trim().is_empty() then j += 1
+      else
+        i += 1
+        j += 1
+    out.push(Change { old = Span { lo = x, hi = i }, new = Span { lo = y, hi = j } })
+  out
+
+def diff_lines(src : str) -> Vec str =
+  let out : Vec str = []
+  let at : u64 = 0
+  while at < src.len()
+    let end = std.num.min(src.len(), line_end(src, at) + 1)
+    out.push(src[at..end].clone())
+    at = end
+  out
+
+def diff_range(lo, hi : u64) -> str =
+  if lo == hi then "$lo,0" else if lo + 1 == hi then "${lo + 1}" else "${lo + 1},${hi - lo}"
+
+def put_lines(mut out : str, prefix : str, lines : Vec str, lo, hi : u64) =
+  for i in lo..hi
+    out.push(prefix)
+    out.push(lines[i])
+    if not lines[i].ends_with("\n") then out.push("\n\\ No newline at end of file\n")
+
+--- Three lines of context on either side, joining hunks whose context touches.
+pub def unified(path, before, after : str) -> str =
+  let a = diff_lines(before)
+  let b = diff_lines(after)
+  let edits = changes(a, b)
+  if edits.is_empty() then return ""
+  let out = "--- a/$path\n+++ b/$path\n"
+  let i : u64 = 0
+  while i < edits.len()
+    let last = i
+    while last + 1 < edits.len() and edits[last + 1].old.lo <= edits[last].old.hi + 6
+      last += 1
+    let left = std.num.min(3, edits[i].old.lo)
+    let right = std.num.min(3, a.len() - edits[last].old.hi)
+    let at = edits[i].old.lo - left
+    let end = edits[last].old.hi + right
+    out.push("@@ -${diff_range(at, end)} +${diff_range(edits[i].new.lo - left, edits[last].new.hi + right)} @@\n")
+    for k in i..last + 1
+      let c = edits[k]
+      put_lines(mut out, " ", a, at, c.old.lo)
+      put_lines(mut out, "-", a, c.old.lo, c.old.hi)
+      put_lines(mut out, "+", b, c.new.lo, c.new.hi)
+      at = c.old.hi
+    put_lines(mut out, " ", a, at, end)
+    i = last + 1
+  out

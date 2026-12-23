@@ -92,3 +92,62 @@ test "lists that aren't a call's stand apart from the word before" {
     assert tidy("@inline test\"x\"(a:u64)=a\ntest\"y\"=b\n") == "@inline test\"x\" (a : u64) = a\ntest \"y\" = b\n"
     assert tidy("def f() = from(1)\n") == "def f() = from(1)\n"
 }
+
+/// Indentation, spaces, blank lines, branches, and the text of a note vary independently.
+test "formatting generated modules settles once and preserves their Blood and notes" (seed: u64) {
+    let indent = repeat(" ", 1 + seed % 9)
+    let gap = repeat(" ", 1 + seed / 9 % 5)
+    let blank = repeat("\n", 1 + seed / 45 % 4)
+    let note = "-- café  ${seed}"
+    let body = if seed % 2 == 0 { "n${gap}+${gap}${seed}" } else { "max(n,${gap}${seed})" }
+    let src = "module sample${blank}import std.num (max) ${note}\n-- second\ndef f(n:u64)->u64=\n${indent}case n of\n${indent}${indent}0 -> 1\n${indent}${indent}_ -> ${body} ${note}"
+    let .Ok(once) = format(src) else { fail NotFound {} }
+    let .Ok(twice) = format(once) else { fail NotFound {} }
+    assert twice == once
+    assert (once.contains("import std.num (max) ${note}\n\n-- second\n"))
+    assert (once.ends_with("${note}\n"))
+    let (a, b) = (Names {}, Names {})
+    assert emit(parse(src).module, "", mut a).text == emit(parse(once).module, "", mut b).text
+}
+
+test "import order, aliases and comments stay together" {
+    let imports = "import z (y, x as u) -- last\n-- before a\nimport a (b)\nimport z (k)\n\ndef f() = y(u, b, k)\n"
+    assert tidy(imports) == imports
+}
+
+test "unified diffs preserve line endings, context and offsets across hunks" {
+    assert unified("m", "a", "a") == ""
+    assert unified("m", "a", "a\n") == "--- a/m\n+++ b/m\n@@ -1 +1 @@\n-a\n\\ No newline at end of file\n+a\n"
+    assert unified("m", "\n", "") == "--- a/m\n+++ b/m\n@@ -1 +0,0 @@\n-\n"
+    let middle = "1\n2\n3\n4\n5\n6\n7\n"
+    let out = unified("m", "a\n\n${middle}x\r\n", "a\n${middle}x\n")
+    assert out == "--- a/m\n+++ b/m\n@@ -1,5 +1,4 @@\n a\n-\n 1\n 2\n 3\n@@ -7,4 +6,4 @@\n 5\n 6\n 7\n-x\r\n+x\n"
+}
+
+test "formatting stdin writes only formatted text, even when already clean" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        let clean = "module m\n\ndef f() = 1\n"
+        for src in [clean.clone(), "module m\ndef f()=1"] {
+            std.sys.Stdio.Capture.feed_text(src)
+            assert format_cli(["--stdin"])? == 0
+            assert std.sys.Stdio.Capture.stdout_text()? == clean
+            std.sys.Stdio.Capture.clear_stdout()
+        }
+        std.sys.Stdio.Capture.feed_text("module m\ndef f( = 1")
+        assert format_cli(["--stdin"])? == 1
+        assert std.sys.Stdio.Capture.stdout_text()?.is_empty()
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("<stdin>:2:")
+        assert format_cli(["--stdin", "f.mbl"])? == 2
+    }
+}
+
+test "diff never writes and check chooses the exit status" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        let src = "module m\ndef f()=1\n"
+        std.sys.write_text("/m.mbl", src)?
+        assert format_cli(["--diff", "/m.mbl"])? == 0
+        assert format_cli(["/m.mbl", "--check", "--diff"])? == 1
+        assert std.sys.Fs.read_text("/m.mbl")? == src
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("+def f() = 1\n")
+    }
+}

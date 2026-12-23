@@ -6,18 +6,25 @@ module blood_ml
 
 --- `src` as blood-ml, or what is in the way. `names` are the whole package's.
 pub def convert(src : str, names : Names) -> Result str (Vec Diag) =
+  convert_source(src, names, true)
+
+--- A pasted expression has nowhere to put imports.
+pub def convert_source(src : str, names : Names, shorten : bool) -> Result str (Vec Diag) =
+  let errors : Vec Diag = []
   let parsed = try
     let p = reader(src, names)?
-    let m = p.module()?
+    let m = p.module(mut errors)?
     (move m, move p)
   let (m, p) = case move parsed of
-    .Ok(x)  -> x
-    .Err(e) -> return .Err([e])
+    .Ok(x) -> x
+    .Err(e) ->
+      errors.push(e)
+      return .Err(errors)
+  if not errors.is_empty() then return .Err(errors)
   -- Short names are only a nicety, so without them if one gets in the way of another.
-  -- With several modules in a file, each would need imports of its own.
-  let shorts = if m.items.any(\it -> it.kind is .Section { .. }) then [] else imports_for(src, p.toks, m, names)
+  let shorts = if shorten then section_imports(src, p.toks, m, names) else []
   let tries : Vec str = []
-  if not shorts.is_empty() then tries.push(printed(src, m, p, move shorts)?)
+  if shorts.any(\group -> not group.is_empty()) then tries.push(printed(src, m, p, shorts)?)
   tries.push(printed(src, m, p, [])?)
   let help = "this is a bug in blood-ml; please report it with the file"
   let changed = "blood-ml would change what this means, so it left the file alone"
@@ -45,9 +52,9 @@ pub def convert(src : str, names : Names) -> Result str (Vec Diag) =
       .Err(d) -> if first is .None then first = .Some([d])
   .Err(first ?? [])
 
-def printed(src : str, m : Module, p : BloodReader, move shorts : Vec (str, str)) -> Result str (Vec Diag) =
-  let o = Printer { src = src.clone(), notes = p.notes.clone(), shorts }
-  o.module(m)
+def printed(src : str, m : Module, p : BloodReader, shorts : Vec (Vec (str, str))) -> Result str (Vec Diag) =
+  let o = Printer { src = src.clone(), notes = p.notes.clone() }
+  o.module(m, shorts)
   if o.errors.is_empty() then .Ok(o.text) else .Err(o.errors)
 
 --- Fails if `out` doesn't produce the same Blood tokens as `there`.
@@ -229,34 +236,56 @@ def renamed(blood, ours : str) -> bool =
 
 -- ---------- Imports ----------
 
---- Types and services that are written with their full path twice or more, and the names they can go by.
-def imports_for(src : str, toks : Vec Token, m : Module, names : Names) -> Vec (str, str) =
+--- Imports stop at the next namespace, even if it opens the same module again.
+def section_imports(src : str, toks : Vec Token, m : Module, names : Names) -> Vec (Vec (str, str)) =
+  let groups : Vec (Vec (str, str)) = []
+  let home = m.name.text.clone()
+  let start : u64 = 0
+  for it in m.items
+    if it.kind is .Section { name, .. } then
+      let end = start
+      while end < toks.len() and toks[end].span.lo < it.span.lo
+        end += 1
+      groups.push(imports_for(src, toks, start, end, home, names))
+      home = name.text.clone()
+      start = end
+  groups.push(imports_for(src, toks, start, toks.len(), home, names))
+  groups
+
+--- Repeated types, services and calls in the standard library. A lowercase path like
+--- `x.y.f()` could be a method, so only consider one rooted at an unshadowed `std`.
+def imports_for(src : str, toks : Vec Token, start, end : u64, home : str, names : Names) -> Vec (str, str) =
   let found : Vec (str, u64) = []
   let bare : Set str = Set.new()
-  let i : u64 = 0
-  while i < toks.len()
+  let i = start
+  while i < end
     if toks[i].kind != .Word then
       i += 1
       continue
     let after_dot = i > 0 and toks[i - 1].text(src) == "."
     let path = toks[i].text(src)
     if is_reserved(path) or starts_upper(path) or after_dot then
-      if not after_dot then bare.insert(path)
+      if not after_dot then bare.insert(unescaped(path))
       i += 1
       continue
     i += 1
-    while not starts_upper(last_part(path)) and i + 1 < toks.len() and toks[i].text(src) == "." and not toks[i].space_before and toks[i + 1].kind == .Word
+    while not starts_upper(last_part(path)) and i + 1 < end and toks[i].text(src) == "." and not toks[i].space_before and toks[i + 1].kind == .Word
       path.push(".${unescaped(toks[i + 1].text(src))}")
       i += 2
-    if not path.contains(".") or not starts_upper(last_part(path)) then continue
+    if not path.contains(".") then
+      bare.insert(unescaped(path))
+      continue
+    let name = last_part(path)
+    if not starts_upper(name) and not (path.starts_with("std.") and i < end and toks[i].text(src) == "(" and not is_reserved(name)) then continue
     case found.find_index(\f -> f.0 == path) of
       .Some(k) -> found[k].1 += 1
       .None    -> found.push((path.clone(), 1))
   let out : Vec (str, str) = []
   for (path, uses) in found
     let name = last_part(path)
-    let free = not bare.contains(name) and not names.defs.contains("${m.name.text}.$name") and not out.any(\x -> x.1 == name)
-    if uses > 1 and free and not in_prelude(name) then out.push((path.clone(), name))
+    if uses < 2 or bare.contains(name) or in_prelude(name) or names.defs.contains("$home.$name") then continue
+    if not starts_upper(name) and (bare.contains("std") or found.any(\x -> x.0 != path and last_part(x.0) == name)) then continue
+    if not out.any(\x -> x.1 == name) then out.push((path.clone(), name))
   out
 
 --- Whether Blood has `name` in scope everywhere.
