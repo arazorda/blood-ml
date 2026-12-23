@@ -74,7 +74,7 @@ pub def Emitter.group(mut o : Emitter, a : Ast, it : Item) =
       o.types(a, provides)
       o.effects(a, needs_, fails_)
       for q in params
-        o.bind_always(q.name.text)
+        o.bind_always(q.name)
       o.members(a, members, steps, rest, Around {}, name.text)
       o.scope.truncate(mark)
       o.mark(lo, name.span)
@@ -90,10 +90,10 @@ pub def Emitter.group(mut o : Emitter, a : Ast, it : Item) =
 --- Puts the names of a `let` in scope.
 def Emitter.bind_let(mut o : Emitter, a : Ast, step : ExprId) =
   let .Let { pat, .. } = a.exprs[step.raw].kind else return
-  let names : Vec str = []
+  let names : Vec Name = []
   pat_names(a, pat, mut names)
   for n in names
-    o.bind(n)
+    o.bind(n.text, n.span)
 
 --- Blood wants the errors of a `place`'s functions by name.
 def Emitter.check_promise(mut o : Emitter, a : Ast, sig : Signature, place : str) =

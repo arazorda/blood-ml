@@ -18,6 +18,7 @@ pub record Helper
   pub name    : str
   --- What Blood calls it.
   pub full    : str
+  pub at      : Span
   --- The outer parameters it reads, itself or through other helpers.
   pub reads   : Vec str
   --- Those of them that it might change.
@@ -70,14 +71,14 @@ def Emitter.plan_helpers(
   owner : str
 ) -> Vec Bound =
   let kept = o.unbind_since(0)
-  let hidden : Vec Bound = [Bound { name = b.name.clone(), kind = .Hidden } for b in kept]
+  let hidden : Vec Bound = [Bound { name = b.name.clone(), kind = .Hidden, at = b.at } for b in kept]
   if body is .Some(b) and a.exprs[b.raw].kind is .Block { stmts } then
-    let locals : Vec str = []
+    let locals : Vec Name = []
     for s in stmts
       if a.exprs[s.raw].kind is .Let { pat, .. } then pat_names(a, pat, mut locals)
     -- Those the module also defines stay visible.
-    for name in move locals
-      if not o.defines(name) and not o.alias_of(name) then hidden.push(Bound { name, kind = .Hidden })
+    for n in move locals
+      if not o.defines(n.text) and not o.alias_of(n.text) then hidden.push(Bound { name = n.text, kind = .Hidden, at = n.span })
   let prefix = std.text.ascii_lower_str(std.text.join(["$s" for s in owner.split(".")], "_"))
   for h in helpers
     if o.helper_named(h.sig.name.text) is .Some(_) then
@@ -90,6 +91,7 @@ def Emitter.plan_helpers(
     o.helpers.push(Helper {
       name = h.sig.name.text.clone(),
       full,
+      at = h.sig.name.span,
       reads = [],
       changes = [],
       calls = [],
@@ -98,16 +100,16 @@ def Emitter.plan_helpers(
     })
   let frames = std.mem.take(mut o.frames)
   for k in 0..helpers.len()
-    let (text, segs, errors) = (o.text.len(), o.segs.len(), o.errors.len())
+    let (text, segs, links, errors) = (o.text.len(), o.segs.len(), o.links.len(), o.errors.len())
     o.scope = hidden.clone()
     for p in sig.params
-      o.scope.push(Bound { name = p.name.text.clone(), kind = .Outer })
+      o.bind_as(p.name.text, p.name.span, .Outer)
     o.seen = []
     o.changed = []
     o.called = []
     for p in helpers[k].sig.params
       if p.default is .Some(d) then o.expr(a, d)
-      o.bind_always(p.name.text)
+      o.bind_always(p.name)
     for n in helpers[k].sig.from_ ?? []
       o.note(n.text, n.span)
     for r in helpers[k].sig.requires_
@@ -120,6 +122,7 @@ def Emitter.plan_helpers(
     o.helpers[k].calls = o.called.clone()
     o.text = o.text[0..text].clone()
     o.segs.truncate(segs)
+    o.links.truncate(links)
     o.errors.truncate(errors)
   o.share_reads(sig, helpers)
   o.frames = move frames
@@ -148,9 +151,9 @@ def Emitter.share_reads(mut o : Emitter, sig : Signature, helpers : Vec Member) 
           "rename it"))
 
 --- Adds the names `pat` binds to `out`.
-pub def pat_names(a : Ast, pat : PatId, mut out : Vec str) =
+pub def pat_names(a : Ast, pat : PatId, mut out : Vec Name) =
   case a.pats[pat.raw].kind of
-    .Name { name } -> out.push(name.clone())
+    .Name { name } -> out.push(Name { text = name.clone(), span = a.pats[pat.raw].span })
     .Tuple { items } | .Or { alts = items } | .Variant { items, .. } ->
       for x in items
         pat_names(a, x, mut out)
@@ -158,9 +161,9 @@ pub def pat_names(a : Ast, pat : PatId, mut out : Vec str) =
     .Spliced { fields, .. } -> if fields is .Some(fields) then field_names(a, fields, mut out)
     .Wild | .Lit { .. } | .Splice { .. } | .Splices { .. } -> ()
 
-def field_names(a : Ast, fields : Vec PatField, mut out : Vec str) =
+def field_names(a : Ast, fields : Vec PatField, mut out : Vec Name) =
   for f in fields
-    if f.pat is .Some(sub) then pat_names(a, sub, mut out) else out.push(f.name.text.clone())
+    if f.pat is .Some(sub) then pat_names(a, sub, mut out) else out.push(f.name.clone())
 
 def Emitter.write_helpers(
   mut o : Emitter,
@@ -180,6 +183,7 @@ def Emitter.write_helpers(
     let h = helpers[k]
     o.no_deriving(a, h.sig)
     let reads = o.helpers[k].reads.len()
+    o.link(h.sig.name.span, h.sig.name.text, .Here(h.sig.name.span))
     o.scope = hidden.clone()
     o.put("\n")
     o.docs(h.docs)
@@ -256,6 +260,7 @@ pub def Emitter.helper_at(o : Emitter, a : Ast, id : ExprId) -> Option u64 =
 --- The name of helper `k`, noting what it reads. Those parameters are passed by name, so here they
 --- must still mean what they mean at the top of the `def`.
 def Emitter.reach(mut o : Emitter, k : u64, span : Span) -> Helper =
+  o.link(span, o.helpers[k].name.clone(), .Here(o.helpers[k].at))
   let h = o.helpers[k].clone()
   if o.in_quote then o.errors.push(bad(span, "a `quote` can't call `${h.name}`, a helper of the function round it", "make `${h.name}` a `def` of its own"))
   o.called.push(h.name.clone())
@@ -449,10 +454,8 @@ pub def Emitter.signature(mut o : Emitter, a : Ast, sig : Signature, around : Ar
   o.generics(a, own, given_, linear_vars)
   o.params(a, sig.params)
   for i in 0..sig.params.len()
-    o.scope.push(Bound {
-      name = sig.params[i].name.text.clone(),
-      kind = if i < outer then .Outer else .Local
-    })
+    let n = sig.params[i].name.clone()
+    o.bind_as(n.text, n.span, if i < outer then .Outer else .Local)
   if sig.ret is .Some(r) then
     o.put(" -> ")
     o.ty(a, r)
@@ -463,7 +466,7 @@ pub def Emitter.signature(mut o : Emitter, a : Ast, sig : Signature, around : Ar
     o.header(a, x)
   for x in sig.ensures_
     o.put(" ensures { result => ")
-    o.bind("result")
+    o.bind("result", if sig.ret is .Some(r) then a.types[r.raw].span else sig.name.span)
     o.header(a, x)
     o.unbind(1)
     o.put(" }")

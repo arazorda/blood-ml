@@ -11,6 +11,9 @@ pub struct Made {
     pub text: str
     pub segs: Vec<Seg>
     pub known: Vec<Known> = []
+    /// What the names in `src` stand for, and what it defines.
+    pub links: Vec<Link> = []
+    pub defs: Vec<Name> = []
 }
 
 /// The source of the smallest piece that holds all of `text[lo..hi]`.

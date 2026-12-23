@@ -1261,7 +1261,7 @@ pub def BloodReader.string(mut p : BloodReader) -> ExprId
       i = close + 1
     else
       let stop = word_end(p.src, i + 1, end)
-      parts.push(.Name { name = p.known_as(p.src[i + 1..stop].clone()) })
+      parts.push(.Name { name = p.known_as(p.src[i + 1..stop].clone()), at = Span { lo = i + 1, hi = stop } })
       i = stop
     from = i
   if from < end then parts.push(.Text { raw = p.src[from..end].clone() })

@@ -277,12 +277,12 @@ pub def add_blood_names(src : str, mut names : Names) =
 pub def translate_one(from_, src, to_ : str, parsed : Parsed, mut names : Names) -> Draft =
   let base = from_.split("/")
   let e = emit(parsed.module, "${base[base.len() - 1]}", mut names)
-  let Emitted { gaps, text, segs, known, errors = unwritable } = move e
+  let Emitted { gaps, text, segs, links, defs, known, errors = unwritable } = move e
   let errors = parsed.errors.clone()
   for x in move unwritable
     errors.push(x)
   Draft {
-    made = Made { from_ = from_.clone(), src = src.clone(), to_ = to_.clone(), text, segs, known },
+    made = Made { from_ = from_.clone(), src = src.clone(), to_ = to_.clone(), text, segs, known, links, defs },
     gaps,
     errors,
     lost = parsed.lost.clone(),

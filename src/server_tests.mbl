@@ -130,3 +130,31 @@ test "a length nobody can mean doesn't stop the server" =
 test "a definition over several lines is shown whole" =
   let src = "def f(\n  a : u64, -- (one\n  b : str\n) -> u64\n  needs Fs =\n  a\n"
   assert headline(src, src.find("f(")?) == "```mbl\ndef f(\n  a : u64, -- (one\n  b : str\n) -> u64\n  needs Fs\n```"
+
+test "names lead to where they come from" =
+  let first =
+    "module a\n\nimport b (Item, save as keep)\n\ndef f(xs : Vec Item, n : u64) -> u64 =\n  let k = n\n  loop go(i = k) =\n    case xs[i] of\n      Item { size } -> twice(size) + keep(\"k $$k $${n}\")\n      _ -> go(i + 1)\n  where\n    def twice(n : u64) -> u64 = n * 2\n"
+  let second = "module b\n\npub record Item\n  size : u64\n\npub def save(s : str) -> u64 = s.len()\n"
+  let drafts : Vec Draft = [draft_of(first), draft_of(second)]
+  -- Each name is the one right after `before`, and what it stands for the one right after `there`.
+  let cases : Vec (str, u64, str) =
+    [
+      ("let k = ", 0, "Vec Item, "),
+      ("go(i = ", 0, "let "),
+      ("case ", 0, "f("),
+      ("xs[", 0, "go("),
+      ("twice(", 0, "{ "),
+      ("} -> ", 0, "    def "),
+      ("\"k $$", 0, "let "),
+      ("$${", 0, "Vec Item, "),
+      ("def twice(n : u64) -> u64 = ", 0, "def twice("),
+      ("_ -> ", 0, "loop "),
+      ("Vec ", 1, "record "),
+      ("import b (", 1, "record "),
+      ("size) + ", 1, "pub def ")
+    ]
+  for (before, file, there) in cases
+    let (i, span) = linked(drafts, 0, first.find(before)? + before.len()) ?? fail NotFound {}
+    assert "$before${i} ${span.lo}" == "$before$file ${drafts[file].made.src.find(there)? + there.len()}"
+  -- The `k` in the text isn't the one after the `$`.
+  assert linked(drafts, 0, first.find("\"k $$")? + 1) is .None

@@ -1383,7 +1383,7 @@ pub fn BloodReader.string(mut p: BloodReader) -> ExprId fails { Diag } {
             i = close + 1
         } else {
             let stop = word_end(p.src, i + 1, end)
-            parts.push(.Name { name: p.known_as(p.src[(i + 1)..stop].clone()) })
+            parts.push(.Name { name: p.known_as(p.src[(i + 1)..stop].clone()), at: Span { lo: i + 1, hi: stop } })
             i = stop
         }
         from = i

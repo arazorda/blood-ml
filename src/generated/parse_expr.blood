@@ -696,7 +696,7 @@ priv fn Parser.word(mut p: Parser) -> ExprId fails { Diag } {
     }
     if p.eat("return") {
         let value: Option<ExprId> = {
-            if p.visible() && !p.here().line_start && !p.at(")") && !p.at("else") && !p.at(",") {
+            if p.visible() && !p.here().line_start && !p.at(")") && !p.at("]") && !p.at("}") && !p.at("else") && !p.at(",") {
                 .Some(p.expression()?)
             } else { .None }
         }
@@ -903,7 +903,7 @@ priv fn Parser.text_literal(mut p: Parser) -> ExprId fails { Diag } {
             while e < end && is_word_byte(p.src.byte(e)) {
                 e += 1
             }
-            parts.push(.Name { name: p.src[(i + 1)..e].clone() })
+            parts.push(.Name { name: p.src[(i + 1)..e].clone(), at: Span { lo: i + 1, hi: e } })
             i = e
         }
         from = i

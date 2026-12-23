@@ -324,12 +324,12 @@ def Server.clear(mut s : Server, now : Set str, root : str, files : Vec str)
 
 -- ---------- Questions ----------
 
---- Where `at` of `path` is in the last check: which project, which file, and the offset in its Blood.
-def Server.find(s : Server, path : str, at : u64) -> Option (u64, u64, u64) =
+--- Where `path` is in the last check: which project, and which file.
+def Server.find(s : Server, path : str) -> Option (u64, u64) =
   for c in 0..s.checked.len()
     for d in 0..s.checked[c].drafts.len()
       if "${s.checked[c].project.root}/${s.checked[c].drafts[d].made.from_}" == path then
-        return .Some((c, d, blood_offset(s.checked[c].drafts[d].made, at) ?? return .None))
+        return .Some((c, d))
   .None
 
 --- The offset in `m`'s Blood of what is at `at` in its source. A name may be spelled in full there, so
@@ -344,11 +344,35 @@ pub def blood_offset(m : Made, at : u64) -> Option u64 =
   let back = g.src.hi - at
   .Some(if back <= g.hi - g.lo then g.hi - back else g.lo)
 
+--- What the name at `at` of `drafts[file]` stands for, when that is in one of these files: which, and where.
+pub def linked(drafts : Vec Draft, file : u64, at : u64) -> Option (u64, Span) =
+  let m = drafts[file].made
+  for l in m.links
+    if l.at.lo > at or l.at.hi <= at or not stands_at(m.src, l.at.lo, l.name) then continue
+    case l.to_ of
+      .Here span -> return .Some((file, span))
+      .Far path ->
+        for i in 0..drafts.len()
+          for d in drafts[i].made.defs
+            if d.text == path then return .Some((i, d.span))
+  .None
+
+--- Whether `src` says `word` at `at`, which might be in the middle of a character.
+def stands_at(src : str, at : u64, word : str) -> bool =
+  if at + word.len() > src.len() then return false
+  for i in 0..word.len()
+    if src.byte(at + i) != word.byte(i) then return false
+  true
+
 --- Where the thing at `at` is defined: a file, its text, and the place in it.
 def Server.target(s : Server, mut asker : Asker, path : str, at : u64) -> Option (str, str, Span)
   needs Fs, Process =
-  let (c, d, offset) = s.find(path, at)?
+  let (c, d) = s.find(path)?
   let k = s.checked[c]
+  if linked(k.drafts, d, at) is .Some((i, span)) then
+    let there = k.drafts[i].made.clone()
+    return .Some(("${k.project.root}/${there.from_}", there.src, span))
+  let offset = blood_offset(k.drafts[d].made, at)?
   let found = asker.ask("definition", k, d, offset)?
   let place = if found.is_array() then found.at(0) ?? return .None else found
   let file = uri_path(text_at(place, "uri"))
@@ -383,7 +407,8 @@ def Server.hover(s : Server, mut asker : Asker, path : str, at : u64) -> Option 
     if s.target(mut asker, path, at) is .Some((file, text, span)) and file.ends_with(".mbl") then
       headline(text, span.lo)
     else
-      let (c, d, offset) = s.find(path, at)?
+      let (c, d) = s.find(path)?
+      let offset = blood_offset(s.checked[c].drafts[d].made, at)?
       let v = asker.ask("hover", s.checked[c], d, offset)?
       -- About a name it knows nothing of, `blood` describes the whole definition around it.
       if number_at(v, "range.start.line") != number_at(v, "range.end.line") then return .None
@@ -421,7 +446,11 @@ pub def headline(src : str, at : u64) -> str =
   let shown = std.text.join(head, "\n")
   let start = shown.trim().clone()
   if start.starts_with("def ") or start.starts_with("pub def ") or start.starts_with("priv def ") then shown = before_body(shown)
-  let out = "```mbl\n${shown.trim()}\n```"
+  -- A loop's `=`, or the comma after a parameter with a line of its own.
+  shown = shown.trim().clone()
+  for sign in [" =", ","]
+    if shown.ends_with(sign) then shown = shown[0..shown.len() - sign.len()].clone()
+  let out = "```mbl\n$shown\n```"
   if not docs.is_empty() then out.push("\n\n${std.text.join(docs, "\n")}")
   out
 

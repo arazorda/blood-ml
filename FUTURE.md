@@ -142,7 +142,7 @@ Stages are in order, not dated. Where a version needs three numbers, v0.08 is `0
 | **v0.06** Itself | lists with `for`, types for a call, raw and `"""` strings; `convert` | stock Blood | **Built** |
 | **v0.07** Gaps | attributes, named arguments, free loops, `forall`, `do`, `extern service` | stock Blood | **Built** |
 | **v0.08** Everything | `from`, `quote`, `fn` types, `..` in a layer, `priv` where a service hides something, `let assert`, a `newtype`'s `given` | stock Blood | **Built** |
-| **v0.09** Sure footing | nothing: a step that settles names before anything is written, and a test that converts Blood's packages and runs their tests before and after (`tests/convert`, built) | stock Blood | Started |
+| **v0.09** Sure footing | nothing: go to definition and hover for locals, types and imports, and a test that converts Blood's packages and runs their tests before and after (`tests/convert`). The separate step that was to settle names first isn't needed: the emitter already knows what is in scope at each name, and 15 probes of clashing names found nothing that changed its meaning silently | stock Blood | **Built** |
 | **v1** Native frontend | nothing — same source, native errors | fork | Dropped; see §2 |
 | **v2** Proofs | `proved` | fork of Blood, still through blood-ml | Design; opens the fork |
 | **v3** Associated types | `type Item` in traits | fork | Design |

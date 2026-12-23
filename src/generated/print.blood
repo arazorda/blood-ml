@@ -586,7 +586,7 @@ priv fn Printer.string(mut p: Printer, a: Ast, parts: Vec<StrPart>, block: bool,
     for part in parts {
         match part {
             .Text { raw } => p.put(raw),
-            .Name { name } => p.put("$$${name}"),
+            .Name { name, .. } => p.put("$$${name}"),
             .Hole { expr } => {
                 p.put("$${")
                 p.expr(a, expr, 0, false)

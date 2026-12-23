@@ -642,7 +642,7 @@ def Parser.word(mut p : Parser) -> ExprId
     return p.ast.expr(span, .Fail { value })
   if p.eat("return") then
     let value : Option ExprId =
-      if p.visible() and not p.here().line_start and not p.at(")") and not p.at("else") and not p.at(",") then
+      if p.visible() and not p.here().line_start and not p.at(")") and not p.at("]") and not p.at("}") and not p.at("else") and not p.at(",") then
         .Some(p.expression()?)
       else .None
     let span = p.span_from(lo)
@@ -830,7 +830,7 @@ def Parser.text_literal(mut p : Parser) -> ExprId
       let e = i + 1
       while e < end and is_word_byte(p.src.byte(e))
         e += 1
-      parts.push(.Name { name = p.src[i + 1..e].clone() })
+      parts.push(.Name { name = p.src[i + 1..e].clone(), at = Span { lo = i + 1, hi = e } })
       i = e
     from = i
   if from < end then parts.push(.Text { raw = p.src[from..end].clone() })

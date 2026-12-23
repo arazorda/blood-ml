@@ -103,6 +103,7 @@ These hold in hand-written `.blood` files too.
 | A `case` or `if` with steps can't go in a string's `${..}`. | Name the value with `let` first. |
 | A `quote` can't hold a lambda, a `$` in a string, a list with `for` or a pattern that takes something apart (`.Some(x)`), nor call a method on a value, and every name in it needs a type: `let n : u64 = 0`, `for i : u64 in xs`. | Put that code in a `def`, and call it in the `quote`. For a method, name the type: `Vec.len(xs)`. |
 | Names given to arguments aren't those of a function's parameters. `f(1, width = 2)` is short for `f(1, .{ width = 2 })`: together they fill in one record. | Take the options as a record with defaults. |
+| A parameter or `let` can't be called like the first part of an import's path where that import is used: with `import tasks.store (save)`, `save(tasks)` is refused. Blood has no way to say `tasks.store.save` past a local `tasks`. | Give the local another name. |
 | `from nothing` says that a result borrows nothing, so with it no parameter can be called `nothing`. | Give it another name. |
 | `do` is only for steps where one value goes, as in `f(do ..)`, or for a scope of its own. After `=`, `then` and `->` it is refused. | Leave it out there. |
 
@@ -136,7 +137,7 @@ These hold in hand-written `.blood` files too.
 
 ### In the editor
 
-* Hover and go to definition know functions, records and other definitions, but not local variables, fields, imports, or names in a type. `blood lsp` doesn't answer for those.
+* Hover and go to definition don't know fields, nor Blood's own types and imports from `std` where they aren't called, as in `import std.sys (Fs)`: `blood lsp` doesn't answer for those. On a local, hover shows the line that names it, not its type.
 * The first question after an edit can take two seconds in a bigger package, because `blood lsp` checks everything afresh. Errors don't wait for it.
 * `blood lsp` can take 600 MB for a project that uses `ui`. It only starts with the first question, and stops after five minutes without one.
 * There is no completion: `blood lsp` has none to pass on.

@@ -38,6 +38,21 @@ test "imports are spelled in full, unless a local hides them" =
   assert out.contains("std.num.parse_u64(s) ?? std.sys.size")
   assert out.contains("(sys: u64) -> u64 {\n    sys\n")
 
+test "a local can't be where an import's path starts" =
+  let import_ = "import m.store (Item, save)\n"
+  assert complaint("${import_}def f(m : u64) -> u64 = save(m)") == "3: `m` hides the module that `save` is imported from, `m.store.save`"
+  assert complaint("${import_}def f(m : u64) -> bool = g(Item.A)").starts_with("3: `m` hides the module")
+  -- A type's path never starts at a local, nor does a helper see what it doesn't read.
+  let fine =
+    blood_of("${import_}def f(m : Item) -> Item =\n  let i = Item { n = g() }\n  case m of\n    Item { n } -> i\n  where\n    def g() -> u64 = save(1)")
+  assert fine.contains("let i = m.store.Item { n: f_g() }") and fine.contains("m.store.save(1)")
+
+test "a type variable is never an import" =
+  assert blood_of("import m.x (a)\ndef id(move v : a) -> a = v\ndef k() -> u64 = a()").contains("fn id<a>(move v: a) -> a {")
+
+test "a `return` without a value can end an index" =
+  assert blood_of("def f(xs : Vec u64, i : Option u64) =\n  g(xs[i ?? return])").contains("xs[i ?? return]")
+
 test "a pipe fills the first argument" =
   assert blood_of("def f(s : str) -> u64 = s.trim() |> number(10)? |> .Some ?? 2").contains(".Some(number(s.trim(), 10)?) ?? 2")
 

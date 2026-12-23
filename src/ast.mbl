@@ -74,7 +74,7 @@ pub data StrPart
   --- Source text between holes, escapes and all.
   = Text { raw : str }
   --- `$name`
-  | Name { name : str }
+  | Name { name : str, at : Span }
   --- `${ expr }`
   | Hole { expr : ExprId }
 

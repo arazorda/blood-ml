@@ -88,7 +88,7 @@ pub def Emitter.item(mut o : Emitter, a : Ast, it : Item) =
         o.params(a, params)
         o.put(" ")
         for q in params
-          o.bind_always(q.name.text)
+          o.bind_always(q.name)
       o.body(a, body, .None, true)
       o.scope.truncate(mark)
       o.mark(lo, it.span)

@@ -16,6 +16,17 @@ pub data NameKind = Local | Loop | Outer | Hidden deriving Copy, Eq
 pub record Bound
   pub name : str
   pub kind : NameKind
+  --- Where it gets its name.
+  pub at   : Span
+
+--- What a name stands for: something named in this file, or whatever has this full path.
+pub data Goal = Here Span | Far str
+
+--- `at` of the source is the name `name`, which stands for `to_`. Editors go there.
+pub record Link
+  pub at   : Span
+  pub name : str
+  pub to_  : Goal
 
 --- What `break` and `continue` would leave.
 pub data Frame = Steps | Named | Lambda | Tasks deriving Copy, Eq
@@ -23,6 +34,9 @@ pub data Frame = Steps | Named | Lambda | Tasks deriving Copy, Eq
 pub record Emitter
   pub text       : str = ""
   pub segs       : Vec Seg = []
+  pub links      : Vec Link = []
+  --- The definitions of this file, by full path.
+  pub defs       : Vec Name = []
   pub errors     : Vec Diag = []
   pub depth      : u64 = 0
   pub scope      : Vec Bound = []
@@ -65,6 +79,8 @@ pub record Emitted
   pub gaps   : Vec str
   pub text   : str
   pub segs   : Vec Seg
+  pub links  : Vec Link
+  pub defs   : Vec Name
   pub known  : Vec Known
   pub errors : Vec Diag
 
@@ -147,9 +163,9 @@ pub def emit(m : Module, file : str, mut names : Names) -> Emitted =
       for x in imports
         known.push(Known { full = x.path.clone(), short = x.alias.text.clone() })
     else o.item(m.ast, it)
-  let Emitter { text, segs, errors, gaps, names = all_, .. } = move o
+  let Emitter { text, segs, links, defs, errors, gaps, names = all_, .. } = move o
   names = all_
-  Emitted { gaps, text, segs, known, errors }
+  Emitted { gaps, text, segs, links, defs, known, errors }
 
 --- Starts the module `home`, whose definitions are those from `at` to the next `module` line.
 def Emitter.section(mut o : Emitter, m : Module, at : u64, home : str, imports : Vec Import) =
@@ -159,9 +175,12 @@ def Emitter.section(mut o : Emitter, m : Module, at : u64, home : str, imports :
     if o.alias.contains(i.alias.text) then
       o.errors.push(bad(i.alias.span, "`${i.alias.text}` is imported twice", "rename one with `as`"))
     o.alias.insert(i.alias.text.clone(), i.path.clone())
+    o.link(i.alias.span, i.alias.text, .Far(i.path.clone()))
   for i in at..m.items.len()
     if m.items[i].kind is .Section { .. } then break
     let n = item_name(m.items[i]) ?? continue
+    o.defs.push(Name { text = "$home.${n.text}", span = n.span })
+    o.link(n.span, n.text, .Here(n.span))
     if o.alias.contains(n.text) then
       o.errors.push(bad(n.span, "`${n.text}` is both imported and defined here",
         "rename the import with `as`"))
@@ -208,12 +227,14 @@ pub def Emitter.docs(mut o : Emitter, docs : Vec str) =
 
 -- ---------- Names ----------
 
-pub def Emitter.bind_always(mut o : Emitter, name : str) = o.scope.push(Bound {
-  name = name.clone(),
-  kind = .Local
-})
+pub def Emitter.bind_as(mut o : Emitter, name : str, at : Span, kind : NameKind) =
+  o.link(at, name, .Here(at))
+  o.scope.push(Bound { name = name.clone(), kind, at })
 
-pub def Emitter.bind(mut o : Emitter, name : str) = if name != "_" then o.bind_always(name)
+pub def Emitter.bind_always(mut o : Emitter, n : Name) = o.bind_as(n.text, n.span, .Local)
+pub def Emitter.bind(mut o : Emitter, name : str, at : Span) = if name != "_" then o.bind_as(name, at, .Local)
+
+pub def Emitter.link(mut o : Emitter, at : Span, name : str, move to_ : Goal) = o.links.push(Link { at, name = name.clone(), to_ })
 pub def Emitter.unbind(mut o : Emitter, n : u64) = o.scope.truncate(o.scope.len() - n)
 
 --- Takes the names bound since `mark` out of scope, to put back with `rebind`.
@@ -230,15 +251,29 @@ pub def Emitter.rebind(mut o : Emitter, move names : Vec Bound) =
 
 pub def escape_name(name : str) -> str = escaped(name)
 
-pub def Emitter.lookup(o : Emitter, name : str) -> Option NameKind =
+--- Which entry of the scope `name` is now.
+def Emitter.nearest(o : Emitter, name : str) -> Option u64 =
   let i = o.scope.len()
   while i > 0
     i -= 1
-    if o.scope[i].name == name then return .Some(o.scope[i].kind)
+    if o.scope[i].name == name then return .Some(i)
   .None
+
+pub def Emitter.lookup(o : Emitter, name : str) -> Option NameKind = .Some(o.scope[o.nearest(name)?].kind)
+
+--- Records what each part of `path`, which `span` starts with, stands for.
+def Emitter.link_path(mut o : Emitter, path : str, span : Span) =
+  if path.starts_with(".") then return
+  let full = o.home.clone()
+  let lo = span.lo
+  for part in path.split(".")
+    full = if lo > span.lo then "$full.$part" else o.alias.get_cloned(part) ?? "$full.$part"
+    o.link(Span { lo, hi = lo + part.len() }, part, .Far(full.clone()))
+    lo += part.len() + 1
 
 --- Records a use of `name`, and refuses it where it can't be used.
 pub def Emitter.note(mut o : Emitter, name : str, span : Span) =
+  if o.nearest(name) is .Some(i) then o.link(span, name, .Here(o.scope[i].at)) else o.link_path(name, span)
   case o.lookup(name) of
     .Some(.Outer) -> if not o.seen.contains(name) then o.seen.push(name.clone())
     .Some(.Hidden) ->
@@ -247,7 +282,14 @@ pub def Emitter.note(mut o : Emitter, name : str, span : Span) =
     .Some(.Loop) ->
       o.errors.push(bad(span, "`$name` must be the last thing its loop does",
         "nothing may happen after a `$name(..)`; carry the work in the loop's values instead"))
-    _ -> ()
+    .Some(.Local) -> ()
+    .None ->
+      -- Blood reads the import's full path, and would start it at the local.
+      let path = o.alias.get_cloned(name) ?? return
+      let dot = path.find(".") ?? return
+      let first = path[0..dot].clone()
+      if o.lookup(first) is .Some(.Local | .Outer) then
+        o.errors.push(bad(span, "`$first` hides the module that `$name` is imported from, `$path`", "give this `$first` another name"))
 
 --- Refuses `name` in a `quote` when only the code that builds the `quote` knows it.
 def Emitter.unspliced(mut o : Emitter, name : str, span : Span) =
@@ -292,8 +334,12 @@ pub def Emitter.ty(mut o : Emitter, a : Ast, id : TypeId) =
     .Path { name, .. } if name == "Self" and o.self_ty is .Some(_) ->
       if o.self_ty is .Some(t) then o.ty(a, t)
     .Path { name, args } ->
-      -- These two are Blood's own when they have types after them.
-      o.put(if name is ("buf" | "simd") and not args.is_empty() then name else o.type_path(name))
+      -- `buf` and `simd` are Blood's own when they have types after them, and a lone small letter is
+      -- always a type variable.
+      if is_type_var(name) or name is ("buf" | "simd") and not args.is_empty() then o.put(name)
+      else
+        o.link_path(name, t.span)
+        o.put(o.type_path(name))
       if args.len() > 0 then
         o.put("<")
         for i in 0..args.len()
@@ -359,9 +405,12 @@ pub def Emitter.pat(mut o : Emitter, a : Ast, id : PatId) =
   let p = a.pats[id.raw]
   let lo = o.text.len()
   case p.kind of
+    .Variant { path, .. } | .Record { path, .. } -> o.link_path(path, p.span)
+    _ -> ()
+  case p.kind of
     .Wild -> o.put("_")
     .Name { name } ->
-      o.bind(name)
+      o.bind(name, p.span)
       o.put(escaped(name))
     .Lit { text } -> o.put(text)
     .Tuple { items } ->
@@ -409,7 +458,7 @@ def Emitter.pat_fields(mut o : Emitter, a : Ast, fields : Vec PatField, rest : b
       .Some(sub) ->
         o.put(": ")
         o.pat(a, sub)
-      .None -> o.bind(fields[i].name.text)
+      .None -> o.bind(fields[i].name.text, fields[i].name.span)
   if rest then o.put(if fields.len() > 0 then ", .." else "..")
   o.put(" }")
 
@@ -461,6 +510,7 @@ def Emitter.wraps(o : Emitter, a : Ast, id : ExprId) -> bool =
 --- The function that wraps the newtype `id`: it is a record, so Blood has none of that name.
 def Emitter.wrapper(mut o : Emitter, a : Ast, id : ExprId) =
   let lo = o.text.len()
+  o.link_path(dotted(a, id), a.exprs[id.raw].span)
   o.put("{ raw => ${o.type_path(dotted(a, id))} { raw } }")
   o.mark(lo, a.exprs[id.raw].span)
 
@@ -519,6 +569,7 @@ def Emitter.call(mut o : Emitter, a : Ast, id : ExprId, first : Option Arg, args
   if given_ != 1 then
     o.errors.push(bad(span, "`$path` wraps one value", "write `$path(x)`"))
     return
+  o.link_path(path, span)
   let x = first ?? args[0]
   if a.exprs[x.value.raw].kind is .Labelled { name, .. } then
     o.errors.push(bad(name.span, "what `$path` wraps has no name here", "write `$path(x)`; to fill in a record, write `$path(Options { ${name.text} = .. })`"))
@@ -639,7 +690,7 @@ pub def Emitter.expr(mut o : Emitter, a : Ast, id : ExprId) =
   case e.kind of
     .Lit { text } -> o.put(text)
     .Unit -> o.put("()")
-    .Str { parts, block } -> o.string(a, parts, block, e.span)
+    .Str { parts, block } -> o.string(a, parts, block)
     .Name { name } ->
       if o.helper_at(a, id) is .Some(k) then
         o.kept_helper(a, k, e.span)
@@ -802,7 +853,7 @@ pub def Emitter.expr(mut o : Emitter, a : Ast, id : ExprId) =
       o.put("loop ")
       o.loop_state(a, state)
       for s in state
-        o.bind(s.name.text)
+        o.bind(s.name.text, s.name.span)
       o.frames.push(.Steps)
       o.braces(a, body)
       o.leave()
@@ -997,7 +1048,7 @@ def Emitter.is_(mut o : Emitter, a : Ast, value : ExprId, pat : PatId) =
     o.put(" is ")
     o.pat(a, pat)
     return
-  let names : Vec str = []
+  let names : Vec Name = []
   pat_names(a, inner, mut names)
   if names.is_empty() then
     o.put("match ")
@@ -1060,13 +1111,13 @@ def Emitter.fallback(mut o : Emitter, a : Ast, id : ExprId) =
     o.expr(a, id)
   else o.operand(a, id)
 
-def Emitter.string(mut o : Emitter, a : Ast, parts : Vec StrPart, block : bool, at : Span) =
+def Emitter.string(mut o : Emitter, a : Ast, parts : Vec StrPart, block : bool) =
   let edge = if block then "\"\"\"" else "\""
   o.put(edge)
   for part in parts
     case part of
       .Text { raw } -> o.put(raw)
-      .Name { name } ->
+      .Name { name, at } ->
         o.unspliced(name, at)
         o.note(name, at)
         o.put("$${")
@@ -1079,7 +1130,15 @@ def Emitter.string(mut o : Emitter, a : Ast, parts : Vec StrPart, block : bool, 
   o.put(edge)
 
 def Emitter.construct(mut o : Emitter, a : Ast, head : ExprId, fields : Vec FieldInit, rest : Option ExprId) =
-  o.used_at(a, head)
+  let path = dotted(a, head)
+  let first = path[0..path.find(".") ?? path.len()].clone()
+  -- A type's path starts at a module even where a local is called like it.
+  if o.alias_of(first) and o.lookup(first) is .None then
+    let lo = o.text.len()
+    o.link_path(path, a.exprs[head.raw].span)
+    o.put(o.type_path(path))
+    o.mark(lo, a.exprs[head.raw].span)
+  else o.used_at(a, head)
   o.put(if a.exprs[head.raw].kind is .Variant { name } and name.is_empty() then "{" else " {")
   let some = false
   for f in fields
@@ -1115,7 +1174,7 @@ def Emitter.lambda(mut o : Emitter, a : Ast, params : Vec LambdaParam, ret : Opt
     if i > 0 then o.put(", ")
     o.put(access_word(params[i].access))
     o.named(params[i].name)
-    o.bind(params[i].name.text)
+    o.bind(params[i].name.text, params[i].name.span)
     if params[i].ty is .Some(t) then
       o.put(": ")
       o.ty(a, t)
@@ -1239,8 +1298,8 @@ def Emitter.named_loop(mut o : Emitter, a : Ast, name : Name, state : Vec LoopVa
   o.put("loop ")
   o.loop_state(a, state)
   for s in state
-    o.bind(s.name.text)
-  o.scope.push(Bound { name = name.text.clone(), kind = .Loop })
+    o.bind(s.name.text, s.name.span)
+  o.bind_as(name.text, name.span, .Loop)
   o.frames.push(.Named)
   o.body(a, body, .Some(name.text.clone()), true)
   o.leave()
@@ -1272,6 +1331,7 @@ def Emitter.tail(mut o : Emitter, a : Ast, id : ExprId, name : str) =
       o.arms_with(a, arms, .Some(name.clone()))
     .Block { .. } -> o.body(a, id, .Some(name.clone()), false)
     .Call { callee, args } if o.calls_loop(a, callee, name) ->
+      if o.nearest(name) is .Some(i) then o.link(a.exprs[callee.raw].span, name, .Here(o.scope[i].at))
       o.put("continue")
       if args.len() > 0 then o.args(a, [], .None, args)
     .Pipe { value, into } if o.pipes_on(a, into, name) ->

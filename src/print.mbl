@@ -492,8 +492,8 @@ def Printer.string(mut p : Printer, a : Ast, parts : Vec StrPart, block : bool, 
   p.put(edge)
   for part in parts
     case part of
-      .Text { raw }  -> p.put(raw)
-      .Name { name } -> p.put("$$$name")
+      .Text { raw }      -> p.put(raw)
+      .Name { name, .. } -> p.put("$$$name")
       .Hole { expr } ->
         p.put("$${")
         p.expr(a, expr, 0, false)
