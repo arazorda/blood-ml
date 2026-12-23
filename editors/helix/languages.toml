@@ -1,0 +1,16 @@
+[language-server.blood-ml]
+command = "blood-ml"
+args = ["lsp"]
+
+[[language]]
+name = "mbl"
+scope = "source.mbl"
+file-types = ["mbl"]
+roots = ["package.blood", "workspace.blood"]
+comment-token = "--"
+indent = { tab-width = 2, unit = "  " }
+language-servers = ["blood-ml"]
+
+[[grammar]]
+name = "mbl"
+source = { git = "https://github.com/arazorda/blood-ml", rev = "807cb8aff44b01d767256428aa7dd311ddc333f3", subpath = "editors/tree-sitter" }

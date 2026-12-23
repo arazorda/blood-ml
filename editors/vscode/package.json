@@ -17,7 +17,35 @@
     "grammars": [
       { "language": "mbl", "scopeName": "source.mbl", "path": "./syntaxes/mbl.tmLanguage.json" }
     ],
-    "commands": [{ "command": "blood-ml.restart", "title": "Restart the language server", "category": "blood-ml" }],
+    "snippets": [{ "language": "mbl", "path": "./snippets/mbl.json" }],
+    "commands": [
+      { "command": "blood-ml.restart", "title": "Restart the language server", "category": "blood-ml" },
+      { "command": "blood-ml.showGenerated", "title": "Show Generated Blood", "category": "blood-ml" },
+      { "command": "blood-ml.convertFile", "title": "Convert Blood File to blood-ml", "category": "blood-ml" },
+      { "command": "blood-ml.runTest", "title": "Run Test", "category": "blood-ml" }
+    ],
+    "menus": {
+      "commandPalette": [
+        { "command": "blood-ml.showGenerated", "when": "resourceExtname == .mbl" },
+        { "command": "blood-ml.convertFile", "when": "resourceExtname == .blood" },
+        { "command": "blood-ml.runTest", "when": "resourceExtname == .mbl" }
+      ]
+    },
+    "taskDefinitions": [{
+      "type": "blood-ml",
+      "required": ["command"],
+      "properties": { "command": { "type": "string", "enum": ["check", "test"] } }
+    }],
+    "problemMatchers": [{
+      "name": "blood-ml",
+      "label": "blood-ml",
+      "owner": "blood-ml",
+      "fileLocation": "autoDetect",
+      "pattern": [
+        { "regexp": "^error: (.+)$", "message": 1 },
+        { "regexp": "^\\s*--> (.+):(\\d+):(\\d+)$", "file": 1, "line": 2, "column": 3 }
+      ]
+    }],
     "configuration": {
       "title": "blood-ml",
       "properties": {

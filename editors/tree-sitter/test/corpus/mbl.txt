@@ -1,0 +1,811 @@
+==================
+Modules, imports, notes and docs
+==================
+--- A cart
+module shop.cart
+import std.sys (Fs, write_text as write)
+import std.num as num
+-- A note
+const LIMIT : u64 = 0xff
+---
+
+(source
+  (doc)
+  (module
+    (path
+      (identifier)
+      (identifier)))
+  (import
+    (path
+      (identifier)
+      (identifier))
+    (names
+      (type)
+      (identifier)
+      (identifier)))
+  (import
+    (path
+      (identifier)
+      (identifier))
+    (identifier))
+  (comment)
+  (definition
+    (name
+      (type)))
+  (punctuation)
+  (identifier)
+  (operator)
+  (number))
+
+==================
+Types and variants
+==================
+pub type Percent = u64 where self <= 100
+pub linear record Token
+  id : u64
+data Status = Open | priv Paid { at : u64 }
+  deriving Copy, Eq
+newtype Box a = Item a given Eq a
+---
+
+(source
+  (keyword)
+  (definition
+    (name
+      (type)))
+  (operator)
+  (identifier)
+  (keyword)
+  (self)
+  (operator)
+  (number)
+  (keyword)
+  (keyword)
+  (definition
+    (name
+      (type)))
+  (identifier)
+  (punctuation)
+  (identifier)
+  (definition
+    (name
+      (type)))
+  (operator)
+  (type)
+  (operator)
+  (keyword)
+  (type)
+  (braces
+    (identifier)
+    (punctuation)
+    (identifier))
+  (keyword)
+  (type)
+  (punctuation)
+  (type)
+  (definition
+    (name
+      (type)))
+  (identifier)
+  (operator)
+  (type)
+  (identifier)
+  (keyword)
+  (type)
+  (identifier))
+
+==================
+Methods, callbacks, contracts and constraints
+==================
+@inline
+pub def Bag.each(mut xs : Bag elem, f : elem -> bool fails e)
+  forall elem
+  given Eq elem
+  fails e
+  requires xs.len() > 0 =
+  for x in xs
+    assert f(x)?
+def pass(move x : a) -> a allows linear a = x
+def half(n : u64) -> u64 ensures result <= n = n / 2
+---
+
+(source
+  (attribute)
+  (keyword)
+  (definition
+    (name
+      (type)
+      (identifier))
+    (parameters
+      (keyword)
+      (parameter
+        (identifier))
+      (type)
+      (parameter
+        (identifier))
+      (parameter
+        (identifier))
+      (identifier)
+      (operator)
+      (identifier)
+      (keyword)
+      (identifier)))
+  (keyword)
+  (identifier)
+  (keyword)
+  (type)
+  (identifier)
+  (keyword)
+  (identifier)
+  (keyword)
+  (identifier)
+  (member
+    (identifier))
+  (operator)
+  (number)
+  (operator)
+  (keyword)
+  (identifier)
+  (keyword)
+  (identifier)
+  (keyword)
+  (call
+    (identifier)
+    (identifier))
+  (operator)
+  (definition
+    (name
+      (identifier))
+    (parameters
+      (keyword)
+      (parameter
+        (identifier))
+      (identifier)))
+  (operator)
+  (identifier)
+  (keyword)
+  (keyword)
+  (identifier)
+  (operator)
+  (identifier)
+  (definition
+    (name
+      (identifier))
+    (parameters
+      (parameter
+        (identifier))
+      (identifier)))
+  (operator)
+  (identifier)
+  (keyword)
+  (self)
+  (operator)
+  (identifier)
+  (operator)
+  (identifier)
+  (operator)
+  (number))
+
+==================
+Stored functions and borrowed results
+==================
+let holds : fn u64 -> bool = \x -> x > 0
+def cut(s : str) -> view str from s = s[1..s.len()]
+def longer(a, b : str) -> view str from (a, b) = if a.len() < b.len() then b else a
+def nobody() -> str from nothing = "nobody"
+---
+
+(source
+  (keyword)
+  (identifier)
+  (punctuation)
+  (keyword)
+  (identifier)
+  (operator)
+  (identifier)
+  (operator)
+  (operator)
+  (identifier)
+  (operator)
+  (identifier)
+  (operator)
+  (number)
+  (definition
+    (name
+      (identifier))
+    (parameters
+      (parameter
+        (identifier))
+      (identifier)))
+  (operator)
+  (keyword)
+  (identifier)
+  (lent
+    (identifier))
+  (operator)
+  (identifier)
+  (list
+    (number)
+    (operator)
+    (identifier)
+    (member
+      (identifier)))
+  (definition
+    (name
+      (identifier))
+    (parameters
+      (parameter
+        (identifier))
+      (parameter
+        (identifier))
+      (identifier)))
+  (operator)
+  (keyword)
+  (identifier)
+  (lent
+    (group
+      (identifier)
+      (punctuation)
+      (identifier)))
+  (operator)
+  (keyword)
+  (identifier)
+  (member
+    (identifier))
+  (operator)
+  (identifier)
+  (member
+    (identifier))
+  (keyword)
+  (identifier)
+  (keyword)
+  (identifier)
+  (definition
+    (name
+      (identifier))
+    (parameters))
+  (operator)
+  (identifier)
+  (lent
+    (identifier))
+  (operator)
+  (string))
+
+==================
+Traits, layers and services
+==================
+trait Priced
+  def cost(x : Self) -> u64
+impl Priced for Line
+  def cost(x : Line) -> u64 = x.price
+shareable service Clock default Clock.Fixed
+  def now() -> u64
+layer Clock.Fixed provides Clock
+  def now() -> u64 = 1
+bundle Demo = Clock.Fixed
+extern service Sleep
+  @c_symbol("sleep")
+  def sleep(seconds : u32) -> u32
+---
+
+(source
+  (definition
+    (name
+      (type)))
+  (definition
+    (name
+      (identifier))
+    (parameters
+      (parameter
+        (identifier))
+      (type)))
+  (operator)
+  (identifier)
+  (keyword)
+  (type)
+  (keyword)
+  (type)
+  (definition
+    (name
+      (identifier))
+    (parameters
+      (parameter
+        (identifier))
+      (type)))
+  (operator)
+  (identifier)
+  (operator)
+  (identifier)
+  (member
+    (identifier))
+  (keyword)
+  (definition
+    (name
+      (type)))
+  (keyword)
+  (type)
+  (member
+    (type))
+  (definition
+    (name
+      (identifier))
+    (parameters))
+  (operator)
+  (identifier)
+  (definition
+    (name
+      (type)
+      (type)))
+  (keyword)
+  (type)
+  (definition
+    (name
+      (identifier))
+    (parameters))
+  (operator)
+  (identifier)
+  (operator)
+  (number)
+  (definition
+    (name
+      (type)))
+  (operator)
+  (type)
+  (member
+    (type))
+  (keyword)
+  (definition
+    (name
+      (type)))
+  (attribute)
+  (group
+    (string))
+  (definition
+    (name
+      (identifier))
+    (parameters
+      (parameter
+        (identifier))
+      (identifier)))
+  (operator)
+  (identifier))
+
+==================
+Patterns, guards and pipes
+==================
+let assert .Ok(n) = try read()
+case item of
+  .Paid { at } if at > n -> at
+  .Open | .Free -> text.trim() |> parse_u64 ?? 1
+  _ -> 0
+---
+
+(source
+  (keyword)
+  (keyword)
+  (variant
+    (type))
+  (group
+    (identifier))
+  (operator)
+  (keyword)
+  (call
+    (identifier))
+  (keyword)
+  (identifier)
+  (keyword)
+  (variant
+    (type))
+  (braces
+    (identifier))
+  (keyword)
+  (identifier)
+  (operator)
+  (identifier)
+  (operator)
+  (identifier)
+  (variant
+    (type))
+  (operator)
+  (variant
+    (type))
+  (operator)
+  (identifier)
+  (member
+    (identifier))
+  (operator)
+  (identifier)
+  (operator)
+  (number)
+  (identifier)
+  (operator)
+  (number))
+
+==================
+Lambdas, records, type arguments and lists
+==================
+let zeros : [u8; 4] = [0; 4]
+let names = [p.name.clone() for p in people if not p.hidden]
+let xs = Vec.new @(Option Line)()
+xs.fold(0) \(n, x) -> n + x.qty
+resize(.{ width = 3, tall = true })
+Line { price = 5, ..line }
+---
+
+(source
+  (keyword)
+  (identifier)
+  (punctuation)
+  (list
+    (identifier)
+    (punctuation)
+    (number))
+  (operator)
+  (list
+    (number)
+    (punctuation)
+    (number))
+  (keyword)
+  (identifier)
+  (operator)
+  (list
+    (identifier)
+    (member
+      (identifier))
+    (member
+      (identifier))
+    (keyword)
+    (identifier)
+    (keyword)
+    (identifier)
+    (keyword)
+    (keyword)
+    (identifier)
+    (member
+      (identifier)))
+  (keyword)
+  (identifier)
+  (operator)
+  (type)
+  (member
+    (identifier))
+  (operator)
+  (group
+    (type)
+    (type))
+  (group)
+  (identifier)
+  (member
+    (identifier)
+    (number))
+  (operator)
+  (group
+    (identifier)
+    (punctuation)
+    (identifier))
+  (operator)
+  (identifier)
+  (operator)
+  (identifier)
+  (member
+    (identifier))
+  (call
+    (identifier)
+    (braces
+      (identifier)
+      (operator)
+      (number)
+      (punctuation)
+      (identifier)
+      (operator)
+      (boolean)))
+  (type)
+  (braces
+    (identifier)
+    (operator)
+    (number)
+    (punctuation)
+    (operator)
+    (identifier)))
+
+==================
+Loops, helpers and blocks
+==================
+loop go(i = 0) =
+  if i == n then done(i) else go(i + 1)
+where
+  def done(n : u64) -> u64 = n
+loop (i = 0)
+  if i > n then break i
+  continue(i + 1)
+while n > 1
+  n >>= 1
+max(n, do
+  let a = 2
+  a * a)
+---
+
+(source
+  (keyword)
+  (call
+    (identifier)
+    (identifier)
+    (operator)
+    (number))
+  (operator)
+  (keyword)
+  (identifier)
+  (operator)
+  (identifier)
+  (keyword)
+  (call
+    (identifier)
+    (identifier))
+  (keyword)
+  (call
+    (identifier)
+    (identifier)
+    (operator)
+    (number))
+  (keyword)
+  (definition
+    (name
+      (identifier))
+    (parameters
+      (parameter
+        (identifier))
+      (identifier)))
+  (operator)
+  (identifier)
+  (operator)
+  (identifier)
+  (keyword)
+  (group
+    (identifier)
+    (operator)
+    (number))
+  (keyword)
+  (identifier)
+  (operator)
+  (identifier)
+  (keyword)
+  (keyword)
+  (identifier)
+  (keyword)
+  (group
+    (identifier)
+    (operator)
+    (number))
+  (keyword)
+  (identifier)
+  (operator)
+  (number)
+  (identifier)
+  (operator)
+  (number)
+  (call
+    (identifier)
+    (identifier)
+    (punctuation)
+    (keyword)
+    (keyword)
+    (identifier)
+    (operator)
+    (number)
+    (identifier)
+    (operator)
+    (identifier)))
+
+==================
+Failure and cleanup
+==================
+provide MemFs
+  defer close(move fd)
+  errdefer cleanup()
+  try read()?
+  catch
+    Error.Bad { why } -> fail why
+    _ -> rethrow
+---
+
+(source
+  (keyword)
+  (type)
+  (keyword)
+  (call
+    (identifier)
+    (keyword)
+    (identifier))
+  (keyword)
+  (call
+    (identifier))
+  (keyword)
+  (call
+    (identifier))
+  (operator)
+  (keyword)
+  (type)
+  (member
+    (type))
+  (braces
+    (identifier))
+  (operator)
+  (keyword)
+  (identifier)
+  (identifier)
+  (operator)
+  (keyword))
+
+==================
+Strings, escapes, interpolation and fences
+==================
+"-- $name $$ \\ ${if ok then "yes" else "no"}"
+"""
+  Hello, $name.
+  ${line.qty} "items"
+  """
+r"\d+"
+r##"a "# and $x"##
+b"\x7fELF"
+c"ok"
+'\u{ff}'
+sql"SELECT $id"
+---
+
+(source
+  (string
+    (variable)
+    (escape)
+    (escape)
+    (hole
+      (keyword)
+      (identifier)
+      (keyword)
+      (string)
+      (keyword)
+      (string)))
+  (text
+    (variable)
+    (hole
+      (identifier)
+      (member
+        (identifier))))
+  (raw)
+  (raw)
+  (raw)
+  (raw)
+  (character)
+  (identifier)
+  (string
+    (variable)))
+
+==================
+Quote and splices
+==================
+let body = quote $body + $(one())
+quote build(..$args)
+quote item.$field
+---
+
+(source
+  (keyword)
+  (identifier)
+  (operator)
+  (keyword)
+  (splice)
+  (operator)
+  (operator)
+  (group
+    (call
+      (identifier)))
+  (keyword)
+  (call
+    (identifier)
+    (operator)
+    (splice))
+  (keyword)
+  (identifier)
+  (member
+    (splice)))
+
+==================
+Tasks
+==================
+def both()
+  needs Tasks =
+  scope(max_concurrency = 2)
+    let a = fork load()
+    a.join()?
+  with_timeout(d)
+    all
+      race
+        f()
+        g()
+      race_ok
+        x()?
+        y()?
+---
+
+(source
+  (definition
+    (name
+      (identifier))
+    (parameters))
+  (keyword)
+  (type)
+  (operator)
+  (keyword)
+  (group
+    (identifier)
+    (operator)
+    (number))
+  (keyword)
+  (identifier)
+  (operator)
+  (keyword)
+  (call
+    (identifier))
+  (identifier)
+  (member
+    (identifier))
+  (operator)
+  (keyword)
+  (group
+    (identifier))
+  (keyword)
+  (keyword)
+  (call
+    (identifier))
+  (call
+    (identifier))
+  (keyword)
+  (call
+    (identifier))
+  (operator)
+  (call
+    (identifier))
+  (operator))
+
+==================
+Tests and names that look like keywords
+==================
+test "adding goes either way" (a, b : u32) =
+  assert a + b == b + a
+test "all items" =
+  assert xs.all(f)
+def main() = run()
+---
+
+(source
+  (test
+    (string))
+  (group
+    (identifier)
+    (punctuation)
+    (identifier)
+    (punctuation)
+    (identifier))
+  (operator)
+  (keyword)
+  (identifier)
+  (operator)
+  (identifier)
+  (operator)
+  (identifier)
+  (operator)
+  (identifier)
+  (test
+    (string))
+  (operator)
+  (keyword)
+  (identifier)
+  (member
+    (identifier)
+    (identifier))
+  (definition
+    (name
+      (identifier))
+    (parameters))
+  (operator)
+  (call
+    (identifier)))

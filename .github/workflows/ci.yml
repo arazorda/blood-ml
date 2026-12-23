@@ -1,0 +1,75 @@
+name: Check
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  blood:
+    strategy:
+      matrix:
+        include:
+          - { os: macos-15, host: macos-arm64 }
+          - { os: ubuntu-24.04, host: linux-x86_64 }
+          - { os: ubuntu-24.04-arm, host: linux-arm64 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install Blood 0.0.20
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/aca318dd3399d2e5fd63f1c4ac201eb34419c615/tools/install/install.sh -o "$RUNNER_TEMP/install.sh"
+          sh "$RUNNER_TEMP/install.sh" --version 0.0.20
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Check the compiler and examples
+        run: |
+          # The deep nesting test runs out of stack at 8 MiB on Linux arm64.
+          if [ "$RUNNER_OS" = Linux ]; then ulimit -s 65536; fi
+          blood check
+          blood test
+          blood lint
+          examples/check.sh
+      - if: github.ref_type == 'tag'
+        run: |
+          blood build --release -o blood-ml
+          ./blood-ml check
+          tar czf blood-ml-${{ matrix.host }}.tar.gz blood-ml LICENSE
+      - uses: actions/upload-artifact@v7
+        if: github.ref_type == 'tag'
+        with:
+          name: blood-ml-${{ matrix.host }}
+          path: blood-ml-*.tar.gz
+          if-no-files-found: error
+
+  editors:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - name: Test the grammar
+        working-directory: editors/tree-sitter
+        run: |
+          npm install --global tree-sitter-cli@0.25.8
+          tree-sitter test
+          tree-sitter parse -q -s ../../src/*.mbl ../../examples/*/*/*.mbl
+          for query in queries/*.scm ../zed/languages/mbl/*.scm ../nvim/queries/mbl/*.scm; do
+            tree-sitter query -q "$query" ../../src/main.mbl
+          done
+      - name: Test and package the VS Code extension
+        working-directory: editors/vscode
+        run: |
+          npm ci
+          node --test
+          npm run package
+      - uses: actions/upload-artifact@v7
+        if: github.ref_type == 'tag'
+        with:
+          name: vscode
+          path: editors/vscode/blood-ml.vsix
+          if-no-files-found: error
