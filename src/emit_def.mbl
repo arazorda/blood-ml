@@ -41,7 +41,10 @@ pub def Emitter.define(
   let hidden = if helpers.is_empty() then [] else o.plan_helpers(a, sig, body, helpers, owner)
   o.put("fn ")
   o.signature(a, sig, around, sig.params.len())
-  if body is .Some(b) and around.extern_ then
+  if body is .Some(b) and a.exprs[b.raw].kind is .Marked { .. } then
+    o.put(" = ")
+    o.expr(a, b)
+  else if body is .Some(b) and around.extern_ then
     let name = if a.exprs[b.raw].kind is .Block { stmts } and stmts.len() == 1 then stmts[0] else b
     if not a.exprs[name.raw].kind is .Str { .. } then
       o.errors.push(bad(sig.name.span, "in an `extern service`, `${sig.name.text}` can only be the name of a symbol", "write it as `= \"symbol\"`, or leave it out"))
@@ -100,6 +103,8 @@ def Emitter.plan_helpers(
     for p in helpers[k].sig.params
       if p.default is .Some(d) then o.expr(a, d)
       o.bind_always(p.name.text)
+    for n in helpers[k].sig.from_ ?? []
+      o.note(n.text, n.span)
     for r in helpers[k].sig.requires_
       o.expr(a, r)
     for r in helpers[k].sig.ensures_
@@ -149,7 +154,10 @@ def Emitter.hide(o : Emitter, a : Ast, pat : PatId, mut out : Vec Bound) =
         case f.pat of
           .Some(sub) -> o.hide(a, sub, mut out)
           .None      -> o.hide_name(f.name.text, mut out)
-    .Wild | .Lit { .. } -> ()
+    .Spliced { fields, .. } ->
+      for f in fields ?? []
+        if f.pat is .Some(sub) then o.hide(a, sub, mut out) else o.hide_name(f.name.text, mut out)
+    .Wild | .Lit { .. } | .Splice { .. } | .Splices { .. } -> ()
 
 def Emitter.hide_name(o : Emitter, name : str, mut out : Vec Bound) =
   if not o.defines(name) and not o.alias_of(name) then out.push(Bound { name = name.clone(), kind = .Hidden })
@@ -170,6 +178,7 @@ def Emitter.write_helpers(
   o.self_ty = around.self_ty
   for k in 0..helpers.len()
     let h = helpers[k]
+    o.no_deriving(a, h.sig)
     let reads = o.helpers[k].reads.len()
     o.scope = hidden.clone()
     o.put("\n")
@@ -248,6 +257,7 @@ pub def Emitter.helper_at(o : Emitter, a : Ast, id : ExprId) -> Option u64 =
 --- must still mean what they mean at the top of the `def`.
 def Emitter.reach(mut o : Emitter, k : u64, span : Span) -> Helper =
   let h = o.helpers[k].clone()
+  if o.in_quote then o.errors.push(bad(span, "a `quote` can't call `${h.name}`, a helper of the function round it", "make `${h.name}` a `def` of its own"))
   o.called.push(h.name.clone())
   for r in h.reads
     if o.lookup(r) != .Some(.Outer) then
@@ -283,6 +293,13 @@ pub def Emitter.helper_lambda(mut o : Emitter, a : Ast, k : u64, span : Span) =
   o.mark(lo, span)
 
 -- ---------- Signatures ----------
+
+--- The same for the variables of a type or trait, which are all in its head.
+pub def Emitter.asked(mut o : Emitter, a : Ast, params : Vec str, asked : Asked, at : Name) =
+  o.check_given(a, params, asked.given_)
+  for v in asked.linear_vars
+    if not params.contains(v) then o.errors.push(bad(at.span, "`$v` isn't one of the variables of `${at.text}`", ""))
+  o.generics(a, params, asked.given_, asked.linear_vars)
 
 --- `<a: Ord, b>` for `vars`, or nothing.
 pub def Emitter.generics(mut o : Emitter, a : Ast, vars : Vec str, given_ : Vec Given, linear_vars : Vec str) =
@@ -323,15 +340,31 @@ pub def Emitter.attrs(mut o : Emitter, a : Ast, attrs : Vec Attr) =
 --- The same on its line, with a space after each.
 pub def Emitter.attrs_beside(mut o : Emitter, a : Ast, attrs : Vec Attr) =
   for m in attrs
-    -- A word by itself, such as `inline` or `wrap`, is Blood's own, whatever is imported here.
-    o.put("@${if m.name.text.contains(".") then o.type_path(m.name.text) else m.name.text}")
-    if not m.args.is_empty() then
-      o.put("(")
-      for i in 0..m.args.len()
-        if i > 0 then o.put(", ")
-        o.setting(a, m.args[i])
-      o.put(")")
+    o.attr(a, m)
     o.put(" ")
+
+pub def Emitter.attr(mut o : Emitter, a : Ast, m : Attr) =
+  -- A word by itself, such as `inline` or `wrap`, is Blood's own, whatever is imported here.
+  o.put("@${if m.name.text.contains(".") then o.type_path(m.name.text) else m.name.text}")
+  if m.args.is_empty() then return
+  o.put("(")
+  for i in 0..m.args.len()
+    if i > 0 then o.put(", ")
+    o.setting(a, m.args[i])
+  o.put(")")
+
+--- `@derive(A, B)` on a line of its own.
+pub def Emitter.deriving(mut o : Emitter, a : Ast, traits : Vec TypeId) =
+  if traits.is_empty() then return
+  o.put("@derive(")
+  o.types(a, traits)
+  o.put(")")
+  o.line()
+
+--- Refuses a `deriving` on a function that is part of something else.
+pub def Emitter.no_deriving(mut o : Emitter, a : Ast, sig : Signature) =
+  for t in sig.deriving_
+    o.errors.push(bad(a.types[t.raw].span, "only a `def` of its own can derive something", "move `${sig.name.text}` out, or delete this `deriving`"))
 
 def Emitter.setting(mut o : Emitter, a : Ast, id : ExprId) =
   if a.exprs[id.raw].kind is .Labelled { name, value } then
@@ -346,6 +379,7 @@ pub def Emitter.params(mut o : Emitter, a : Ast, params : Vec Param) =
     let p = params[i]
     if i > 0 then o.put(", ")
     o.attrs_beside(a, p.attrs)
+    if p.variadic then o.put("...")
     o.put(access_word(p.access))
     o.named(p.name)
     o.put(": ")
@@ -406,6 +440,7 @@ pub def Emitter.signature(mut o : Emitter, a : Ast, sig : Signature, around : Ar
   if sig.ret is .Some(r) then
     o.put(" -> ")
     o.ty(a, r)
+  o.from_(sig.from_)
   o.effects(a, sig.needs_, sig.fails_)
   for x in sig.requires_
     o.put(" requires ")
@@ -480,7 +515,7 @@ pub def type_vars(a : Ast, id : TypeId, named : Vec str, self_ty : Option TypeId
       if name == "Self" and self_ty is .Some(t) then type_vars(a, t, named, .None, mut out)
       for x in args
         type_vars(a, x, named, self_ty, mut out)
-    .Unit -> ()
+    .Unit | .Splice { .. } -> ()
     .Tuple { items } ->
       for x in items
         type_vars(a, x, named, self_ty, mut out)

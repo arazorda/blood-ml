@@ -21,13 +21,33 @@ pub record Printer
   step_here : bool = false
   --- Right after a line that opens a block, where no blank line goes.
   opening   : bool = true
+  --- Where the comment starts that ends the text, if one does.
+  noted     : Option u64 = .None
   --- Full paths, and the names imported for them.
   shorts    : Vec (str, str) = []
   errors    : Vec Diag = []
 
-pub def Printer.put(mut p : Printer, s : str) = p.text.push(s)
+pub def Printer.put(mut p : Printer, s : str) =
+  if p.noted is .Some(at) and not s.starts_with("\n") then p.lift(at)
+  p.noted = .None
+  p.text.push(s)
+
+--- Nothing can follow the comment at `at` on its line, so it goes above the line it ends.
+def Printer.lift(mut p : Printer, at : u64) =
+  let start = line_start(p.text, at)
+  let code = p.text[start..at].trim().clone()
+  p.noted = .None
+  if code.is_empty() then
+    p.line()
+    return
+  let gap : u64 = 0
+  while p.text.byte(start + gap) == ' '
+    gap += 1
+  let note = p.text[at..p.text.len()].clone()
+  p.text = "${p.text[0..start]}${repeat(" ", gap)}$note\n${repeat(" ", gap)}$code"
 
 pub def Printer.line(mut p : Printer) =
+  p.noted = .None
   p.text.push("\n")
   p.text.push(repeat("  ", p.depth))
 
@@ -53,10 +73,12 @@ pub def Printer.flush(mut p : Printer, at : u64) =
 
 def Printer.put_note(mut p : Printer) =
   let n = p.notes[p.next]
+  let at = p.text.len()
   let rest = n.text[if n.doc then 3 else 2..n.text.len()].clone()
   p.put(if n.doc then "---" else "--")
   if rest.starts_with("-") then p.put(" ")
   p.put(rest)
+  p.noted = .Some(at)
   p.next += 1
 
 --- Writes the comment that ends the line of what ends at `hi`, if there is one.
@@ -183,6 +205,7 @@ def tight(a : Ast, id : ExprId) -> u64 =
     .Unary { .. } | .Move { .. } -> 13
     .Binary { op, .. } -> ml_power(op)
     .Is { .. } -> 5
+    .Quote { .. } -> 0
     .Call { callee, args } -> if gives_unit(a, callee, args) then 14 else 16
     .Applied { .. } -> 14
     .If { .. } | .Case { .. } | .Lambda { .. } | .Return { .. } | .Fail { .. } | .TryCatch { .. } | .TryResult { .. } -> 0
@@ -204,9 +227,7 @@ def ml_power(op : str) -> u64 =
 
 --- `.Ok ()`
 def gives_unit(a : Ast, callee : ExprId, args : Vec Arg) -> bool =
-  args.len() == 1 and a.exprs[args[0].value.raw].kind is .Unit and case a.exprs[callee.raw].kind of
-    .Variant { name } | .Field { name, .. } | .Name { name } -> starts_upper(name)
-    _ -> false
+  args.len() == 1 and a.exprs[args[0].value.raw].kind is .Unit and builds(a, callee)
 
 --- `id` where something that holds together at least as tightly as `least` goes. `last` says that nothing
 --- comes after it in this step.
@@ -262,6 +283,22 @@ pub def Printer.expr(mut p : Printer, a : Ast, id : ExprId, least : u64, last : 
       p.put("${name.text} = ")
       p.expr(a, value, 0, false)
     .Rethrow -> p.put("rethrow")
+    .Tagged { tag, text } ->
+      p.expr(a, tag, 15, false)
+      p.expr(a, text, 0, false)
+    .Marked { mark } ->
+      p.attr(a, mark)
+    .Quote { body } ->
+      p.put("quote")
+      p.body(a, body, last)
+    .Splice { value } -> p.splice(a, value)
+    .Splices { value } ->
+      p.put("..")
+      p.splice(a, value)
+    .SpliceField { base, name } ->
+      p.expr(a, base, 15, false)
+      p.put(".")
+      p.splice(a, name)
     .Field { base, name } ->
       let path = dotted(a, id)
       if path.is_empty() then
@@ -417,6 +454,15 @@ pub def Printer.expr(mut p : Printer, a : Ast, id : ExprId, least : u64, last : 
       p.nest(a, id)
     .Pipe { .. } | .Loop { .. } | .Gap -> ()
 
+--- `$x`, or `$(..)` for anything longer.
+def Printer.splice(mut p : Printer, a : Ast, value : ExprId) =
+  if a.exprs[value.raw].kind is .Name { name } then
+    p.put("$$$name")
+    return
+  p.put("$$(")
+  p.expr(a, value, 0, false)
+  p.put(")")
+
 def Printer.refuse(mut p : Printer, span : Span, what, help : str) =
   p.errors.push(bad(span, "blood-ml has no way to write $what", help))
 
@@ -428,10 +474,10 @@ pub def Printer.short(p : Printer, full : str) -> str =
   full.clone()
 
 def Printer.string(mut p : Printer, a : Ast, parts : Vec StrPart, block : bool, span : Span) =
-  let quote = if block then "\"\"\"" else "\""
+  let edge = if block then "\"\"\"" else "\""
   let flat = std.mem.replace(mut p.flat, true)
   let failed = std.mem.replace(mut p.failed, false)
-  p.put(quote)
+  p.put(edge)
   for part in parts
     case part of
       .Text { raw }  -> p.put(raw)
@@ -440,7 +486,7 @@ def Printer.string(mut p : Printer, a : Ast, parts : Vec StrPart, block : bool, 
         p.put("$${")
         p.expr(a, expr, 0, false)
         p.put("}")
-  p.put(quote)
+  p.put(edge)
   if p.failed then p.refuse(span, "a string with a whole block in it", "name that value with `let` first")
   p.flat = flat
   p.failed = failed
@@ -497,18 +543,25 @@ def Printer.construct(mut p : Printer, a : Ast, head : ExprId, fields : Vec Fiel
     spans.push(Span { lo = f.name.span.lo, hi = if f.value is .Some(v) then a.exprs[v.raw].span.hi else f.name.span.hi })
   if rest is .Some(r) then spans.push(a.exprs[r.raw].span)
   let n = spans.len()
+  let gap = if a.exprs[head.raw].kind is .Variant { name } and name.is_empty() then "" else " "
   if n == 0 then
-    p.put(" {}")
+    p.put("$gap{}")
     return
-  p.row(if p.flat or n < 2 then " { " else " {", if p.flat or n < 2 then " }" else "}", spans) \(mut p, i) ->
+  p.row(if p.flat or n < 2 then "$gap{ " else "$gap{", if p.flat or n < 2 then " }" else "}", spans) \(mut p, i) ->
     if i < fields.len() then
       p.put(fields[i].name.text)
       if fields[i].value is .Some(v) then
         p.put(" =")
         p.body(a, v, false)
     else if rest is .Some(r) then
-      p.put("..")
+      if a.exprs[r.raw].kind is .Splices { .. } then
+        p.expr(a, r, 0, false)
+        return
+      -- `..$$x` would be a list of fields.
+      let one = a.exprs[r.raw].kind is .Splice { .. }
+      p.put(if one then "..(" else "..")
       p.expr(a, r, 1, false)
+      if one then p.put(")")
 
 --- Short items over several lines, as many on each as fit.
 def Printer.filled(mut p : Printer, a : Ast, items : Vec ExprId) =
@@ -532,7 +585,14 @@ def Printer.filled(mut p : Printer, a : Ast, items : Vec ExprId) =
 def Printer.each(mut p : Printer, a : Ast, source : ExprId, keep : Option ExprId) =
   let .For { over, body, .. } = a.exprs[source.raw].kind else return
   p.put("[")
-  p.expr(a, body, 0, false)
+  -- One that goes on in a block has to end before the `for`.
+  let long = not p.flat and tight(a, body) == 0 and not p.tries(a, body, 0, false)
+  if long then
+    p.put("(")
+    p.expr(a, body, 0, true)
+    p.put(")")
+  else if p.flat then p.expr(a, body, 0, false)
+  else if tight(a, body) > 0 then p.expr(a, body, 0, false)
   p.put(" for ")
   p.source(a, over)
   if keep is .Some(x) then
@@ -622,6 +682,7 @@ def Printer.arms(mut p : Printer, a : Ast, arms : Vec Arm, hi : u64) =
   for arm in arms
     p.begin(a.pats[arm.pat.raw].span.lo)
     p.pat(a, arm.pat)
+    if a.pats[arm.pat.raw].kind is .Splices { .. } then continue
     if arm.guard is .Some(g) then
       p.put(" if ")
       p.expr(a, g, 0, false)
@@ -637,9 +698,12 @@ def Printer.arms(mut p : Printer, a : Ast, arms : Vec Arm, hi : u64) =
 --- `@inline @overflow(wrap) `, with a space after each.
 pub def Printer.attrs(mut p : Printer, a : Ast, attrs : Vec Attr) =
   for m in attrs
-    p.put("@${p.short(m.name.text)}")
-    if not m.args.is_empty() then p.row("(", ")", spans_of(a, m.args)) \(mut p, i) -> p.expr(a, m.args[i], 0, false)
+    p.attr(a, m)
     p.put(" ")
+
+def Printer.attr(mut p : Printer, a : Ast, m : Attr) =
+  p.put("@${p.short(m.name.text)}")
+  if not m.args.is_empty() then p.row("(", ")", spans_of(a, m.args)) \(mut p, i) -> p.expr(a, m.args[i], 0, false)
 
 --- The same on a line above what they are about.
 pub def Printer.attrs_above(mut p : Printer, a : Ast, attrs : Vec Attr) =
@@ -663,7 +727,9 @@ pub def Printer.ty(mut p : Printer, a : Ast, id : TypeId) =
     .View { elem } ->
       p.put("view ")
       p.plain(a, elem)
-    .Fn { params, ret, fails = errors } ->
+    .Splice { value } -> p.splice(a, value)
+    .Fn { plain, params, ret, from_, fails = errors } ->
+      if plain then p.put("fn ")
       let one = params.len() == 1 and params[0].access is .Read and not a.types[params[0].ty.raw].kind is (.Tuple { .. } | .Unit | .Fn { .. })
       if one then p.ty(a, params[0].ty)
       else
@@ -675,9 +741,16 @@ pub def Printer.ty(mut p : Printer, a : Ast, id : TypeId) =
         p.put(")")
       p.put(" -> ")
       p.plain(a, ret)
+      p.from_(from_)
       for x in errors
         p.put(" fails ")
         p.plain(a, x)
+
+--- ` from xs`, ` from (a, b)` or ` from nothing`
+pub def Printer.from_(mut p : Printer, lent : Option (Vec Name)) =
+  let .Some(names) = lent else return
+  let words = std.text.join([n.text.clone() for n in names], ", ")
+  p.put(if names.is_empty() then " from nothing" else if names.len() == 1 then " from $words" else " from ($words)")
 
 pub def Printer.types(mut p : Printer, a : Ast, open : str, items : Vec TypeId, close : str) =
   p.put(open)
@@ -712,15 +785,27 @@ pub def Printer.pat(mut p : Printer, a : Ast, id : PatId) =
       if not items.is_empty() then p.pats(a, "(", items, ", ", ")")
     .Record { path, fields, rest } ->
       p.put(p.short(path))
-      p.put(" { ")
-      for i in 0..fields.len()
-        if i > 0 then p.put(", ")
-        p.put(fields[i].name.text)
-        if fields[i].pat is .Some(sub) then
-          p.put(" = ")
-          p.pat(a, sub)
-      if rest then p.put(if fields.is_empty() then ".." else ", ..")
-      p.put(" }")
+      p.pat_fields(a, fields, rest)
+    .Splice { value }  -> p.splice(a, value)
+    .Splices { value } -> p.expr(a, value, 0, false)
+    .Spliced { owner, variant, name, fields, rest } ->
+      p.splice(a, owner)
+      if variant is .Some(v) then
+        p.put(".")
+        p.splice(a, v)
+      if not name.is_empty() then p.put(".$name")
+      if fields is .Some(fields) then p.pat_fields(a, fields, rest)
+
+def Printer.pat_fields(mut p : Printer, a : Ast, fields : Vec PatField, rest : bool) =
+  p.put(" { ")
+  for i in 0..fields.len()
+    if i > 0 then p.put(", ")
+    p.put(fields[i].name.text)
+    if fields[i].pat is .Some(sub) then
+      p.put(" = ")
+      p.pat(a, sub)
+  if rest then p.put(if fields.is_empty() then ".." else ", ..")
+  p.put(" }")
 
 def Printer.pats(mut p : Printer, a : Ast, open : str, items : Vec PatId, sep, close : str) =
   p.put(open)

@@ -32,14 +32,14 @@ end
 local function opens(line)
   line = line:gsub("%s*%-%-.*$", "")
   local last = line:match("([%w_]+)$")
-  local words = { ['do'] = 1, loop = 1, of = 1, ["then"] = 1, ["else"] = 1, try = 1, catch = 1, where = 1, all = 1, race = 1, race_ok = 1, scope = 1, fork = 1, defer = 1 }
+  local words = { ['do'] = 1, quote = 1, loop = 1, of = 1, ["then"] = 1, ["else"] = 1, try = 1, catch = 1, where = 1, all = 1, race = 1, race_ok = 1, scope = 1, fork = 1, defer = 1 }
   local first = line:match("^%s*(%a+)")
   -- A body starts in the column of the lines about its function, not further in.
-  local clauses = { needs = 1, fails = 1, given = 1, forall = 1, allows = 1, requires = 1, ensures = 1 }
+  local clauses = { needs = 1, fails = 1, from = 1, deriving = 1, given = 1, forall = 1, allows = 1, requires = 1, ensures = 1 }
   if clauses[first] then
     return false
   end
-  local head = line:gsub("^%s*pub%s+", ""):gsub("^%s*shareable%s+", ""):gsub("^%s*extern%s+", ""):gsub("^%s*linear%s+", "")
+  local head = line:gsub("^%s*pub%s+", ""):gsub("^%s*priv%s+", ""):gsub("^%s*shareable%s+", ""):gsub("^%s*extern%s+", ""):gsub("^%s*linear%s+", "")
   local holds = head:match("^(%a+)%s")
   return line:match("=$") and not line:match("[=<>!]=$")
     or line:match("%->$")

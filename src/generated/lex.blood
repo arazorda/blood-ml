@@ -34,11 +34,11 @@ pub struct Lexed {
     pub errors: Vec<Diag>
 }
 
-priv const OPS3: [str; 3] = ["..=", "<<=", ">>="]
+priv const OPS3: [str; 4] = ["...", "..=", "<<=", ">>="]
 
 priv const OPS2: [str; 20] = ["->", "|>", "??", "==", "!=", "<=", ">=", "+=", "-=", "*=", "/=", "%=", "..", "<<", ">>", "&&", "||", "&=", "|=", "^="]
 
-priv const OPS1: str = "()[]{},:=.?+-*/%<>|&^~\\!;@"
+priv const OPS1: str = "()[]{},:=.?+-*/%<>|&^~\\!;@$$"
 
 pub fn is_word_start(b: u8) -> bool {
     b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b == '_'

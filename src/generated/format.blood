@@ -302,12 +302,16 @@ priv fn has_gap(src: str, toks: Vec<Token>, i: u64, first: u64) -> bool {
     let prev = if a.kind == .Op { a.text(src) } else { "" }
     let next = if b.kind == .Op { b.text(src) } else { "" }
     if (prev == "{" || next == "}") { return !(prev == "{" && next == "}") }
-    if prev is "(" | "[" | "." | ".." | "..=" | "\\" | "~" | "@" { return false }
+    if prev is "(" | "[" | "." | ".." | "..=" | "..." | "\\" | "~" | "@" | "$$" { return false }
     if next is ")" | "]" | "," | ";" | "?" { return false }
     if prev == "-" && is_sign(src, toks, i - 1, first) { return next == "-" }
     let value = ends_value(src, toks, i - 1)
     if next is ".." | "..=" { return !value }
-    if value && (next is "(" | "[" | ".") { b.space_before } else { true }
+    if next == "(" && i >= 2 {
+        let clause = a.text(src) == "from" && i > first + 1 && ends_value(src, toks, i - 2)
+        if clause || a.text(src) == "fn" || i == first + 2 && toks[first].text(src) == "test" { return true }
+    }
+    if value && ((next is "(" | "[" | ".") || b.kind == .Text) { b.space_before } else { true }
 }
 
 /// Whether a value can end with token `i`.

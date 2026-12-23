@@ -46,8 +46,10 @@ pub record Emitter
   pub self_ty    : Option TypeId = .None
   --- Inside a refinement's rule, where `self` is the value being checked.
   pub in_rule    : bool = false
-  --- Whether any code was left out for a mistake.
-  pub gaps       : bool = false
+  --- Inside a `quote`, whose code is only written down here.
+  pub in_quote   : bool = false
+  --- The modules in which code was left out for a mistake.
+  pub gaps       : Vec str = []
   --- Imported names and the full paths they stand for.
   alias          : Map str str = Map.new()
 
@@ -58,7 +60,7 @@ pub record Known
   deriving Eq
 
 pub record Emitted
-  pub gaps   : bool
+  pub gaps   : Vec str
   pub text   : str
   pub segs   : Vec Seg
   pub known  : Vec Known
@@ -84,7 +86,7 @@ def escaped(word : str) -> str =
     if w == word then return "r#$word"
   word.clone()
 
-def escaped_path(path : str) -> str = std.text.join([escaped(s) for s in path.split(".")], ".")
+pub def escaped_path(path : str) -> str = std.text.join([escaped(s) for s in path.split(".")], ".")
 
 --- Full paths of what a package defines, in every file of it.
 pub record Names
@@ -105,9 +107,11 @@ const READS : [str; 44] = [
 ]
 
 pub def Names.add(mut n : Names, m : Module) =
+  let home = m.name.text.clone()
   for it in m.items
+    if it.kind is .Section { name, .. } then home = name.text.clone()
     if item_name(it) is .Some(name) then
-      let full = "${m.name.text}.${name.text}"
+      let full = "$home.${name.text}"
       if it.kind is .Newtype { .. } then n.newtypes.push(full.clone())
       n.defs.push(full)
     case it.kind of
@@ -124,23 +128,37 @@ def Names.add_method(mut n : Names, sig : Signature) =
 --- `names` are those of the whole package; the helpers written here are added to them.
 pub def emit(m : Module, file : str, mut names : Names) -> Emitted =
   let o = Emitter { home = m.name.text.clone(), names = std.mem.take(mut names) }
-  for i in m.imports
-    if o.alias.contains(i.alias.text) then
-      o.errors.push(bad(i.alias.span, "`${i.alias.text}` is imported twice", "rename one with `as`"))
-    o.alias.insert(i.alias.text.clone(), i.path.clone())
-  for it in m.items
-    let n = item_name(it) ?? continue
-    if o.alias.contains(n.text) then
-      o.errors.push(bad(n.span, "`${n.text}` is both imported and defined here",
-        "rename the import with `as`"))
-  o.put("$BANNER$file. Edit that file instead.\nnamespace ${escaped_path(m.name.text)}\n")
-  for it in m.items
-    o.item(m.ast, it)
+  o.put("$BANNER$file. Edit that file instead.\n")
   let known = [Known { full = i.path.clone(), short = i.alias.text.clone() } for i in m.imports]
+  o.section(m, 0, m.name.text, m.imports)
   known.push(Known { full = m.name.text.clone(), short = "" })
+  for i in 0..m.items.len()
+    let it = m.items[i]
+    if it.kind is .Section { name, imports } then
+      o.put("\n")
+      o.section(m, i + 1, name.text, imports)
+      for x in imports
+        known.push(Known { full = x.path.clone(), short = x.alias.text.clone() })
+    else o.item(m.ast, it)
   let Emitter { text, segs, errors, gaps, names = all_, .. } = move o
   names = all_
   Emitted { gaps, text, segs, known, errors }
+
+--- Starts the module `home`, whose definitions are those from `at` to the next `module` line.
+def Emitter.section(mut o : Emitter, m : Module, at : u64, home : str, imports : Vec Import) =
+  o.home = home.clone()
+  o.alias = Map.new()
+  for i in imports
+    if o.alias.contains(i.alias.text) then
+      o.errors.push(bad(i.alias.span, "`${i.alias.text}` is imported twice", "rename one with `as`"))
+    o.alias.insert(i.alias.text.clone(), i.path.clone())
+  for i in at..m.items.len()
+    if m.items[i].kind is .Section { .. } then break
+    let n = item_name(m.items[i]) ?? continue
+    if o.alias.contains(n.text) then
+      o.errors.push(bad(n.span, "`${n.text}` is both imported and defined here",
+        "rename the import with `as`"))
+  o.put("namespace ${escaped_path(home)}\n")
 
 def item_name(it : Item) -> Option Name =
   case it.kind of
@@ -149,7 +167,7 @@ def item_name(it : Item) -> Option Name =
       span = name.span
     })
     .Def { sig, .. } -> .Some(Name { text = sig.name.text.clone(), span = sig.name.span })
-    .Test { .. } | .Impl { .. } -> .None
+    .Test { .. } | .Impl { .. } | .Section { .. } -> .None
 
 -- ---------- Output ----------
 
@@ -285,18 +303,31 @@ pub def Emitter.ty(mut o : Emitter, a : Ast, id : TypeId) =
     .View { elem } ->
       o.put("view ")
       o.ty(a, elem)
-    .Fn { params, ret, fails = errors } ->
-      o.put("(")
+    .Splice { value } -> o.splice(a, value, true)
+    .Fn { plain, params, ret, from_, fails = errors } ->
+      o.put(if plain then "fn(" else "(")
       for i in 0..params.len()
         if i > 0 then o.put(", ")
         o.put(access_word(params[i].access))
         o.ty(a, params[i].ty)
       o.put(") -> ")
       o.ty(a, ret)
+      o.from_(from_)
       for e in errors
         o.put(" fails ")
         o.error_ty(a, e)
   o.mark(lo, t.span)
+
+--- ` from { xs }`, or ` from {}` for a result that borrows nothing.
+pub def Emitter.from_(mut o : Emitter, lent : Option (Vec Name)) =
+  let .Some(names) = lent else return
+  o.put(" from {")
+  for i in 0..names.len()
+    o.put(if i > 0 then ", " else " ")
+    let lo = o.text.len()
+    o.put(escaped(names[i].text))
+    o.mark(lo, names[i].span)
+  o.put(if names.is_empty() then "}" else " }")
 
 --- An error type in a `fails` clause; a lone variable is the callback's row, which Blood spells `E`.
 pub def Emitter.error_ty(mut o : Emitter, a : Ast, id : TypeId) =
@@ -342,18 +373,30 @@ pub def Emitter.pat(mut o : Emitter, a : Ast, id : PatId) =
         o.put(")")
     .Record { path, fields, rest } ->
       o.put(o.pat_path(path))
-      o.put(" { ")
-      for i in 0..fields.len()
-        if i > 0 then o.put(", ")
-        o.named(fields[i].name)
-        case fields[i].pat of
-          .Some(sub) ->
-            o.put(": ")
-            o.pat(a, sub)
-          .None -> o.bind(fields[i].name.text)
-      if rest then o.put(if fields.len() > 0 then ", .." else "..")
-      o.put(" }")
+      o.pat_fields(a, fields, rest)
+    .Splice { value }  -> o.splice(a, value, false)
+    .Splices { value } -> o.expr(a, value)
+    .Spliced { owner, variant, name, fields, rest } ->
+      o.splice(a, owner, false)
+      if variant is .Some(v) then
+        o.put(".")
+        o.splice(a, v, false)
+      if not name.is_empty() then o.put(".${escaped(name)}")
+      if fields is .Some(fields) then o.pat_fields(a, fields, rest)
   o.mark(lo, p.span)
+
+def Emitter.pat_fields(mut o : Emitter, a : Ast, fields : Vec PatField, rest : bool) =
+  o.put(" { ")
+  for i in 0..fields.len()
+    if i > 0 then o.put(", ")
+    o.named(fields[i].name)
+    case fields[i].pat of
+      .Some(sub) ->
+        o.put(": ")
+        o.pat(a, sub)
+      .None -> o.bind(fields[i].name.text)
+  if rest then o.put(if fields.len() > 0 then ", .." else "..")
+  o.put(" }")
 
 def Emitter.pat_path(o : Emitter, path : str) -> str =
   if path.starts_with(".") then escaped_tail(path) else o.type_path(path)
@@ -364,7 +407,7 @@ def Emitter.pat_path(o : Emitter, path : str) -> str =
 def Emitter.operand(mut o : Emitter, a : Ast, id : ExprId) =
   let e = a.exprs[id.raw]
   let atomic =
-    e.kind is (.Lit { .. } | .Str { .. } | .Unit | .Name { .. } | .Variant { .. } | .Field { .. } | .Call { .. } | .Index { .. } | .Slice { .. } | .List { .. } | .Each { .. } | .Repeat { .. } | .Applied { .. } | .Tuple { .. } | .Propagate { .. } | .Construct { .. } | .Pipe { .. })
+    e.kind is (.Lit { .. } | .Str { .. } | .Unit | .Name { .. } | .Variant { .. } | .Field { .. } | .Call { .. } | .Index { .. } | .Slice { .. } | .List { .. } | .Each { .. } | .Repeat { .. } | .Applied { .. } | .Tuple { .. } | .Propagate { .. } | .Construct { .. } | .Pipe { .. } | .Tagged { .. } | .Splice { .. } | .Splices { .. } | .SpliceField { .. })
   if atomic then
     o.expr(a, id)
     return
@@ -376,6 +419,16 @@ def Emitter.operand(mut o : Emitter, a : Ast, id : ExprId) =
 
 --- One side of an operator: brackets unless `id` binds at least as tightly as `least`.
 def Emitter.side(mut o : Emitter, a : Ast, id : ExprId, least : u64) =
+  -- Before an operator Blood takes the `<` of `Option.None<u64>` for a comparison.
+  if a.exprs[id.raw].kind is .Applied { base, types } and not o.in_quote then
+    if a.exprs[base.raw].kind is .Field { base = owner, name } and starts_upper(name) then
+      let lo = o.text.len()
+      o.operand(a, owner)
+      o.put("<")
+      o.types(a, types)
+      o.put(">.${escaped(name)}")
+      o.mark(lo, a.exprs[id.raw].span)
+      return
   case a.exprs[id.raw].kind of
     .Binary { op, .. } if tightness(op) >= least and tightness(op) < BITS and least < BITS -> o.expr(a, id)
     .Unary { .. } -> o.expr(a, id)
@@ -485,11 +538,18 @@ pub def Emitter.args(mut o : Emitter, a : Ast, before : Vec str, first : Option 
     if some then o.put(", ")
     o.arg(a, x)
     some = true
-  for x in args
+  -- After an argument with a name, Blood only takes a lambda behind the brackets.
+  let named = args.any(\x -> a.exprs[x.value.raw].kind is .Labelled { .. })
+  let behind = named and a.exprs[args[args.len() - 1].value.raw].kind is .Lambda { .. }
+  for i in 0..args.len()
+    if behind and i + 1 == args.len() then break
     if some then o.put(", ")
-    o.arg(a, x)
+    o.arg(a, args[i])
     some = true
   o.put(")")
+  if behind then
+    o.put(" ")
+    o.arg(a, args[args.len() - 1])
 
 --- A helper or newtype handed over by name becomes a lambda: neither is a function Blood knows.
 def Emitter.arg(mut o : Emitter, a : Ast, x : Arg) =
@@ -565,7 +625,8 @@ pub def Emitter.expr(mut o : Emitter, a : Ast, id : ExprId) =
     .Each { source, keep } -> o.each(a, source, keep)
     .Applied { base, types } ->
       o.operand(a, base)
-      o.put("<")
+      -- After a `$$x` a `<` alone would compare.
+      o.put(if o.in_quote then "::<" else "<")
       o.types(a, types)
       o.put(">")
     .Unary { op, operand } ->
@@ -755,10 +816,44 @@ pub def Emitter.expr(mut o : Emitter, a : Ast, id : ExprId) =
       o.put(") ")
       o.tasks(a, body)
     .Rethrow -> o.put("?")
+    .Tagged { tag, text } ->
+      o.operand(a, tag)
+      o.expr(a, text)
+    .Marked { mark } -> o.attr(a, mark)
+    .Quote { body } ->
+      -- Blood builds the code with whatever is called `b`.
+      if o.lookup("b") is .None then
+        o.errors.push(bad(e.span, "a `quote` needs a `std.meta.Builder` called `b`", "add the parameter `mut b : std.meta.Builder`, or start with `let b = std.meta.builder(s)`"))
+      o.note("b", e.span)
+      if o.lookup("b") == .Some(.Outer) and not o.changed.contains("b") then o.changed.push("b")
+      o.put("quote ")
+      let outer = std.mem.replace(mut o.in_quote, true)
+      o.frames.push(.Steps)
+      o.braces(a, body)
+      o.leave()
+      o.in_quote = outer
+    .Splice { value } -> o.splice(a, value, false)
+    .Splices { value } ->
+      o.put("..")
+      o.splice(a, value, false)
+    .SpliceField { base, name } ->
+      o.operand(a, base)
+      o.put(".")
+      o.splice(a, name, false)
     .Gap ->
       o.put("$GAP()")
-      o.gaps = true
+      if not o.gaps.contains(o.home) then o.gaps.push(o.home.clone())
   o.mark(lo, e.span)
+
+--- `$x`, or `$(..)` for anything longer and wherever a `<` could follow a name.
+def Emitter.splice(mut o : Emitter, a : Ast, value : ExprId, bracketed : bool) =
+  let outer = std.mem.replace(mut o.in_quote, false)
+  let e = a.exprs[value.raw]
+  let short = not bracketed and e.kind is .Name { name } and o.resolved(name) == name
+  o.put(if short then "$$" else "$$(")
+  o.expr(a, value)
+  if not short then o.put(")")
+  o.in_quote = outer
 
 --- `[ item for pat in source if keep ]`. The item comes first in the text, but sees what `pat` binds, so
 --- the rest is written first and moved behind it.
@@ -841,8 +936,8 @@ def Emitter.fallback(mut o : Emitter, a : Ast, id : ExprId) =
   else o.operand(a, id)
 
 def Emitter.string(mut o : Emitter, a : Ast, parts : Vec StrPart, block : bool, at : Span) =
-  let quote = if block then "\"\"\"" else "\""
-  o.put(quote)
+  let edge = if block then "\"\"\"" else "\""
+  o.put(edge)
   for part in parts
     case part of
       .Text { raw } -> o.put(raw)
@@ -855,11 +950,11 @@ def Emitter.string(mut o : Emitter, a : Ast, parts : Vec StrPart, block : bool, 
         o.put("$${")
         o.expr(a, expr)
         o.put("}")
-  o.put(quote)
+  o.put(edge)
 
 def Emitter.construct(mut o : Emitter, a : Ast, head : ExprId, fields : Vec FieldInit, rest : Option ExprId) =
   o.expr(a, head)
-  o.put(" {")
+  o.put(if a.exprs[head.raw].kind is .Variant { name } and name.is_empty() then "{" else " {")
   let some = false
   for f in fields
     o.put(if some then ", " else " ")
@@ -871,9 +966,18 @@ def Emitter.construct(mut o : Emitter, a : Ast, head : ExprId, fields : Vec Fiel
       o.expr(a, v)
     else o.note(f.name.text, f.name.span)
   if rest is .Some(r) then
-    o.put(if some then ", .." else " ..")
-    o.operand(a, r)
+    o.put(if some then ", " else " ")
     some = true
+    case a.exprs[r.raw].kind of
+      .Splices { .. } -> o.expr(a, r)
+      -- Without the brackets it would be a list of fields.
+      .Splice { .. } ->
+        o.put("..(")
+        o.expr(a, r)
+        o.put(")")
+      _ ->
+        o.put("..")
+        o.operand(a, r)
   o.put(if some then " }" else "}")
 
 def Emitter.lambda(mut o : Emitter, a : Ast, params : Vec LambdaParam, ret : Option TypeId, body : ExprId) =
@@ -955,7 +1059,7 @@ def Emitter.stmts(mut o : Emitter, a : Ast, stmts : Vec ExprId, tail : Option st
     if not (a.exprs[stmts[i].raw].kind is .Let { .. }) then o.scope.truncate(known)
     if i > 0 and at < o.text.len() then
       let b = o.text.byte(at)
-      if b == '(' or b == '[' or b == '.' or b == '-' or b == '{' then o.insert(before, ";")
+      if b is ('(' | '[' | '.' | '-' | '{' | '$') then o.insert(before, ";")
   o.scope.truncate(mark)
 
 def Emitter.arms(mut o : Emitter, a : Ast, arms : Vec Arm) = o.arms_with(a, arms, .None)
@@ -967,6 +1071,9 @@ def Emitter.arms_with(mut o : Emitter, a : Ast, arms : Vec Arm, tail : Option st
     let mark = o.scope.len()
     o.line()
     o.pat(a, arm.pat)
+    if a.pats[arm.pat.raw].kind is .Splices { .. } then
+      o.put(",")
+      continue
     if arm.guard is .Some(g) then
       o.put(" if ")
       o.header(a, g)

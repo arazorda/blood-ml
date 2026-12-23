@@ -11,7 +11,9 @@ pub def convert(src : str, names : Names) -> Result str (Vec Diag) =
     .Err(e) -> return .Err([e])
   -- Short names are only a nicety, so without them if one gets in the way of another.
   let long = printed(src, m, p, [])?
-  let short = printed(src, m, p, imports_for(src, p.toks, m, names))?
+  -- With several modules in a file, each would need imports of its own.
+  let shorts = if m.items.any(\it -> it.kind is .Section { .. }) then [] else imports_for(src, p.toks, m, names)
+  let short = printed(src, m, p, move shorts)?
   let from_ = [w.clone() for w in blood_words(p.src, p.toks, false) if not p.barred(w.at)]
   for (at, now) in p.bars
     if not now.is_empty() then
@@ -94,15 +96,16 @@ def words_of(src : str, braces : bool) -> Vec Word
 
 --- The tokens after the `namespace` line, without those that say nothing by themselves. Between two
 --- things that blood-ml wrote, `braces` count too.
-def blood_words(src : str, toks : Vec Token, braces : bool) -> Vec Word =
+def blood_words(src : str, written : Vec Token, braces : bool) -> Vec Word =
+  let toks = types_last(src, written, true)
   let out : Vec Word = []
   let i : u64 = 1
-  while i < toks.len() and not toks[i].line_start and toks[i].kind != .End
+  while i < toks.len() and not toks[i].line_start and (toks[i].kind == .Word or toks[i].text(src) == ".")
     i += 1
   for k in i..toks.len()
     let t = toks[k]
     let s = t.text(src)
-    if t.kind == .End or s is ("," | ";") or s is ("pub" | "priv") and toks[k + 1].kind == .Word or not braces and s is ("{" | "}") then continue
+    if t.kind == .End or s is ("," | ";" | "::") or s == "pub" and toks[k + 1].kind == .Word or not braces and s is ("{" | "}") then continue
     if t.kind == .Text then s = canonical(s)
     out.push(Word { text = unescaped(s), at = t.span, soft = s is ("(" | ")") })
   out
@@ -137,11 +140,13 @@ def apart(a, b : Vec Word, loose : bool, caught, bare : u64) -> Option (Span, st
       if b[k].text == "try" and w.text != "try" and tries > 0 then tries -= 1
       else if b[k].text == "?" and w.text != "?" and asks > 0 then asks -= 1
       else if b[k].text is ("=>" | "->") and w.text != b[k].text and arrows > 0 then arrows -= 1
+      -- The fields of a private record are private here, as nobody else has one.
+      else if b[k].text == "priv" and w.text != "priv" then ()
       else if b[k].text == ":" and w.text != ":" and k + 1 < b.len() and renamed(before, b[k + 1].text) then k += 1
       else if not b[k].soft then break
       k += 1
     if k >= b.len() then return .Some((w.at, "`${w.text}` is lost"))
-    if w.text != b[k].text and not (loose and stands_for(w.text, b[k].text)) then
+    if w.text != b[k].text and not (loose and (stands_for(w.text, b[k].text) or same_holes(w.text, b[k].text))) then
       let near = std.text.join([x.text.clone() for x in b[std.num.max(k, 6) - 6..k]], " ")
       return .Some((w.at, "after `$near`, `${w.text}` becomes `${b[k].text}`"))
     last = w.at
@@ -155,6 +160,29 @@ def apart(a, b : Vec Word, loose : bool, caught, bare : u64) -> Option (Span, st
 
 def stands_for(blood, ours : str) -> bool =
   starts_upper(blood) and is_var_name(ours) and (is_type_var(ours) or ours == std.text.ascii_lower_str(blood)) or renamed(blood, ours) or ours == "result" and is_word_start(blood.byte(0))
+
+--- Whether two strings only differ in what a type variable is called in a hole, as in `"${T.name()}"`.
+def same_holes(blood, ours : str) -> bool =
+  if blood.is_empty() or ours.is_empty() or not (blood.contains("\"") and ours.contains("\"")) then return false
+  let (i, k) : (u64, u64) = (0, 0)
+  while i < blood.len() and k < ours.len()
+    let (x, y) = (word_at(blood, i), word_at(ours, k))
+    if x.is_empty() or y.is_empty() then
+      if blood.byte(i) != ours.byte(k) then return false
+      i += 1
+      k += 1
+      continue
+    i += x.len()
+    k += y.len()
+    let asked = i < blood.len() and blood.byte(i) == '.'
+    if x != y and not (asked and is_type_var(y) and stands_for(x, y)) then return false
+  i == blood.len() and k == ours.len()
+
+def word_at(s : str, at : u64) -> str =
+  let i = at
+  while i < s.len() and is_word_byte(s.byte(i))
+    i += 1
+  s[at..i].clone()
 
 --- Whether `ours` is `blood`, a keyword here, with a `_` or more after it.
 def renamed(blood, ours : str) -> bool =

@@ -18,8 +18,8 @@ pub fn Emitter.item(mut o: Emitter, a: Ast, it: Item) {
             o.in_rule = false
             o.mark(lo, name.span)
         }
-        .Record { name, linear_, params, fields, deriving_ } => {
-            o.head(a, it.public, linear_, "struct", name, params, deriving_)
+        .Record { name, linear_, params, asked, fields, deriving_ } => {
+            o.head(a, it.public, linear_, "struct", name, params, asked, deriving_)
             if fields.len() == 0 { o.put(" {}") } else {
                 o.put(" {")
                 for f in fields {
@@ -35,8 +35,8 @@ pub fn Emitter.item(mut o: Emitter, a: Ast, it: Item) {
             }
             o.mark(lo, name.span)
         }
-        .Data { name, linear_, params, variants, deriving_ } => {
-            o.head(a, it.public, linear_, "enum", name, params, deriving_)
+        .Data { name, linear_, params, asked, variants, deriving_ } => {
+            o.head(a, it.public, linear_, "enum", name, params, asked, deriving_)
             o.put(" {")
             for v in variants {
                 o.put("\n    ")
@@ -44,6 +44,7 @@ pub fn Emitter.item(mut o: Emitter, a: Ast, it: Item) {
                     o.put("/// ${d}\n    ")
                 }
                 o.attrs_beside(a, v.attrs)
+                if v.private { o.put("priv ") }
                 o.named(v.name)
                 match v.shape {
                     .Bare => (),
@@ -80,21 +81,32 @@ pub fn Emitter.item(mut o: Emitter, a: Ast, it: Item) {
             o.mark(lo, name.span)
         }
         .Def { sig, body, helpers } => {
+            o.deriving(a, sig.deriving_)
             o.put(vis(it.public))
             o.define(a, sig, .Some(body), helpers, Around {}, sig.name.text)
             o.mark(lo, sig.name.span)
         }
         .Newtype { name, params, base, deriving_ } => {
-            o.head(a, it.public, false, "struct", name, params, deriving_)
+            o.head(a, it.public, false, "struct", name, params, Asked {}, deriving_)
             o.put(" { ${vis(it.public)}raw: ")
             o.ty(a, base)
             o.put(" }")
             o.mark(lo, name.span)
         }
         .Trait { .. } | .Impl { .. } | .Service { .. } | .Layer { .. } | .Bundle { .. } => o.group(a, it),
-        .Test { title, body } => {
+        .Section { .. } => (),
+        .Test { title, params, body } => {
+            let mark = o.r#scope.len()
             o.put("test ${title} ")
+            if !params.is_empty() {
+                o.params(a, params)
+                o.put(" ")
+                for q in params {
+                    o.bind_always(q.name.text)
+                }
+            }
             o.body(a, body, .None, true)
+            o.r#scope.truncate(mark)
             o.mark(lo, it.span)
         }
     }
@@ -107,15 +119,11 @@ pub fn vis(public: bool) -> str {
     if public { "pub " } else { "priv " }
 }
 
-priv fn Emitter.head(mut o: Emitter, a: Ast, public: bool, linear_: bool, word: str, name: Name, params: Vec<str>, deriving_: Vec<TypeId>) {
-    if deriving_.len() > 0 {
-        o.put("@derive(")
-        o.types(a, deriving_)
-        o.put(")\n")
-    }
+priv fn Emitter.head(mut o: Emitter, a: Ast, public: bool, linear_: bool, word: str, name: Name, params: Vec<str>, asked: Asked, deriving_: Vec<TypeId>) {
+    o.deriving(a, deriving_)
     o.put("${vis(public)}${if linear_ { "linear " } else { "" }}${word} ")
     o.named(name)
-    if params.len() > 0 { o.put("<${std.text.join(params, ", ")}>") }
+    o.asked(a, params, asked, name)
 }
 
 /// A field after its attrs and `pub`. In a variant it has no `pub`, and its attrs are written by the caller.

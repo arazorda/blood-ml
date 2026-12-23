@@ -8,15 +8,19 @@ priv fn parse_member(mut p: Parser, wants_body: bool) -> Member fails { Diag } {
     if p.at("pub") {
         fail bad(p.here().span, "members have no `pub` of their own", "they are as visible as what holds them")
     }
+    if p.at("priv") && wants_body {
+        fail bad(p.here().span, "only what a trait or a service asks for can be `priv`", "leave it out: these are as visible as what holds them")
+    }
+    let private = p.eat("priv")
     if !p.at("def") { fail p.unexpected("a `def`") }
     let (sig, col) = parse_signature(mut p)?
     if sig.name.text.contains(".") { fail bad(sig.name.span, "a member has a plain name", "") }
     let body = p.def_body(col)?
     if body is .None {
         if wants_body { fail bad(sig.name.span, "`${sig.name.text}` has no body", "add ` = ..`") }
-        return Member { docs, attrs, sig, body: .None, helpers: [] }
+        return Member { docs, attrs, private, sig, body: .None, helpers: [] }
     }
-    Member { docs, attrs, sig, body, helpers: parse_helpers(mut p)? }
+    Member { docs, attrs, private, sig, body, helpers: parse_helpers(mut p)? }
 }
 
 /// A `def` whose body may be left out.
@@ -35,13 +39,17 @@ pub fn parse_trait(mut p: Parser) -> ItemKind fails { Diag } {
     let _ = p.take()
     let name = p.path("a trait's name")?
     let params = type_params(mut p)
-    if p.at("given") {
-        fail bad(p.here().span, "Blood's traits can't require other traits", "ask for both where they are used: `given Ord a, ${name.text} a`")
+    let at = p.here().span
+    let asked = parse_asked(mut p)?
+    for g in asked.given_ {
+        if !params.contains(g.var_) {
+            fail bad(at, "Blood's traits can't require other traits", "ask for both where they are used: `given Ord a, ${name.text} a`")
+        }
     }
     let members: Vec<Member> = {
         if p.at_block() { p.members("the trait's functions", { mut p => promised(mut p) })? } else { [] }
     };
-    .Trait { name, params, members }
+    .Trait { name, params, asked, members }
 }
 
 /// `impl Priced for Option a`, with an optional `given` on the same line or the first ones below.
@@ -63,7 +71,7 @@ pub fn parse_impl(mut p: Parser, public: bool) -> ItemKind fails { Diag } {
             p.kept(m, move got)
         })?
     };
-    .Impl { trait_, for_, forall_, given_, linear_vars, members }
+    .Impl { derived: false, trait_, for_, forall_, given_, linear_vars, members }
 }
 
 priv fn impl_line(mut p: Parser, mut forall_: Vec<str>, mut given_: Vec<Given>, mut linear_vars: Vec<str>) -> Option<Member> fails { Diag } {
@@ -93,8 +101,29 @@ pub fn parse_service(mut p: Parser) -> ItemKind fails { Diag } {
     let extern_ = p.eat("extern")
     if !p.eat("service") { fail p.unexpected("`service`") }
     let name = p.path("a service's name")?
-    let fallback: Option<TypeId> = if p.eat("default") { .Some(p.plain_type()?) } else { .None };
-    .Service { name, shareable, extern_, fallback, members: if p.at_block() { p.members("the service's operations", { mut p => promised(mut p) })? } else { [] } }
+    let fallback: Option<TypeId> = if p.eat("default") { .Some(p.plain_type()?) } else { .None }
+    let deriving_: Vec<TypeId> = []
+    if p.eat("deriving") { deriving_ = p.type_row()? }
+    let members: Vec<Member> = []
+    if p.at_block() {
+        members = p.members("the service's operations", { mut p =>
+            if p.at("deriving") {
+                let m = p.mark()
+                let got = try derived_line(mut p, mut deriving_)
+                return p.kept(m, move got)
+            }
+            promised(mut p)
+        })?
+    };
+    .Service { name, shareable, extern_, fallback, members, deriving_ }
+}
+
+priv fn derived_line(mut p: Parser, mut deriving_: Vec<TypeId>) -> Option<Member> fails { Diag } {
+    let _ = p.take()
+    for t in move p.type_row()? {
+        deriving_.push(t)
+    };
+    .None
 }
 
 /// `layer Rates.Fixed(value : u64) provides Rates`, then `needs`/`fails`, its state, and its operations.
@@ -105,6 +134,10 @@ pub fn parse_layer(mut p: Parser) -> ItemKind fails { Diag } {
     if p.at_tight("(") {
         let _ = p.take()
         params = parse_params(mut p)?
+    }
+    if p.at("=") {
+        if !params.is_empty() { fail bad(name.span, "a layer made of others takes no values", "") }
+        return .Bundle { name, layer_: true, layers: p.layer_row()? }
     }
     for q in params {
         if q.default is .Some(_) {
@@ -121,19 +154,27 @@ pub fn parse_layer(mut p: Parser) -> ItemKind fails { Diag } {
     while p.at("needs") || p.at("fails") {
         layer_clause(mut p, mut needs_, mut fails_)?
     }
-    let steps: Vec<ExprId> = []
+    let steps: Vec<LayerStep> = []
     let members: Vec<Member> = []
+    let rest = false
+    let above: u64 = 0
     if p.at_block() {
         members = p.members("the layer's operations", { mut p =>
             let m = p.mark()
-            let got = try layer_line(mut p, mut needs_, mut fails_, mut steps)
+            let got = try layer_line(mut p, mut needs_, mut fails_, mut steps, mut rest, above)
+            if got is .Ok(.Some(_)) { above += 1 }
             p.kept(m, move got)
         })?
     };
-    .Layer { name, params, provides, needs_, fails_, steps, members }
+    .Layer { name, params, provides, needs_, fails_, steps, members, rest }
 }
 
-priv fn layer_line(mut p: Parser, mut needs_: Vec<TypeId>, mut fails_: Vec<TypeId>, mut steps: Vec<ExprId>) -> Option<Member> fails { Diag } {
+priv fn layer_line(mut p: Parser, mut needs_: Vec<TypeId>, mut fails_: Vec<TypeId>, mut steps: Vec<LayerStep>, mut rest: bool, above: u64) -> Option<Member> fails { Diag } {
+    if rest { fail bad(p.here().span, "nothing comes after a layer's `..`", "put it last") }
+    if p.eat("..") {
+        rest = true
+        return .None
+    }
     if p.at("needs") || p.at("fails") {
         layer_clause(mut p, mut needs_, mut fails_)?
         return .None
@@ -144,7 +185,7 @@ priv fn layer_line(mut p: Parser, mut needs_: Vec<TypeId>, mut fails_: Vec<TypeI
         if ((e.kind is .Let { ty, .. }) && (ty is .None)) {
             fail bad(e.span, "a layer's state needs its type", "write `let count : u64 = ..`")
         }
-        steps.push(step)
+        steps.push(LayerStep { step, after: above })
         return .None
     };
     .Some(parse_member(mut p, true)?)
@@ -166,11 +207,16 @@ priv fn layer_clause(mut p: Parser, mut needs_: Vec<TypeId>, mut fails_: Vec<Typ
 /// `bundle Testing = Rates.Unit, Tally.Memory`
 pub fn parse_bundle(mut p: Parser) -> ItemKind fails { Diag } {
     let _ = p.take()
-    let name = p.path("a bundle's name")?
+    let name = p.path("a bundle's name")?;
+    .Bundle { name, layer_: false, layers: p.layer_row()? }
+}
+
+/// `= A, B`
+priv fn Parser.layer_row(mut p: Parser) -> Vec<TypeId> fails { Diag } {
     let _ = p.expect("=")?
     let layers = p.type_row()?
     if p.at("(") {
         fail bad(p.here().span, "a bundle can only hold layers without values", "give the values where the layer is provided")
-    };
-    .Bundle { name, layers }
+    }
+    layers
 }

@@ -10,6 +10,7 @@
 (character) @string
 (escape) @string.escape
 (variable) @string.special
+(splice) @string.special
 (hole ["${" "}"] @punctuation.special)
 
 (number) @number
@@ -37,6 +38,7 @@
 (import "import" @keyword)
 (import "as" @keyword)
 (names "as" @keyword)
+(lent "from" @keyword)
 (test "test" @keyword)
 (path) @type
 

@@ -124,6 +124,8 @@ def convert_files(args : Vec str) -> u8
     return 2
   let made : Vec (str, str) = []
   let failed = false
+  -- Nothing is written before the end, so a project's names stay the same until then.
+  let (root, names) = ("", Names {})
   for path in files
     let to = "${path[0..path.len() - 6]}.mbl"
     if Fs.exists(to)? then
@@ -132,9 +134,14 @@ def convert_files(args : Vec str) -> u8
       continue
     let src = Fs.read_text(path)?
     let folder = if path.contains("/") then path[0..path.rfind("/") ?? 0].clone() else "."
-    let names = case find_project(folder)? of
-      .Some(p) -> package_names(p)?
-      .None    -> Names {}
+    case find_project(folder)? of
+      .Some(p) ->
+        if p.root != root then
+          names = package_names(p)?
+          root = p.root.clone()
+      .None ->
+        names = Names {}
+        root = ""
     case convert(src, names) of
       .Ok(out) -> made.push((to, out))
       .Err(errors) ->

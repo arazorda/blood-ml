@@ -275,3 +275,13 @@ test "a guess is only passed on when it is close" =
   assert advice("nope", ["std.perf.HwCounters.none"]) == "check the spelling, or import it: `import some.module (nope)`"
   assert advice("len", ["std.BTreeMap.len"]) == "if it is a method, call it on its value: `x.len(..)`"
   assert advice("helpr", ["helper", "std.x.help"]) == "did you mean `helper`?"
+
+test "a function that can't be kept" =
+  let src = "module shop\n\ndef f(b : u64) =\n  let g : fn u64 -> u64 = \\x -> x + b\n"
+  let names = Names {}
+  let m = translate_one("src/a.mbl", src, "src/generated/a.blood", parse(src), mut names).made
+  let p = place_of(m.text, m.text.find("{ x =>")?)
+  let report = "[check] unsupported closure: a closure is second-class: pass a closure literal (such as `{ x => f(x) }`) (shop.f) at src/generated/a.blood:${p.line}:${p.col} (expr 2)"
+  let made : Vec Made = [move m]
+  let got = placed(report, "", made)
+  assert got.len() == 1 and got[0].diag.message == "this function can't be kept"

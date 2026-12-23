@@ -105,7 +105,9 @@ An app *inside* the fork can use the real parser: a probe that called `blood.par
 | Catching | Arms name the error's type (`Er.Bad { why } -> ..`); `rethrow` passes the error on (Blood's `_ => ?`) | Blood refuses `.Bad` there. **[tested]** |
 | Imports | `import a.b (x, y as z)` or `import a.b as q`. Locals hide imports. | Full paths appear in the generated Blood |
 | Fixed arrays | `[u64; 3]`, as in Blood | `Array f32 n` waits for sized arrays (v5) |
-| Privacy | No `pub` means private, for definitions and fields | Blood treats unmarked ones as public, so the output always says which |
+| Borrows | `-> view str from s`, `from (a, b)`, `from nothing` | Reads as English, and is Blood's own word |
+| Kept functions | `fn u64 -> str` is a function that can be stored | Blood's word for it. A bare arrow is a callback, which can't be |
+| Privacy | No `pub` means private, for definitions and fields. `priv` only stands where things are otherwise as visible as what holds them: what a service or trait asks for, a variant, an `impl` | Blood treats unmarked ones as public, so the output always says which |
 
 ### Things to say up front in the README
 * **Plain parameters are borrows.** `def id(x : a) -> a = x` is refused; it must be `def id(move x : a) -> a = x`. **[tested]** This is the biggest surprise for ML programmers, so its error message must be the best one.
@@ -125,7 +127,7 @@ A named loop maps directly onto Blood's `loop`/`continue`, and outer values can 
 
 ## 4. How the Syntax Grows
 
-Stages are in order, not dated. From v0.3 on, stages only **add** syntax; code from an earlier stage keeps working.
+Stages are in order, not dated. From v0.3 on, stages only **add** syntax; code from an earlier stage keeps working, unless it used a word that became a keyword (`quote`, in v0.8).
 
 | Stage | Adds | Runs on | Status |
 |---|---|---|---|
@@ -136,6 +138,7 @@ Stages are in order, not dated. From v0.3 on, stages only **add** syntax; code f
 | **v0.5** Formatter | nothing; goes last, once the syntax has settled | stock Blood | **Built** |
 | **v0.6** Itself | lists with `for`, types for a call, raw and `"""` strings; `convert` | stock Blood | **Built** |
 | **v0.7** Gaps | attributes, named arguments, free loops, `forall`, `do`, `extern service` | stock Blood | **Built** |
+| **v0.8** Everything | `from`, `quote`, `fn` types, `..` in a layer, `priv` where a service hides something | stock Blood | **Built** |
 | **v1** Native frontend | nothing — same source, native errors | fork | Dropped; see §2 |
 | **v2** Proofs | `proved` | fork of Blood, still through blood-ml | Design; opens the fork |
 | **v3** Associated types | `type Item` in traits | fork | Design |
@@ -347,12 +350,62 @@ extern service Sleep
   def sleep(ns : u64) -> i32
 ```
 
-* **What to add came from counting.** `convert` ran over the 3,251 files of Blood's library, packages and apps. After v0.6 it could write 461 of them, and what stopped it most went in. Now it is 2,691. What is left is in [LIMITS.md](LIMITS.md), and mostly belongs to the standard library itself.
+* **What to add came from counting.** `convert` ran over the 3,251 files of Blood's library, packages and apps. After v0.6 it could write 461 of them, and what stopped it most went in. After v0.7 it was 2,691. The rest had to wait for v0.8.
 * **Attributes are Blood's**, except that a value inside uses `=`, as everywhere: `@json.Name("x", skip = true)`. `@derive` stays `deriving`.
 * **`forall`, as in Haskell**, so that the typo `u46` is still an error.
 * **`:` says what a lambda gives**, `\(x : u64) : str -> ..`, since `:` always means "has type".
 * **`do` only stands where steps couldn't otherwise**: inside a call, or as a scope of its own. After `=` it would say nothing, so there it is refused.
 * On the line of a `then`, an `else` belongs to the `if`, not to a `for`.
+
+### v0.8 — Everything (stock Blood)
+
+```haskell
+def longer(a, b : str) -> view str from (a, b) =
+  if a.len() < b.len() then b else a
+
+def nobody() -> str from nothing = "nobody"
+
+record Rule
+  name  : str
+  holds : fn u64 -> bool
+
+def derive_counted(s : Schema) -> DerivePlan =
+  let b = std.meta.builder(s)
+  let one = std.meta.u64_lit(mut b, 1)
+  let body = quote 0u64
+  for _ in s.fields()
+    body = quote $body + $one
+  std.meta.emit(b, [ImplFn { name = "fields", overflow = .Default, body }])
+
+shareable service Clock
+  def now() -> u64
+  priv def zone() -> str
+
+layer Clock.Late provides Clock
+  needs Clock
+  def now() -> u64 = Clock.now() + 100
+  def zone() -> str = Clock.zone()
+  ..
+
+layer Host = Files, Network
+
+deriving Eq for Pair a b
+
+resize(.{ width = 3, tall = true })
+sql"SELECT name FROM people WHERE id = $id"
+
+test "adding goes either way" (a, b : u32) =
+  assert a.to_u64() + b.to_u64() == b.to_u64() + a.to_u64()
+```
+
+* **The aim was that everything Blood can say can be said here.** `convert` now takes 5,570 of the 5,577 files that make up Blood itself: 3,249 of the 3,251 of its library, packages and apps, and 2,321 of the 2,326 of its compiler, tools and examples. The other seven have a whole `match` inside a string (4), a function called `quote` (2) or no `namespace` (1).
+* **Converted code is still good Blood.** All 2,137 converted files of Blood's packages were checked together, and its compiler accepts them. **[tested]**
+* **`quote` is a word of its own, as `$` is only a sign there and in strings.** `$x` puts in what `x` holds, `$(f(x))` what a call gives, and `..$xs` each of a list. It replaces what templates do in Haskell.
+* **A lambda goes where a `fn` is wanted**: in a record's field, a list, or a `let` with a type.
+* **A layer's `let` can stand between its functions**, in the order they happen.
+* **Several `module`s can share a file**, each with imports of its own. `convert` needed it; new code reads better with one.
+* **`deriving` stands last**, also in a function's header (for `@derive` marks such as Blood's exports) and in a service.
+* `...mode : u32` is a C function's open end, in an `extern service` only.
 
 ### v1 — Native frontend (fork)
 

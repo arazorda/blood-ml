@@ -6,17 +6,21 @@ pub fn parse_item(mut p: Parser) -> Item fails { Diag } {
     let lo = p.here().span.lo
     let attrs = p.attrs(mut docs)?
     let public = p.eat("pub")
+    let hidden = p.at("priv") && p.next_is("impl")
+    if hidden {
+        let _ = p.take()
+    }
     let linear_ = p.at("linear") && (p.next_is("record") || p.next_is("data"))
     if linear_ {
         let _ = p.take()
     }
     let word = p.here_text()
     let kind: ItemKind = {
-        if p.at("def") { parse_def(mut p)? } else if p.at("type") { parse_refined(mut p)? } else if p.at("record") { parse_record(mut p, linear_)? } else if p.at("data") { parse_data(mut p, linear_)? } else if p.at("const") { parse_const(mut p)? } else if p.at("test") { parse_test(mut p)? } else if p.at("newtype") { parse_newtype(mut p)? } else if p.at("trait") { parse_trait(mut p)? } else if p.at("impl") { parse_impl(mut p, public)? } else if p.at("service") || p.at("shareable") || p.at("extern") { parse_service(mut p)? } else if p.at("layer") { parse_layer(mut p)? } else if p.at("bundle") { parse_bundle(mut p)? } else if later(word) is .Some(help) { fail bad(p.here().span, "`${word}` isn't part of blood-ml", help) } else {
+        if p.at("def") { parse_def(mut p)? } else if p.at("type") { parse_refined(mut p)? } else if p.at("record") { parse_record(mut p, linear_)? } else if p.at("data") { parse_data(mut p, linear_)? } else if p.at("const") { parse_const(mut p)? } else if p.at("test") { parse_test(mut p)? } else if p.at("newtype") { parse_newtype(mut p)? } else if p.at("trait") { parse_trait(mut p)? } else if p.at("impl") { parse_impl(mut p, public)? } else if p.at("service") || p.at("shareable") || p.at("extern") { parse_service(mut p)? } else if p.at("layer") { parse_layer(mut p)? } else if p.at("bundle") { parse_bundle(mut p)? } else if p.at("deriving") { parse_deriving_for(mut p, public)? } else if later(word) is .Some(help) { fail bad(p.here().span, "`${word}` isn't part of blood-ml", help) } else {
             fail bad(p.here().span, "expected a definition, found ${p.found()}", "definitions start with a word such as `def`, `type`, `record`, `data`, `trait` or `test`")
         }
     }
-    Item { docs, attrs, public, span: p.span_from(lo), kind }
+    Item { docs, attrs, public: public || (kind is .Impl { .. }) && !hidden, span: p.span_from(lo), kind }
 }
 
 /// `@inline @overflow(wrap)`, on the line of what they are about or the lines above it. A `---` between
@@ -24,18 +28,7 @@ pub fn parse_item(mut p: Parser) -> Item fails { Diag } {
 pub fn Parser.attrs(mut p: Parser, mut docs: Vec<str>) -> Vec<Attr> fails { Diag } {
     let out: Vec<Attr> = []
     while p.at("@") {
-        let at = p.take().span
-        if p.at("derive") { fail bad(at, "blood-ml has a word for `@derive`", "write `deriving Eq, Show` after the definition") }
-        if p.here().space_before { fail bad(at, "a name goes straight after `@`", "write `@inline`") }
-        let name = p.path("what to mark this as, such as `inline`")?
-        let args: Vec<ExprId> = []
-        if p.at_tight("(") {
-            let _ = p.take()
-            for x in move (p.listed(")", { mut p => p.argument()? })?) {
-                args.push(x.value)
-            }
-        }
-        out.push(Attr { name, args })
+        out.push(p.attr()?)
         for d in move p.docs_here() {
             docs.push(d)
         }
@@ -44,8 +37,25 @@ pub fn Parser.attrs(mut p: Parser, mut docs: Vec<str>) -> Vec<Attr> fails { Diag
     out
 }
 
+/// One of them.
+priv fn Parser.attr(mut p: Parser) -> Attr fails { Diag } {
+    let at = p.expect("@")?.span
+    if p.at("derive") { fail bad(at, "blood-ml has a word for `@derive`", "write `deriving Eq, Show` after the definition") }
+    if p.here().space_before { fail bad(at, "a name goes straight after `@`", "write `@inline`") }
+    let name = p.path("what to mark this as, such as `inline`")?
+    let args: Vec<ExprId> = []
+    if p.at_tight("(") {
+        let _ = p.take()
+        for x in move (p.listed(")", { mut p => p.argument()? })?) {
+            args.push(x.value)
+        }
+    }
+    Attr { name, args }
+}
+
 priv fn later(word: str) -> Option<str> {
     if word == "class" || word == "instance" { return .Some("write `trait Ord a` and `impl Ord for T`") }
+    if word == "priv" { return .Some("leave it out: what isn't `pub` is private already") }
     if word == "theorem" || word == "proved" { return .Some("proofs need the compiler fork; see FUTURE.md") };
     .None
 }
@@ -89,10 +99,44 @@ priv fn parse_deriving(mut p: Parser) -> Vec<TypeId> fails { Diag } {
     if p.eat("deriving") { p.type_row()? } else { [] }
 }
 
+/// `deriving Pack for Line`, away from the type itself.
+priv fn parse_deriving_for(mut p: Parser, public: bool) -> ItemKind fails { Diag } {
+    let word = p.take()
+    if public { fail bad(word.span, "a `deriving` has no `pub`", "it is as visible as its trait and type") }
+    let trait_ = p.plain_type()?
+    if !p.eat("for") { fail p.unexpected("`for` and a type, as in `deriving Eq for Line`") }
+    let for_ = p.plain_type()?
+    let forall_: Vec<str> = []
+    if p.eat("forall") { forall_ = p.forall()? }
+    let asked = parse_asked(mut p)?;
+    .Impl { derived: true, trait_, for_, forall_, given_: asked.given_, linear_vars: asked.linear_vars, members: [] }
+}
+
+/// `given Ord a` and `allows linear b` after the name of a type or trait, on its line or the next ones.
+pub fn parse_asked(mut p: Parser) -> Asked fails { Diag } {
+    let asked = Asked {}
+    while (p.at("given") || p.at("allows")) && !p.next_is(":") {
+        if p.eat("given") {
+            parse_given(mut p, mut asked.given_)?
+            continue
+        }
+        let _ = p.take()
+        let _ = p.expect("linear")?
+        for v in type_params(mut p) {
+            asked.linear_vars.push(v.clone())
+        }
+    }
+    asked
+}
+
 priv fn parse_field(mut p: Parser) -> FieldDecl fails { Diag } {
     let docs = p.docs_here()
     let attrs = p.attrs(mut docs)?
-    let public = p.eat("pub")
+    let public = !p.next_is(":") && p.eat("pub")
+    if p.at("priv") && !p.next_is(":") { fail bad(p.here().span, "a field has no `priv`", "leave it out: what isn't `pub` is private already") }
+    if is_clause(p.here_text()) && !p.next_is(":") {
+        fail bad(p.here().span, "`${p.here_text()}` goes above the fields", "put it on the first lines below the name")
+    }
     let name = if p.next_is(":") { p.foreign_name("a field")? } else { p.name("a field")? }
     let _ = p.expect(":")?
     let ty = p.full_type()?
@@ -107,6 +151,7 @@ priv fn parse_record(mut p: Parser, linear_: bool) -> ItemKind fails { Diag } {
     if p.at("where") {
         fail bad(p.here().span, "a record needs no `where`", "indent its fields on the next lines")
     }
+    let asked = parse_asked(mut p)?
     let deriving_: Vec<TypeId> = []
     let fields: Vec<FieldDecl> = []
     if p.at_block() && !p.at("deriving") {
@@ -122,7 +167,7 @@ priv fn parse_record(mut p: Parser, linear_: bool) -> ItemKind fails { Diag } {
     } else if p.at("deriving") {
         deriving_ = parse_deriving(mut p)?
     };
-    .Record { name, linear_, params, fields, deriving_ }
+    .Record { name, linear_, params, asked, fields, deriving_ }
 }
 
 priv fn parse_data(mut p: Parser, linear_: bool) -> ItemKind fails { Diag } {
@@ -132,6 +177,7 @@ priv fn parse_data(mut p: Parser, linear_: bool) -> ItemKind fails { Diag } {
     if p.at("where") {
         fail bad(p.here().span, "`data .. where` isn't part of blood-ml", "list the variants with `=` and `|`")
     }
+    let asked = parse_asked(mut p)?
     let docs = p.docs_here()
     let _ = p.expect("=")?
     let _ = p.eat("|")
@@ -141,11 +187,12 @@ priv fn parse_data(mut p: Parser, linear_: bool) -> ItemKind fails { Diag } {
         let _ = p.take()
         variants.push(parse_variant(mut p, move docs)?)
     };
-    .Data { name, linear_, params, variants, deriving_: parse_deriving(mut p)? }
+    .Data { name, linear_, params, asked, variants, deriving_: parse_deriving(mut p)? }
 }
 
 priv fn parse_variant(mut p: Parser, move docs: Vec<str>) -> VariantDecl fails { Diag } {
     let attrs = p.attrs(mut docs)?
+    let private = p.eat("priv")
     let name = p.name("a variant")?
     if !starts_upper(name.text) { fail bad(name.span, "variants start with a capital letter", "") }
     let shape: VariantShape = {
@@ -159,7 +206,7 @@ priv fn parse_variant(mut p: Parser, move docs: Vec<str>) -> VariantDecl fails {
             .Items { types: [p.plain_type()?] }
         } else { .Bare }
     }
-    VariantDecl { docs, attrs, name, shape }
+    VariantDecl { docs, attrs, private, name, shape }
 }
 
 priv fn parse_const(mut p: Parser) -> ItemKind fails { Diag } {
@@ -179,8 +226,10 @@ priv fn parse_test(mut p: Parser) -> ItemKind fails { Diag } {
     if !p.at_kind(.Text) { fail p.unexpected("the test's name in quotes") }
     let title = p.here_text()
     let _ = p.take()
+    let params: Vec<Param> = []
+    if p.eat("(") { params = parse_params(mut p)? }
     let _ = p.expect("=")?;
-    .Test { title, body: p.body_or_gap() }
+    .Test { title, params, body: p.body_or_gap() }
 }
 
 /// `x, y : u64` and `mut xs : Vec a`: names before one `:` share its type.
@@ -190,9 +239,14 @@ pub fn parse_params(mut p: Parser) -> Vec<Param> fails { Diag } {
     p.limit = 0
     while !p.at(")") {
         let group: Vec<(Name, Access, Vec<Attr>)> = []
+        let variadic = false
         while true {
             let ignored: Vec<str> = []
             let attrs = p.attrs(mut ignored)?
+            if p.eat("...") {
+                if !group.is_empty() { fail bad(p.toks[p.pos - 1].span, "what follows `...` needs a type of its own", "write `a : u64, ...b : u64`") }
+                variadic = true
+            }
             let access = p.access()
             group.push((p.name("a parameter")?, access, attrs))
             if !p.eat(",") { break }
@@ -205,7 +259,8 @@ pub fn parse_params(mut p: Parser) -> Vec<Param> fails { Diag } {
         let ty = p.full_type()?
         let default: Option<ExprId> = if p.eat("=") { .Some(p.expression()?) } else { .None }
         for (name, access, attrs) in move group {
-            out.push(Param { attrs, name, access, ty, default })
+            out.push(Param { attrs, variadic, name, access, ty, default })
+            variadic = false
         }
         if !p.eat(",") { break }
     }
@@ -216,6 +271,7 @@ pub fn parse_params(mut p: Parser) -> Vec<Param> fails { Diag } {
 
 priv fn parse_def(mut p: Parser) -> ItemKind fails { Diag } {
     let (sig, col) = parse_signature(mut p)?
+    if is_reserved(sig.name.text) { fail bad(sig.name.span, "`${sig.name.text}` is a keyword, so it can't be a function name", "choose another name") }
     let body = p.def_body(col)? ?? fail p.unexpected("`=` and the function's body");
     .Def { sig, body, helpers: parse_helpers(mut p)? }
 }
@@ -237,6 +293,7 @@ priv fn parse_helper(mut p: Parser) -> Option<Member> fails { Diag } {
     if !p.at("def") { fail p.unexpected("a helper's `def`") }
     let (sig, col) = parse_signature(mut p)?
     if sig.name.text.contains(".") { fail bad(sig.name.span, "a helper has a plain name", "") }
+    if is_reserved(sig.name.text) { fail bad(sig.name.span, "`${sig.name.text}` is a keyword, so it can't be a helper's name", "choose another name") }
     let body = p.def_body(col)? ?? fail p.unexpected("`=` and the helper's body")
     if p.at_where() {
         fail bad(p.here().span, "a helper can't have helpers of its own", "put them all under one `where`")
@@ -257,16 +314,25 @@ pub fn Parser.def_body(mut p: Parser, col: u64) -> Option<ExprId> fails { Diag }
         fail bad(p.here().span, "a line can't start with this `=`", "put it at the end of the line above")
     }
     let _ = p.take()
+    if p.at("@") { return .Some(p.marked()?) }
     if col > 0 && p.at_block() && p.here().col != col {
         fail bad(p.here().span, "the body doesn't line up with the lines above it", "start it in the same column as they do")
     };
     .Some(p.body_or_gap())
 }
 
+/// `@intrinsic("name")`, for what the compiler itself fills in.
+priv fn Parser.marked(mut p: Parser) -> ExprId fails { Diag } {
+    let at = p.here().span
+    let mark = p.attr()?
+    if mark.name.text != "intrinsic" { fail bad(at, "only `@intrinsic(..)` can stand for a body", "a mark for this `def` goes on the line above it") }
+    p.ast.expr(p.span_from(at.lo), .Marked { mark })
+}
+
 /// A `def` without its body, and the column of the lines under it that say what it needs, or 0.
 pub fn parse_signature(mut p: Parser) -> (Signature, u64) fails { Diag } {
     let _ = p.take()
-    let name = p.path("a function name")?
+    let name = p.member_name("a function name")?
     if !p.at("(") {
         fail bad(p.here().span, "`${name.text}` needs its parameters in brackets", "write `def ${name.text}(x : u64) -> ..`, or `()` for none")
     }
@@ -274,7 +340,9 @@ pub fn parse_signature(mut p: Parser) -> (Signature, u64) fails { Diag } {
     let params = parse_params(mut p)?
     if p.at(":") { fail bad(p.here().span, "a result type comes after `->`", "write `-> T`") }
     let ret: Option<TypeId> = if p.eat("->") { .Some(p.plain_type()?) } else { .None }
-    let sig = Signature { name, params, ret, given_: [], linear_vars: [], needs_: [], fails_: [], requires_: [], ensures_: [] }
+    let from_ = p.from_()?
+    if p.at(",") { fail bad(p.here().span, "several names after `from` go in brackets", "write `from (a, b)`") }
+    let sig = Signature { name, params, ret, from_, given_: [], linear_vars: [], needs_: [], fails_: [], requires_: [], ensures_: [] }
     let col: u64 = 0
     let limit = p.limit
     while p.visible() && !p.at("=") {
@@ -295,6 +363,13 @@ pub fn parse_signature(mut p: Parser) -> (Signature, u64) fails { Diag } {
             for t in move p.type_row()? {
                 sig.fails_.push(t)
             }
+        } else if p.at("from") {
+            if sig.from_ is .Some(_) { fail bad(p.here().span, "`from` is here twice", "put the names in one: `from (a, b)`") }
+            sig.from_ = p.from_()?
+        } else if p.eat("deriving") {
+            for t in move p.type_row()? {
+                sig.deriving_.push(t)
+            }
         } else if p.eat("requires") { sig.requires_.push(p.contract()?) } else if p.eat("ensures") { sig.ensures_.push(p.contract()?) } else if p.eat("given") { parse_given(mut p, mut sig.given_)? } else if p.eat("forall") {
             for v in p.forall()? {
                 sig.forall_.push(v.clone())
@@ -308,6 +383,11 @@ pub fn parse_signature(mut p: Parser) -> (Signature, u64) fails { Diag } {
             fail bad(p.here().span, "`where` comes after the body", "for a type's requirements, write `given Ord a`")
         } else { fail p.unexpected("`=` and the function's body") }
         p.limit = limit
+    }
+    if (sig.from_ is .Some(names)) && names.is_empty() {
+        for x in sig.params {
+            if x.name.text == "nothing" { fail bad(x.name.span, "`from nothing` means no parameter, so none can be called `nothing`", "give it another name") }
+        }
     };
     (sig, col)
 }

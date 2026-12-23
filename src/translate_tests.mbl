@@ -251,7 +251,7 @@ test "refused, on the right line" =
       "def f(n : u64) -> u64 =\n  loop go(i = 0) =\n    1 + go(i)",
       "4: `go` must be the last thing its loop does"
     ),
-    ("def f(n : u64) =\n  let g = \\x -> x\n  g(n)", "3: Blood can't store a function in a value yet"),
+    ("def f(n : u64) =\n  let g = \\x -> x\n  g(n)", "3: a function that is kept needs a type"),
     ("type Row = u64", "2: `type` needs a rule"),
     ("theorem x", "2: `theorem` isn't part of blood-ml"),
     ("def f() -> P = P { x : 2 }", "2: `:` gives a type; a value uses `=`"),
@@ -299,7 +299,30 @@ test "refused, on the right line" =
     ("def f() -> u64 =\n  scope(3)\n    1", "3: expected `max_concurrency = ..`, found `3`"),
     ("def f(s : str) -> str =\n  let t = s\n  |> g\n  t", "4: the step above gives nothing to pipe"),
     ("import a.b (all)", "2: `all` is a keyword here"),
-    ("import a.b (x)\nimport c.d (x)", "3: `x` is imported twice")
+    ("import a.b (x)\nimport c.d (x)", "3: `x` is imported twice"),
+    ("def f() -> u64 = $$x", "2: a `$$` only means something in a `quote` or a string"),
+    ("def f() = quote g()", "2: a `quote` needs a `std.meta.Builder` called `b`"),
+    (
+      "def f(mut b : B) = quote g()\n  where\n    def g() = ()",
+      "2: a `quote` can't call `g`, a helper of the function round it"
+    ),
+    ("def f(mut b : B) = quote $$ x", "2: a name goes straight after `$$`"),
+    ("def f(a, b : str) -> view str from a, b = a", "2: several names after `from` go in brackets"),
+    ("def f(a : str) -> str from () = a", "2: `from` needs a name"),
+    (
+      "def f(nothing : str) -> str from nothing = x",
+      "2: `from nothing` means no parameter, so none can be called `nothing`"
+    ),
+    ("priv def f() = ()", "2: `priv` isn't part of blood-ml"),
+    ("impl A for B\n  priv def x() = ()", "3: only what a trait or a service asks for can be `priv`"),
+    ("record A\n  priv x : u64", "3: a field has no `priv`"),
+    ("record A\n  x : u64\n  given Eq a", "4: `given` goes above the fields"),
+    ("layer A provides B\n  ..\n  def x() = ()", "4: nothing comes after a layer's `..`"),
+    ("def f(g : fn u64) = ()", "2: `fn` begins the type of a function"),
+    ("record A\n  f : fn u64 -> u64 fails E", "3: a function that is kept can't fail"),
+    ("def f(n : u64) = n + \\x -> x", "2: a lambda takes everything after it, so here it goes in brackets"),
+    ("def f() = @inline(\"x\")", "2: only `@intrinsic(..)` can stand for a body"),
+    ("pub impl A for B", "2: an `impl` has no `pub`")
   ]
   provide std.test.RecordAsserts
     for (body, want) in cases
@@ -422,3 +445,33 @@ test "odd corners of the newer forms" =
 
 test "a definition with a mistake is known by its name" =
   assert std.text.join(parse("module m\n@a.b(c(1), 2) @d\npub def lost(x : u64, = 1\nextern service S(\n").lost, " ") == "lost S"
+
+test "what a result borrows" =
+  assert blood_of("def f(a, b : str) -> view str from (a, b) = a") == "priv fn f(a: str, b: str) -> view str from { a, b } {\n    a\n}"
+  assert blood_of("def f(a : str) -> view str from a\n  needs Fs = a").contains("-> view str from { a } needs { Fs } {")
+  assert blood_of("def f(g : a -> a from g) -> str from nothing = h()") == "priv fn f<a>(g: (a) -> a from { g }) -> str from {} {\n    h()\n}"
+
+test "functions that are kept" =
+  assert blood_of("record R\n  f : fn u64 -> str\n  g : fn (u64, mut str) -> ()\n  h : Vec (fn u64 -> u64)") == "priv struct R {\n    priv f: fn(u64) -> str\n    priv g: fn(u64, mut str) -> ()\n    priv h: Vec<fn(u64) -> u64>\n}"
+  assert blood_of("def f() =\n  let g : fn u64 -> u64 = \\x -> x\n  h([\\x -> x], R { f = \\x -> x })").contains("h([{ x => x }], R { f: { x => x } })")
+
+test "code that writes code" =
+  assert blood_of("def f(mut b : B) = quote $$x + $$(g(1))").contains("quote { $$x + $$(g(1)) }")
+  assert blood_of("def f(mut b : B) =\n  quote\n    let y : $$t = g @$$t(..$$xs)\n    case y of\n      $$o.$$v { x, .. } -> 1\n      ..$$arms").contains("quote {\n        let y: $$(t) = g::<$$(t)>(..$$xs)\n        match y {\n            $$o.$$v { x, .. } => 1")
+  assert blood_of("def f() = sql\"a $$x\"").contains("sql\"a $${x}\"")
+
+test "what a layer passes on" =
+  let both = blood_of("layer A provides S\n  let x : u64 = 1\n  def a() -> u64 = x\n  let y : u64 = 2\n  ..")
+  assert both.contains("let x: u64 = 1") and both.find("let y")? > both.find("fn a")? and both.ends_with("..\n}")
+  assert blood_of("layer A = B, C") == "priv layer A = { B, C }"
+
+test "what else can be said" =
+  assert blood_of("deriving Eq for A") == "@derive impl Eq for A;"
+  assert blood_of("priv impl T for A") == "priv impl T for A {}"
+  assert blood_of("service S\n  priv def a() -> u64\n  deriving Eq") == "@derive(Eq)\npriv service S {\n    priv fn a() -> u64\n}"
+  assert blood_of("trait T\n  def a() -> u64\n  @inline\n  def b() -> u64").contains("fn a() -> u64;")
+  assert blood_of("data A = priv B | C").contains("priv B\n")
+  assert blood_of("test \"x\" (seed : u64) = ()") == "test \"x\" (seed: u64) {}"
+  assert blood_of("extern service C\n  def f(a : u64, ...m : u32) -> i32 = \"f\"").contains("fn f(a: u64, ...m: u32) -> i32 = \"f\"")
+  assert blood_of("def f() = g(.{ x = 1 }, .all(2))").contains("g(.{ x: 1 }, .r#all(2))")
+  assert blood_of("def A.of(x : u64) = ()\nmodule o\nimport p (q)\ndef g() = q()").ends_with("namespace o\n\npriv fn g() {\n    p.q()\n}")

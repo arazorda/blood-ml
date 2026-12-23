@@ -130,6 +130,9 @@ priv fn Parser.let_(mut p: Parser) -> ExprId fails { Diag } {
     let pat = p.pattern()?
     let ty: Option<TypeId> = if p.eat(":") { .Some(p.full_type()?) } else { .None }
     let _ = p.expect("=")?
+    if (ty is .None) && p.at("\\") {
+        fail bad(p.here().span, "a function that is kept needs a type", "write `let f : fn u64 -> u64 = ..`, or pass the lambda straight to a call")
+    }
     let value = p.body()?
     let otherwise: Option<ExprId> = if p.eat("else") { .Some(p.body()?) } else { .None }
     let span = p.span_from(lo)
@@ -169,6 +172,7 @@ priv fn power(op: str) -> u64 {
 }
 
 pub fn Parser.expression(mut p: Parser) -> ExprId fails { Diag } {
+    if p.at("\\") { return p.lambda(false)? }
     let lo = p.here().span.lo
     let value = p.infix(1)?
     if p.in_branch { value } else { p.piped(lo, value, false)? }
@@ -302,16 +306,21 @@ priv fn Parser.applied(mut p: Parser) -> ExprId fails { Diag } {
 /// Whether `id` can stand before a side-by-side argument.
 priv fn Parser.callable(p: Parser, id: ExprId) -> bool {
     match p.ast.exprs[id.raw].kind {
-        .Name { .. } | .Field { .. } | .Variant { .. } | .Applied { .. } => true,
+        .Name { .. } | .Field { .. } | .Variant { .. } | .Applied { .. } | .Splice { .. } | .SpliceField { .. } => true,
         _ => false,
     }
 }
 
-/// Whether `id` builds a value: `.Ok`, `Result.Ok` or `OrderId`, but not a method such as `xs.len`.
 pub fn Parser.constructs(p: Parser, id: ExprId) -> bool {
-    match p.ast.exprs[id.raw].kind {
-        .Variant { name } | .Field { name, .. } | .Name { name } => starts_upper(name),
-        .Applied { base, .. } => p.constructs(base),
+    builds(p.ast, id)
+}
+
+/// Whether `id` builds a value: `.Ok`, `Result.Ok` or `OrderId`, but not a method such as `xs.len`, nor the
+/// `Show_for_line` that Blood's `@derive` can write.
+pub fn builds(a: Ast, id: ExprId) -> bool {
+    match a.exprs[id.raw].kind {
+        .Variant { name } | .Field { name, .. } | .Name { name } => starts_upper(name) && !name.contains("_"),
+        .Applied { base, .. } => builds(a, base),
         _ => false,
     }
 }
@@ -326,7 +335,7 @@ priv fn Parser.starts_argument(p: Parser) -> bool {
         }
         .Number | .Text | .Char | .Bad => true,
         .Op => {
-            p.at("(") || p.at("[") || p.at("\\") || p.at(".") && p.toks[p.pos + 1].kind == .Word && !p.toks[p.pos + 1].space_before
+            p.at("(") || p.at("[") || p.at("\\") || p.at(".") && (p.toks[p.pos + 1].kind == .Word || p.next_is("{")) && !p.toks[p.pos + 1].space_before || p.at("$$")
         }
         .End => false,
     }
@@ -356,7 +365,14 @@ priv fn Parser.postfix_plain(mut p: Parser) -> ExprId fails { Diag } {
 priv fn Parser.tail(mut p: Parser, lo: u64, first: ExprId) -> ExprId fails { Diag } {
     let left = first
     while true {
-        if p.at_tight(".") {
+        if p.at_tight(".") && p.next_is("$$") && !p.toks[p.pos + 1].space_before {
+            let _ = p.take()
+            let name = p.splice()?
+            left = p.ast.expr(p.span_from(lo), .SpliceField { base: left, name })
+        } else if p.at_kind(.Text) && !p.here().space_before && !p.here().line_start && p.tags(left) {
+            let text = p.text_literal()?
+            left = p.ast.expr(p.span_from(lo), .Tagged { tag: left, text })
+        } else if p.at_tight(".") {
             let _ = p.take()
             if !(p.at_kind(.Word) || p.at_kind(.Number)) || p.here().space_before {
                 fail p.unexpected("a name straight after the dot")
@@ -395,9 +411,15 @@ priv fn Parser.tail(mut p: Parser, lo: u64, first: ExprId) -> ExprId fails { Dia
     left
 }
 
+/// Whether a string right after `id` is `id`'s: `sql"SELECT $x"`.
+priv fn Parser.tags(p: Parser, id: ExprId) -> bool {
+    p.ast.exprs[id.raw].kind is .Name { .. } | .Field { .. }
+}
+
 /// Whether `{` after `id` opens a record: `Line`, `shop.Line`, `.Paid`.
 priv fn Parser.names_type(p: Parser, id: ExprId) -> bool {
     match p.ast.exprs[id.raw].kind {
+        .Splice { .. } | .SpliceField { .. } => true,
         .Name { name } | .Field { name, .. } | .Variant { name } => starts_upper(name),
         .Applied { base, .. } => p.names_type(base),
         _ => false,
@@ -409,12 +431,12 @@ pub fn Parser.argument(mut p: Parser) -> Arg fails { Diag } {
         let lo = p.here().span.lo
         let name = p.foreign_name("a name")?
         let _ = p.take()
-        let value = if p.at("\\") { p.lambda(false)? } else { p.expression()? }
+        let value = p.expression()?
         let span = p.span_from(lo)
         return Arg { access: .Read, value: p.ast.expr(span, .Labelled { name, value }) }
     }
     let access = p.access()
-    Arg { access, value: if p.at("\\") { p.lambda(false)? } else { p.expression()? } }
+    Arg { access, value: p.expression()? }
 }
 
 priv fn Parser.index(mut p: Parser, lo: u64, base: ExprId) -> ExprId fails { Diag } {
@@ -439,6 +461,10 @@ priv fn Parser.construct(mut p: Parser, lo: u64, head: ExprId) -> ExprId fails {
     let fields: Vec<FieldInit> = []
     let rest: Option<ExprId> = .None
     while !p.at("}") {
+        if p.at("..") && p.next_is("$$") {
+            rest = .Some(p.splices()?)
+            break
+        }
         if p.eat("..") {
             rest = .Some(p.expression()?)
             break
@@ -473,10 +499,17 @@ priv fn Parser.primary(mut p: Parser) -> ExprId fails { Diag } {
         .Op | .Bad | .End => (),
     }
     if p.at("\\") {
-        fail bad(t.span, "Blood can't store a function in a value yet", "pass the lambda straight to a call, as in `xs.map(\\x -> x + 1)`")
+        fail bad(t.span, "a lambda takes everything after it, so here it goes in brackets", "write `(\\x -> ..)`")
     }
+    if p.at("$$") { return p.splice_value(lo)? }
+    if p.at("..") && p.next_is("$$") { return p.splices()? }
     if p.eat(".") {
-        let name = p.name("a variant after the dot")?
+        if (p.at_tight("{")) {
+            let _ = p.take()
+            let head = p.ast.expr(t.span, .Variant { name: "" })
+            return p.construct(lo, head)?
+        }
+        let name = if p.next_is("(") { p.foreign_name("a function after the dot")? } else { p.name("a variant after the dot")? }
         let span = p.span_from(lo)
         return p.ast.expr(span, .Variant { name: name.text.clone() })
     }
@@ -521,6 +554,46 @@ priv fn Parser.primary(mut p: Parser) -> ExprId fails { Diag } {
         return p.ast.expr(span, .List { items })
     }
     fail p.unexpected("a value")
+}
+
+/// `$x` or `$(f(x))`, which only means something in a `quote`.
+pub fn Parser.splice(mut p: Parser) -> ExprId fails { Diag } {
+    let at = p.expect("$$")?.span
+    if !p.in_quote { fail bad(at, "a `$$` only means something in a `quote` or a string", "") }
+    if p.here().space_before { fail bad(at, "a name goes straight after `$$`", "write `$$x`, or `$$(f(x))`") }
+    if !p.eat("(") {
+        let name = p.name("a name or `(..)`")?
+        return p.ast.expr(name.span, .Name { name: name.text.clone() })
+    }
+    p.in_quote = false
+    let got = try p.listed(")", { mut p => p.expression()? })
+    p.in_quote = true
+    let items = got?
+    if items.len() != 1 { fail bad(at, "`$$(..)` holds one value", "") }
+    items[0]
+}
+
+priv fn Parser.splice_value(mut p: Parser, lo: u64) -> ExprId fails { Diag } {
+    let value = p.splice()?
+    p.ast.expr(p.span_from(lo), .Splice { value })
+}
+
+/// `..$xs`
+pub fn Parser.splices(mut p: Parser) -> ExprId fails { Diag } {
+    let lo = p.take().span.lo
+    let value = p.splice()?
+    p.ast.expr(p.span_from(lo), .Splices { value })
+}
+
+/// `quote` and its code.
+priv fn Parser.quote_(mut p: Parser, lo: u64) -> ExprId fails { Diag } {
+    let word = p.take()
+    if p.in_quote { fail bad(word.span, "a `quote` can't hold another", "build the inner one first, and put it in with `$$`") }
+    p.in_quote = true
+    let got = try p.branch()
+    p.in_quote = false
+    let body = got?
+    p.ast.expr(p.span_from(lo), .Quote { body })
 }
 
 priv fn Parser.word(mut p: Parser) -> ExprId fails { Diag } {
@@ -569,6 +642,7 @@ priv fn Parser.word(mut p: Parser) -> ExprId fails { Diag } {
         return p.ast.expr(span, .Case { subject, arms })
     }
     if p.eat("loop") { return p.loop_(lo)? }
+    if word == "quote" { return p.quote_(lo)? }
     if word == "all" || word == "race" || word == "race_ok" || word == "scope" || word == "fork" || word == "with_timeout" { return p.tasks(lo, word)? }
     if p.eat("fail") {
         let value = p.expression()?
@@ -663,6 +737,12 @@ priv fn no_tasks(at: Span, word: str) -> Diag {
 
 priv fn Parser.arms(mut p: Parser) -> Vec<Arm> fails { Diag } {
     p.lines("the cases", { mut p =>
+        if p.at("..") && p.next_is("$$") {
+            let lo = p.here().span.lo
+            let value = p.splices()?
+            let pat = p.ast.pat(p.span_from(lo), .Splices { value })
+            return Arm { pat, guard: .None, body: value }
+        }
         let pat = p.pattern()?
         let guard: Option<ExprId> = if p.eat("if") { .Some(p.expression()?) } else { .None }
         if p.at("=>") || p.at("=") && p.next_is(">") { fail bad(p.here().span, "cases use `->`", "") }

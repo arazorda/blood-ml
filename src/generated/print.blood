@@ -18,16 +18,38 @@ pub struct Printer {
     priv step_here: bool = false
     /// Right after a line that opens a block, where no blank line goes.
     priv opening: bool = true
+    /// Where the comment starts that ends the text, if one does.
+    priv noted: Option<u64> = .None
     /// Full paths, and the names imported for them.
     priv shorts: Vec<(str, str)> = []
     priv errors: Vec<Diag> = []
 }
 
 pub fn Printer.put(mut p: Printer, s: str) {
+    if (p.noted is .Some(at)) && !s.starts_with("\n") { p.lift(at) }
+    p.noted = .None
     p.text.push(s)
 }
 
+/// Nothing can follow the comment at `at` on its line, so it goes above the line it ends.
+priv fn Printer.lift(mut p: Printer, at: u64) {
+    let start = line_start(p.text, at)
+    let code = p.text[start..at].trim().clone()
+    p.noted = .None
+    if code.is_empty() {
+        p.line()
+        return
+    }
+    let gap: u64 = 0
+    while p.text.byte(start + gap) == ' ' {
+        gap += 1
+    }
+    let note = p.text[at..p.text.len()].clone()
+    p.text = "${p.text[0..start]}${repeat(" ", gap)}${note}\n${repeat(" ", gap)}${code}"
+}
+
 pub fn Printer.line(mut p: Printer) {
+    p.noted = .None
     p.text.push("\n")
     p.text.push(repeat("  ", p.depth))
 }
@@ -58,10 +80,12 @@ pub fn Printer.flush(mut p: Printer, at: u64) {
 
 priv fn Printer.put_note(mut p: Printer) {
     let n = p.notes[p.next]
+    let at = p.text.len()
     let rest = n.text[(if n.doc { 3 } else { 2 })..n.text.len()].clone()
     p.put(if n.doc { "---" } else { "--" })
     if rest.starts_with("-") { p.put(" ") }
     p.put(rest)
+    p.noted = .Some(at)
     p.next += 1
 }
 
@@ -210,6 +234,7 @@ priv fn tight(a: Ast, id: ExprId) -> u64 {
         .Unary { .. } | .Move { .. } => 13,
         .Binary { op, .. } => ml_power(op),
         .Is { .. } => 5,
+        .Quote { .. } => 0,
         .Call { callee, args } => if gives_unit(a, callee, args) { 14 } else { 16 },
         .Applied { .. } => 14,
         .If { .. } | .Case { .. } | .Lambda { .. } | .Return { .. } | .Fail { .. } | .TryCatch { .. } | .TryResult { .. } => 0,
@@ -235,10 +260,7 @@ priv fn ml_power(op: str) -> u64 {
 
 /// `.Ok ()`
 priv fn gives_unit(a: Ast, callee: ExprId, args: Vec<Arg>) -> bool {
-    args.len() == 1 && (a.exprs[args[0].value.raw].kind is .Unit) && (match a.exprs[callee.raw].kind {
-        .Variant { name } | .Field { name, .. } | .Name { name } => starts_upper(name),
-        _ => false,
-    })
+    args.len() == 1 && (a.exprs[args[0].value.raw].kind is .Unit) && builds(a, callee)
 }
 
 /// `id` where something that holds together at least as tightly as `least` goes. `last` says that nothing
@@ -305,6 +327,27 @@ pub fn Printer.expr(mut p: Printer, a: Ast, id: ExprId, least: u64, last: bool) 
             p.expr(a, value, 0, false)
         }
         .Rethrow => p.put("rethrow"),
+        .Tagged { tag, text } => {
+            p.expr(a, tag, 15, false)
+            p.expr(a, text, 0, false)
+        }
+        .Marked { mark } => {
+            p.attr(a, mark)
+        }
+        .Quote { body } => {
+            p.put("quote")
+            p.body(a, body, last)
+        }
+        .Splice { value } => p.splice(a, value),
+        .Splices { value } => {
+            p.put("..")
+            p.splice(a, value)
+        }
+        .SpliceField { base, name } => {
+            p.expr(a, base, 15, false)
+            p.put(".")
+            p.splice(a, name)
+        }
         .Field { base, name } => {
             let path = dotted(a, id)
             if path.is_empty() {
@@ -498,6 +541,17 @@ pub fn Printer.expr(mut p: Printer, a: Ast, id: ExprId, least: u64, last: bool) 
     }
 }
 
+/// `$x`, or `$(..)` for anything longer.
+priv fn Printer.splice(mut p: Printer, a: Ast, value: ExprId) {
+    if (a.exprs[value.raw].kind is .Name { name }) {
+        p.put("$$${name}")
+        return
+    }
+    p.put("$$(")
+    p.expr(a, value, 0, false)
+    p.put(")")
+}
+
 priv fn Printer.refuse(mut p: Printer, span: Span, what: str, help: str) {
     p.errors.push(bad(span, "blood-ml has no way to write ${what}", help))
 }
@@ -512,10 +566,10 @@ pub fn Printer.short(p: Printer, full: str) -> str {
 }
 
 priv fn Printer.string(mut p: Printer, a: Ast, parts: Vec<StrPart>, block: bool, span: Span) {
-    let r#quote = if block { "\"\"\"" } else { "\"" }
+    let edge = if block { "\"\"\"" } else { "\"" }
     let flat = std.mem.replace(mut p.flat, true)
     let failed = std.mem.replace(mut p.failed, false)
-    p.put(r#quote)
+    p.put(edge)
     for part in parts {
         match part {
             .Text { raw } => p.put(raw),
@@ -527,7 +581,7 @@ priv fn Printer.string(mut p: Printer, a: Ast, parts: Vec<StrPart>, block: bool,
             }
         }
     }
-    p.put(r#quote)
+    p.put(edge)
     if p.failed { p.refuse(span, "a string with a whole block in it", "name that value with `let` first") }
     p.flat = flat
     p.failed = failed
@@ -593,11 +647,12 @@ priv fn Printer.construct(mut p: Printer, a: Ast, head: ExprId, fields: Vec<Fiel
     }
     if rest is .Some(r) { spans.push(a.exprs[r.raw].span) }
     let n = spans.len()
+    let gap = if ((a.exprs[head.raw].kind is .Variant { name }) && name.is_empty()) { "" } else { " " }
     if n == 0 {
-        p.put(" {}")
+        p.put("${gap}{}")
         return
     }
-    p.row(if p.flat || n < 2 { " { " } else { " {" }, if p.flat || n < 2 { " }" } else { "}" }, spans, { mut p, i =>
+    p.row(if p.flat || n < 2 { "${gap}{ " } else { "${gap}{" }, if p.flat || n < 2 { " }" } else { "}" }, spans, { mut p, i =>
         if i < fields.len() {
             p.put(fields[i].name.text)
             if fields[i].value is .Some(v) {
@@ -605,8 +660,14 @@ priv fn Printer.construct(mut p: Printer, a: Ast, head: ExprId, fields: Vec<Fiel
                 p.body(a, v, false)
             }
         } else if rest is .Some(r) {
-            p.put("..")
+            if (a.exprs[r.raw].kind is .Splices { .. }) {
+                p.expr(a, r, 0, false)
+                return
+            }
+            let one = a.exprs[r.raw].kind is .Splice { .. }
+            p.put(if one { "..(" } else { ".." })
             p.expr(a, r, 1, false)
+            if one { p.put(")") }
         }
     })
 }
@@ -636,7 +697,12 @@ priv fn Printer.filled(mut p: Printer, a: Ast, items: Vec<ExprId>) {
 priv fn Printer.each(mut p: Printer, a: Ast, source: ExprId, keep: Option<ExprId>) {
     let .For { over, body, .. } = a.exprs[source.raw].kind else { return }
     p.put("[")
-    p.expr(a, body, 0, false)
+    let long = !p.flat && tight(a, body) == 0 && !p.tries(a, body, 0, false)
+    if long {
+        p.put("(")
+        p.expr(a, body, 0, true)
+        p.put(")")
+    } else if p.flat { p.expr(a, body, 0, false) } else if tight(a, body) > 0 { p.expr(a, body, 0, false) }
     p.put(" for ")
     p.source(a, over)
     if keep is .Some(x) {
@@ -738,6 +804,7 @@ priv fn Printer.arms(mut p: Printer, a: Ast, arms: Vec<Arm>, hi: u64) {
     for arm in arms {
         p.begin(a.pats[arm.pat.raw].span.lo)
         p.pat(a, arm.pat)
+        if (a.pats[arm.pat.raw].kind is .Splices { .. }) { continue }
         if arm.guard is .Some(g) {
             p.put(" if ")
             p.expr(a, g, 0, false)
@@ -754,10 +821,14 @@ priv fn Printer.arms(mut p: Printer, a: Ast, arms: Vec<Arm>, hi: u64) {
 /// `@inline @overflow(wrap) `, with a space after each.
 pub fn Printer.attrs(mut p: Printer, a: Ast, attrs: Vec<Attr>) {
     for m in attrs {
-        p.put("@${p.short(m.name.text)}")
-        if !m.args.is_empty() { p.row("(", ")", spans_of(a, m.args), { mut p, i => p.expr(a, m.args[i], 0, false) }) }
+        p.attr(a, m)
         p.put(" ")
     }
+}
+
+priv fn Printer.attr(mut p: Printer, a: Ast, m: Attr) {
+    p.put("@${p.short(m.name.text)}")
+    if !m.args.is_empty() { p.row("(", ")", spans_of(a, m.args), { mut p, i => p.expr(a, m.args[i], 0, false) }) }
 }
 
 /// The same on a line above what they are about.
@@ -786,7 +857,9 @@ pub fn Printer.ty(mut p: Printer, a: Ast, id: TypeId) {
             p.put("view ")
             p.plain(a, elem)
         }
-        .Fn { params, ret, fails: errors } => {
+        .Splice { value } => p.splice(a, value),
+        .Fn { plain, params, ret, from_, fails: errors } => {
+            if plain { p.put("fn ") }
             let one = params.len() == 1 && (params[0].access is .Read) && !(a.types[params[0].ty.raw].kind is .Tuple { .. } | .Unit | .Fn { .. })
             if one { p.ty(a, params[0].ty) } else {
                 p.put("(")
@@ -799,12 +872,20 @@ pub fn Printer.ty(mut p: Printer, a: Ast, id: TypeId) {
             }
             p.put(" -> ")
             p.plain(a, ret)
+            p.from_(from_)
             for x in errors {
                 p.put(" fails ")
                 p.plain(a, x)
             }
         }
     }
+}
+
+/// ` from xs`, ` from (a, b)` or ` from nothing`
+pub fn Printer.from_(mut p: Printer, lent: Option<Vec<Name>>) {
+    let .Some(names) = lent else { return }
+    let words = std.text.join([ n.text.clone() for n in names ], ", ")
+    p.put(if names.is_empty() { " from nothing" } else if names.len() == 1 { " from ${words}" } else { " from (${words})" })
 }
 
 pub fn Printer.types(mut p: Printer, a: Ast, open: str, items: Vec<TypeId>, close: str) {
@@ -844,19 +925,34 @@ pub fn Printer.pat(mut p: Printer, a: Ast, id: PatId) {
         }
         .Record { path, fields, rest } => {
             p.put(p.short(path))
-            p.put(" { ")
-            for i in 0..fields.len() {
-                if i > 0 { p.put(", ") }
-                p.put(fields[i].name.text)
-                if fields[i].pat is .Some(sub) {
-                    p.put(" = ")
-                    p.pat(a, sub)
-                }
+            p.pat_fields(a, fields, rest)
+        }
+        .Splice { value } => p.splice(a, value),
+        .Splices { value } => p.expr(a, value, 0, false),
+        .Spliced { owner, variant, name, fields, rest } => {
+            p.splice(a, owner)
+            if variant is .Some(v) {
+                p.put(".")
+                p.splice(a, v)
             }
-            if rest { p.put(if fields.is_empty() { ".." } else { ", .." }) }
-            p.put(" }")
+            if !name.is_empty() { p.put(".${name}") }
+            if fields is .Some(fields) { p.pat_fields(a, fields, rest) }
         }
     }
+}
+
+priv fn Printer.pat_fields(mut p: Printer, a: Ast, fields: Vec<PatField>, rest: bool) {
+    p.put(" { ")
+    for i in 0..fields.len() {
+        if i > 0 { p.put(", ") }
+        p.put(fields[i].name.text)
+        if fields[i].pat is .Some(sub) {
+            p.put(" = ")
+            p.pat(a, sub)
+        }
+    }
+    if rest { p.put(if fields.is_empty() { ".." } else { ", .." }) }
+    p.put(" }")
 }
 
 priv fn Printer.pats(mut p: Printer, a: Ast, open: str, items: Vec<PatId>, sep: str, close: str) {

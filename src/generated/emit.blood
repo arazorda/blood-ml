@@ -59,8 +59,10 @@ pub struct Emitter {
     pub self_ty: Option<TypeId> = .None
     /// Inside a refinement's rule, where `self` is the value being checked.
     pub in_rule: bool = false
-    /// Whether any code was left out for a mistake.
-    pub gaps: bool = false
+    /// Inside a `quote`, whose code is only written down here.
+    pub in_quote: bool = false
+    /// The modules in which code was left out for a mistake.
+    pub gaps: Vec<str> = []
     /// Imported names and the full paths they stand for.
     priv alias: Map<str, str> = Map.new()
 }
@@ -73,7 +75,7 @@ pub struct Known {
 }
 
 pub struct Emitted {
-    pub gaps: bool
+    pub gaps: Vec<str>
     pub text: str
     pub segs: Vec<Seg>
     pub known: Vec<Known>
@@ -98,7 +100,7 @@ priv fn escaped(word: str) -> str {
     word.clone()
 }
 
-priv fn escaped_path(path: str) -> str {
+pub fn escaped_path(path: str) -> str {
     std.text.join([ escaped(s) for s in path.split(".") ], ".")
 }
 
@@ -116,9 +118,11 @@ pub struct Names {
 priv const READS: [str; 44] = ["len", "is_empty", "contains", "get", "get_view", "get_cloned", "lookup", "clone", "slice", "view_of", "map", "filter", "fold", "any", "all", "find", "find_from", "rfind", "starts_with", "ends_with", "trim", "split", "lines", "replace", "byte", "chars", "keys_view", "values_view", "items_view", "for_each", "cmp", "is_some", "is_none", "is_ok", "is_err", "join", "to_str", "to_u64", "to_i64", "to_f64", "to_f32", "to_u8", "to_u32", "to_owned"]
 
 pub fn Names.add(mut n: Names, m: Module) {
+    let home = m.name.text.clone()
     for it in m.items {
+        if (it.kind is .Section { name, .. }) { home = name.text.clone() }
         if item_name(it) is .Some(name) {
-            let full = "${m.name.text}.${name.text}"
+            let full = "${home}.${name.text}"
             if (it.kind is .Newtype { .. }) { n.newtypes.push(full.clone()) }
             n.defs.push(full)
         }
@@ -142,34 +146,50 @@ priv fn Names.add_method(mut n: Names, sig: Signature) {
 /// `names` are those of the whole package; the helpers written here are added to them.
 pub fn emit(m: Module, file: str, mut names: Names) -> Emitted {
     let o = Emitter { home: m.name.text.clone(), names: std.mem.take(mut names) }
-    for i in m.imports {
+    o.put("${BANNER}${file}. Edit that file instead.\n")
+    let known = [ Known { full: i.path.clone(), short: i.alias.text.clone() } for i in m.imports ]
+    o.section(m, 0, m.name.text, m.imports)
+    known.push(Known { full: m.name.text.clone(), short: "" })
+    for i in 0..m.items.len() {
+        let it = m.items[i]
+        if (it.kind is .Section { name, imports }) {
+            o.put("\n")
+            o.section(m, i + 1, name.text, imports)
+            for x in imports {
+                known.push(Known { full: x.path.clone(), short: x.alias.text.clone() })
+            }
+        } else { o.item(m.ast, it) }
+    }
+    let Emitter { text, segs, errors, gaps, names: all_, .. } = move o
+    names = all_
+    Emitted { gaps, text, segs, known, errors }
+}
+
+/// Starts the module `home`, whose definitions are those from `at` to the next `module` line.
+priv fn Emitter.section(mut o: Emitter, m: Module, at: u64, home: str, imports: Vec<Import>) {
+    o.home = home.clone()
+    o.alias = Map.new()
+    for i in imports {
         if o.alias.contains(i.alias.text) {
             o.errors.push(bad(i.alias.span, "`${i.alias.text}` is imported twice", "rename one with `as`"))
         }
         o.alias.insert(i.alias.text.clone(), i.path.clone())
     }
-    for it in m.items {
-        let n = item_name(it) ?? continue
+    for i in at..m.items.len() {
+        if (m.items[i].kind is .Section { .. }) { break }
+        let n = item_name(m.items[i]) ?? continue
         if o.alias.contains(n.text) {
             o.errors.push(bad(n.span, "`${n.text}` is both imported and defined here", "rename the import with `as`"))
         }
     }
-    o.put("${BANNER}${file}. Edit that file instead.\nnamespace ${escaped_path(m.name.text)}\n")
-    for it in m.items {
-        o.item(m.ast, it)
-    }
-    let known = [ Known { full: i.path.clone(), short: i.alias.text.clone() } for i in m.imports ]
-    known.push(Known { full: m.name.text.clone(), short: "" })
-    let Emitter { text, segs, errors, gaps, names: all_, .. } = move o
-    names = all_
-    Emitted { gaps, text, segs, known, errors }
+    o.put("namespace ${escaped_path(home)}\n")
 }
 
 priv fn item_name(it: Item) -> Option<Name> {
     match it.kind {
         .Refined { name, .. } | .Record { name, .. } | .Data { name, .. } | .Const { name, .. } | .Newtype { name, .. } | .Trait { name, .. } | .Service { name, .. } | .Layer { name, .. } | .Bundle { name, .. } => .Some(Name { text: name.text.clone(), span: name.span }),
         .Def { sig, .. } => .Some(Name { text: sig.name.text.clone(), span: sig.name.span }),
-        .Test { .. } | .Impl { .. } => .None,
+        .Test { .. } | .Impl { .. } | .Section { .. } => .None,
     }
 }
 
@@ -344,8 +364,9 @@ pub fn Emitter.ty(mut o: Emitter, a: Ast, id: TypeId) {
             o.put("view ")
             o.ty(a, elem)
         }
-        .Fn { params, ret, fails: errors } => {
-            o.put("(")
+        .Splice { value } => o.splice(a, value, true),
+        .Fn { plain, params, ret, from_, fails: errors } => {
+            o.put(if plain { "fn(" } else { "(" })
             for i in 0..params.len() {
                 if i > 0 { o.put(", ") }
                 o.put(access_word(params[i].access))
@@ -353,6 +374,7 @@ pub fn Emitter.ty(mut o: Emitter, a: Ast, id: TypeId) {
             }
             o.put(") -> ")
             o.ty(a, ret)
+            o.from_(from_)
             for e in errors {
                 o.put(" fails ")
                 o.error_ty(a, e)
@@ -360,6 +382,19 @@ pub fn Emitter.ty(mut o: Emitter, a: Ast, id: TypeId) {
         }
     }
     o.mark(lo, t.span)
+}
+
+/// ` from { xs }`, or ` from {}` for a result that borrows nothing.
+pub fn Emitter.from_(mut o: Emitter, lent: Option<Vec<Name>>) {
+    let .Some(names) = lent else { return }
+    o.put(" from {")
+    for i in 0..names.len() {
+        o.put(if i > 0 { ", " } else { " " })
+        let lo = o.text.len()
+        o.put(escaped(names[i].text))
+        o.mark(lo, names[i].span)
+    }
+    o.put(if names.is_empty() { "}" } else { " }" })
 }
 
 /// An error type in a `fails` clause; a lone variable is the callback's row, which Blood spells `E`.
@@ -417,23 +452,38 @@ pub fn Emitter.pat(mut o: Emitter, a: Ast, id: PatId) {
         }
         .Record { path, fields, rest } => {
             o.put(o.pat_path(path))
-            o.put(" { ")
-            for i in 0..fields.len() {
-                if i > 0 { o.put(", ") }
-                o.named(fields[i].name)
-                match fields[i].pat {
-                    .Some(sub) => {
-                        o.put(": ")
-                        o.pat(a, sub)
-                    }
-                    .None => o.bind(fields[i].name.text),
-                }
+            o.pat_fields(a, fields, rest)
+        }
+        .Splice { value } => o.splice(a, value, false),
+        .Splices { value } => o.expr(a, value),
+        .Spliced { owner, variant, name, fields, rest } => {
+            o.splice(a, owner, false)
+            if variant is .Some(v) {
+                o.put(".")
+                o.splice(a, v, false)
             }
-            if rest { o.put(if fields.len() > 0 { ", .." } else { ".." }) }
-            o.put(" }")
+            if !name.is_empty() { o.put(".${escaped(name)}") }
+            if fields is .Some(fields) { o.pat_fields(a, fields, rest) }
         }
     }
     o.mark(lo, p.span)
+}
+
+priv fn Emitter.pat_fields(mut o: Emitter, a: Ast, fields: Vec<PatField>, rest: bool) {
+    o.put(" { ")
+    for i in 0..fields.len() {
+        if i > 0 { o.put(", ") }
+        o.named(fields[i].name)
+        match fields[i].pat {
+            .Some(sub) => {
+                o.put(": ")
+                o.pat(a, sub)
+            }
+            .None => o.bind(fields[i].name.text),
+        }
+    }
+    if rest { o.put(if fields.len() > 0 { ", .." } else { ".." }) }
+    o.put(" }")
 }
 
 priv fn Emitter.pat_path(o: Emitter, path: str) -> str {
@@ -444,7 +494,7 @@ priv fn Emitter.pat_path(o: Emitter, path: str) -> str {
 priv fn Emitter.operand(mut o: Emitter, a: Ast, id: ExprId) {
     let e = a.exprs[id.raw]
     let atomic = {
-        e.kind is .Lit { .. } | .Str { .. } | .Unit | .Name { .. } | .Variant { .. } | .Field { .. } | .Call { .. } | .Index { .. } | .Slice { .. } | .List { .. } | .Each { .. } | .Repeat { .. } | .Applied { .. } | .Tuple { .. } | .Propagate { .. } | .Construct { .. } | .Pipe { .. }
+        e.kind is .Lit { .. } | .Str { .. } | .Unit | .Name { .. } | .Variant { .. } | .Field { .. } | .Call { .. } | .Index { .. } | .Slice { .. } | .List { .. } | .Each { .. } | .Repeat { .. } | .Applied { .. } | .Tuple { .. } | .Propagate { .. } | .Construct { .. } | .Pipe { .. } | .Tagged { .. } | .Splice { .. } | .Splices { .. } | .SpliceField { .. }
     }
     if atomic {
         o.expr(a, id)
@@ -459,6 +509,17 @@ priv fn Emitter.operand(mut o: Emitter, a: Ast, id: ExprId) {
 
 /// One side of an operator: brackets unless `id` binds at least as tightly as `least`.
 priv fn Emitter.side(mut o: Emitter, a: Ast, id: ExprId, least: u64) {
+    if ((a.exprs[id.raw].kind is .Applied { base, types }) && !o.in_quote) {
+        if ((a.exprs[base.raw].kind is .Field { base: owner, name }) && starts_upper(name)) {
+            let lo = o.text.len()
+            o.operand(a, owner)
+            o.put("<")
+            o.types(a, types)
+            o.put(">.${escaped(name)}")
+            o.mark(lo, a.exprs[id.raw].span)
+            return
+        }
+    }
     match a.exprs[id.raw].kind {
         .Binary { op, .. } if tightness(op) >= least && tightness(op) < BITS && least < BITS => o.expr(a, id),
         .Unary { .. } => o.expr(a, id),
@@ -591,12 +652,19 @@ pub fn Emitter.args(mut o: Emitter, a: Ast, before: Vec<str>, first: Option<Arg>
         o.arg(a, x)
         some = true
     }
-    for x in args {
+    let named = args.any({ x => a.exprs[x.value.raw].kind is .Labelled { .. } })
+    let behind = named && (a.exprs[args[args.len() - 1].value.raw].kind is .Lambda { .. })
+    for i in 0..args.len() {
+        if behind && i + 1 == args.len() { break }
         if some { o.put(", ") }
-        o.arg(a, x)
+        o.arg(a, args[i])
         some = true
     }
     o.put(")")
+    if behind {
+        o.put(" ")
+        o.arg(a, args[args.len() - 1])
+    }
 }
 
 /// A helper or newtype handed over by name becomes a lambda: neither is a function Blood knows.
@@ -687,7 +755,7 @@ pub fn Emitter.expr(mut o: Emitter, a: Ast, id: ExprId) {
         .Each { source, keep } => o.each(a, source, keep),
         .Applied { base, types } => {
             o.operand(a, base)
-            o.put("<")
+            o.put(if o.in_quote { "::<" } else { "<" })
             o.types(a, types)
             o.put(">")
         }
@@ -917,12 +985,51 @@ pub fn Emitter.expr(mut o: Emitter, a: Ast, id: ExprId) {
             o.tasks(a, body)
         }
         .Rethrow => o.put("?"),
+        .Tagged { tag, text } => {
+            o.operand(a, tag)
+            o.expr(a, text)
+        }
+        .Marked { mark } => o.attr(a, mark),
+        .Quote { body } => {
+            if o.lookup("b") is .None {
+                o.errors.push(bad(e.span, "a `quote` needs a `std.meta.Builder` called `b`", "add the parameter `mut b : std.meta.Builder`, or start with `let b = std.meta.builder(s)`"))
+            }
+            o.note("b", e.span)
+            if o.lookup("b") == .Some(.Outer) && !o.changed.contains("b") { o.changed.push("b") }
+            o.put("quote ")
+            let outer = std.mem.replace(mut o.in_quote, true)
+            o.frames.push(.Steps)
+            o.braces(a, body)
+            o.leave()
+            o.in_quote = outer
+        }
+        .Splice { value } => o.splice(a, value, false),
+        .Splices { value } => {
+            o.put("..")
+            o.splice(a, value, false)
+        }
+        .SpliceField { base, name } => {
+            o.operand(a, base)
+            o.put(".")
+            o.splice(a, name, false)
+        }
         .Gap => {
             o.put("${GAP}()")
-            o.gaps = true
+            if !o.gaps.contains(o.home) { o.gaps.push(o.home.clone()) }
         }
     }
     o.mark(lo, e.span)
+}
+
+/// `$x`, or `$(..)` for anything longer and wherever a `<` could follow a name.
+priv fn Emitter.splice(mut o: Emitter, a: Ast, value: ExprId, bracketed: bool) {
+    let outer = std.mem.replace(mut o.in_quote, false)
+    let e = a.exprs[value.raw]
+    let short = !bracketed && (e.kind is .Name { name }) && o.resolved(name) == name
+    o.put(if short { "$$" } else { "$$(" })
+    o.expr(a, value)
+    if !short { o.put(")") }
+    o.in_quote = outer
 }
 
 /// `[ item for pat in source if keep ]`. The item comes first in the text, but sees what `pat` binds, so
@@ -1022,8 +1129,8 @@ priv fn Emitter.fallback(mut o: Emitter, a: Ast, id: ExprId) {
 }
 
 priv fn Emitter.string(mut o: Emitter, a: Ast, parts: Vec<StrPart>, block: bool, at: Span) {
-    let r#quote = if block { "\"\"\"" } else { "\"" }
-    o.put(r#quote)
+    let edge = if block { "\"\"\"" } else { "\"" }
+    o.put(edge)
     for part in parts {
         match part {
             .Text { raw } => o.put(raw),
@@ -1040,12 +1147,12 @@ priv fn Emitter.string(mut o: Emitter, a: Ast, parts: Vec<StrPart>, block: bool,
             }
         }
     }
-    o.put(r#quote)
+    o.put(edge)
 }
 
 priv fn Emitter.construct(mut o: Emitter, a: Ast, head: ExprId, fields: Vec<FieldInit>, rest: Option<ExprId>) {
     o.expr(a, head)
-    o.put(" {")
+    o.put(if ((a.exprs[head.raw].kind is .Variant { name }) && name.is_empty()) { "{" } else { " {" })
     let some = false
     for f in fields {
         o.put(if some { ", " } else { " " })
@@ -1057,9 +1164,20 @@ priv fn Emitter.construct(mut o: Emitter, a: Ast, head: ExprId, fields: Vec<Fiel
         } else { o.note(f.name.text, f.name.span) }
     }
     if rest is .Some(r) {
-        o.put(if some { ", .." } else { " .." })
-        o.operand(a, r)
+        o.put(if some { ", " } else { " " })
         some = true
+        match a.exprs[r.raw].kind {
+            .Splices { .. } => o.expr(a, r),
+            .Splice { .. } => {
+                o.put("..(")
+                o.expr(a, r)
+                o.put(")")
+            }
+            _ => {
+                o.put("..")
+                o.operand(a, r)
+            }
+        }
     }
     o.put(if some { " }" } else { "}" })
 }
@@ -1153,7 +1271,7 @@ priv fn Emitter.stmts(mut o: Emitter, a: Ast, stmts: Vec<ExprId>, tail: Option<s
         if (!(a.exprs[stmts[i].raw].kind is .Let { .. })) { o.r#scope.truncate(known) }
         if i > 0 && at < o.text.len() {
             let b = o.text.byte(at)
-            if (b == '(' || b == '[' || b == '.' || b == '-' || b == '{') { o.insert(before, ";") }
+            if (b is '(' | '[' | '.' | '-' | '{' | '$') { o.insert(before, ";") }
         }
     }
     o.r#scope.truncate(mark)
@@ -1170,6 +1288,10 @@ priv fn Emitter.arms_with(mut o: Emitter, a: Ast, arms: Vec<Arm>, tail: Option<s
         let mark = o.r#scope.len()
         o.line()
         o.pat(a, arm.pat)
+        if (a.pats[arm.pat.raw].kind is .Splices { .. }) {
+            o.put(",")
+            continue
+        }
         if arm.guard is .Some(g) {
             o.put(" if ")
             o.header(a, g)

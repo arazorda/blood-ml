@@ -109,7 +109,7 @@
     "definitions": {
       "patterns": [
         {
-          "match": "^\\s*(pub\\s+)?(def)\\s+((?:[A-Za-z_][A-Za-z0-9_]*\\.)*)([A-Za-z_][A-Za-z0-9_]*)",
+          "match": "^\\s*((?:pub|priv)\\s+)?(def)\\s+((?:[A-Za-z_][A-Za-z0-9_]*\\.)*)([A-Za-z_][A-Za-z0-9_]*)",
           "captures": {
             "1": {
               "name": "keyword.other.mbl"
@@ -180,15 +180,23 @@
       "patterns": [
         {
           "name": "keyword.control.mbl",
-          "match": "(?<!\\.)\\b(if|then|else|case|of|for|in|while|loop|try|catch|provide|defer|errdefer|assert|fail|return|break|continue|rethrow|all|race|race_ok|scope|fork|with_timeout|do)\\b"
+          "match": "(?<!\\.)\\b(if|then|else|case|of|for|in|while|loop|try|catch|provide|defer|errdefer|assert|fail|return|break|continue|rethrow|all|race|race_ok|scope|fork|with_timeout|do|quote)\\b"
         },
         {
           "name": "keyword.other.mbl",
-          "match": "(?<!\\.)\\b(let|mut|move|where|pub|needs|fails|given|forall|allows|linear|requires|ensures|deriving|provides|default|shareable|impl|extern|view|as)\\b"
+          "match": "(?<!\\.)\\b(let|mut|move|where|pub|priv|fn|needs|fails|given|forall|allows|linear|requires|ensures|deriving|provides|default|shareable|impl|extern|view|as)\\b"
         },
         {
           "name": "keyword.operator.word.mbl",
           "match": "(?<!\\.)\\b(and|or|not|is)\\b"
+        },
+        {
+          "name": "keyword.other.mbl",
+          "match": "(?<=[A-Za-z0-9_)\\]] )from(?= (?:[a-z_(]))|^\\s+from(?= [a-z_(])"
+        },
+        {
+          "name": "variable.other.mbl",
+          "match": "\\$[A-Za-z_][A-Za-z0-9_]*"
         },
         {
           "name": "constant.language.mbl",
@@ -236,7 +244,7 @@
       "patterns": [
         {
           "name": "keyword.operator.mbl",
-          "match": "->|<<=|>>=|&=|\\|=|\\^=|\\|>|\\?\\?|==|!=|<=|>=|\\+=|-=|\\*=|/=|%=|\\.\\.=?|<<|>>|[=|+\\-*/%<>&^~\\\\?@]"
+          "match": "->|<<=|>>=|&=|\\|=|\\^=|\\|>|\\?\\?|==|!=|<=|>=|\\+=|-=|\\*=|/=|%=|\\.\\.[.=]?|<<|>>|[=|+\\-*/%<>&^~\\\\?@$]"
         },
         {
           "name": "punctuation.separator.mbl",

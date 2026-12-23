@@ -10,13 +10,13 @@ pub record Refused
 
 --- Every refusal in `report`. They look like
 --- `[check] rejected CODE: MESSAGE (DEFINITION) at PATH:LINE:COLUMN (expr N)`, or for what it can't compile
---- yet, `[check] unsupported construct: WHAT (DEFINITION) at ..`.
+--- yet, `[check] unsupported construct: WHAT (DEFINITION) at ..` or `unsupported closure: WHY ..`.
 pub def read_report(report : str) -> Vec Refused =
   let out : Vec Refused = []
   for part in report.split("\n")
     let line = part.trim()
     if not line.starts_with("[") then continue
-    let lead = if line.contains("] rejected ") then "] rejected " else "] unsupported construct: "
+    let lead = if line.contains("] rejected ") then "] rejected " else "] unsupported "
     let from_ = (line.find(lead) ?? continue) + lead.len()
     let (at, place) = last_place(line) ?? continue
     if at < from_ then continue
@@ -26,7 +26,7 @@ pub def read_report(report : str) -> Vec Refused =
         path = place.0.clone(),
         line = place.1,
         col = place.2,
-        refusal = Refusal { code = "not_built_yet", message = said, hint = "" }
+        refusal = Refusal { code = "not_built_yet", message = if said.starts_with("construct: ") then said[11..said.len()].clone() else said, hint = "" }
       })
       continue
     let colon = said.find(": ") ?? said.len()

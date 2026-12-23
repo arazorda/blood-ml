@@ -271,14 +271,18 @@ def has_gap(src : str, toks : Vec Token, i, first : u64) -> bool =
   let next = if b.kind == .Op then b.text(src) else ""
   if prev == "{" or next == "}" then return not (prev == "{" and next == "}")
   -- What always touches its neighbour.
-  if prev is ("(" | "[" | "." | ".." | "..=" | "\\" | "~" | "@") then return false
+  if prev is ("(" | "[" | "." | ".." | "..=" | "..." | "\\" | "~" | "@" | "$$") then return false
   if next is (")" | "]" | "," | ";" | "?") then return false
   -- Two signs in a row would be a comment.
   if prev == "-" and is_sign(src, toks, i - 1, first) then return next == "-"
   let value = ends_value(src, toks, i - 1)
   if next is (".." | "..=") then return not value
-  -- Here a space has a meaning: `f(a)` and `f (a)`, `x.y` and `f .None`.
-  if value and next is ("(" | "[" | ".") then b.space_before else true
+  -- `T from (a, b)`, `fn (a, b) -> c` and `test "x" (a : u64)` hold a list, and aren't calls.
+  if next == "(" and i >= 2 then
+    let clause = a.text(src) == "from" and i > first + 1 and ends_value(src, toks, i - 2)
+    if clause or a.text(src) == "fn" or i == first + 2 and toks[first].text(src) == "test" then return true
+  -- Here a space has a meaning: `f(a)` and `f (a)`, `x.y` and `f .None`, `sql"a"` and `f "a"`.
+  if value and (next is ("(" | "[" | ".") or b.kind == .Text) then b.space_before else true
 
 --- Whether a value can end with token `i`.
 def ends_value(src : str, toks : Vec Token, i : u64) -> bool =

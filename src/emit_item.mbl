@@ -17,8 +17,8 @@ pub def Emitter.item(mut o : Emitter, a : Ast, it : Item) =
       o.expr(a, rule)
       o.in_rule = false
       o.mark(lo, name.span)
-    .Record { name, linear_, params, fields, deriving_ } ->
-      o.head(a, it.public, linear_, "struct", name, params, deriving_)
+    .Record { name, linear_, params, asked, fields, deriving_ } ->
+      o.head(a, it.public, linear_, "struct", name, params, asked, deriving_)
       if fields.len() == 0 then o.put(" {}")
       else
         o.put(" {")
@@ -31,14 +31,15 @@ pub def Emitter.item(mut o : Emitter, a : Ast, it : Item) =
           o.field(a, f)
         o.put("\n}")
       o.mark(lo, name.span)
-    .Data { name, linear_, params, variants, deriving_ } ->
-      o.head(a, it.public, linear_, "enum", name, params, deriving_)
+    .Data { name, linear_, params, asked, variants, deriving_ } ->
+      o.head(a, it.public, linear_, "enum", name, params, asked, deriving_)
       o.put(" {")
       for v in variants
         o.put("\n    ")
         for d in v.docs
           o.put("/// $d\n    ")
         o.attrs_beside(a, v.attrs)
+        if v.private then o.put("priv ")
         o.named(v.name)
         case v.shape of
           .Bare -> ()
@@ -68,19 +69,28 @@ pub def Emitter.item(mut o : Emitter, a : Ast, it : Item) =
       o.expr(a, alone)
       o.mark(lo, name.span)
     .Def { sig, body, helpers } ->
+      o.deriving(a, sig.deriving_)
       o.put(vis(it.public))
       o.define(a, sig, .Some(body), helpers, Around {}, sig.name.text)
       o.mark(lo, sig.name.span)
     .Newtype { name, params, base, deriving_ } ->
-      o.head(a, it.public, false, "struct", name, params, deriving_)
+      o.head(a, it.public, false, "struct", name, params, Asked {}, deriving_)
       o.put(" { ${vis(it.public)}raw: ")
       o.ty(a, base)
       o.put(" }")
       o.mark(lo, name.span)
     .Trait { .. } | .Impl { .. } | .Service { .. } | .Layer { .. } | .Bundle { .. } -> o.group(a, it)
-    .Test { title, body } ->
+    .Section { .. } -> ()
+    .Test { title, params, body } ->
+      let mark = o.scope.len()
       o.put("test $title ")
+      if not params.is_empty() then
+        o.params(a, params)
+        o.put(" ")
+        for q in params
+          o.bind_always(q.name.text)
       o.body(a, body, .None, true)
+      o.scope.truncate(mark)
       o.mark(lo, it.span)
   o.put("\n")
   o.flush_side()
@@ -95,15 +105,13 @@ def Emitter.head(
   word : str,
   name : Name,
   params : Vec str,
+  asked : Asked,
   deriving_ : Vec TypeId
 ) =
-  if deriving_.len() > 0 then
-    o.put("@derive(")
-    o.types(a, deriving_)
-    o.put(")\n")
+  o.deriving(a, deriving_)
   o.put("${vis(public)}${if linear_ then "linear " else ""}$word ")
   o.named(name)
-  if params.len() > 0 then o.put("<${std.text.join(params, ", ")}>")
+  o.asked(a, params, asked, name)
 
 --- A field after its attrs and `pub`. In a variant it has no `pub`, and its attrs are written by the caller.
 def Emitter.field(mut o : Emitter, a : Ast, f : FieldDecl) =

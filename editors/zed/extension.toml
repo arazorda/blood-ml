@@ -1,7 +1,7 @@
 id = "blood-ml"
 name = "blood-ml"
 description = "blood-ml: readable, ML-style syntax for Blood. Colours, errors as you type, hover and go to definition."
-version = "0.7.0"
+version = "0.8.0"
 schema_version = 1
 authors = ["arazorda"]
 repository = "https://github.com/arazorda/blood-ml"

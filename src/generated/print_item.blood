@@ -38,25 +38,28 @@ pub fn Printer.module(mut p: Printer, m: Module) {
 /// Where the definition itself is, after its attributes.
 priv fn starts_at(a: Ast, it: Item) -> u64 {
     match it.kind {
-        .Refined { name, .. } | .Record { name, .. } | .Data { name, .. } | .Const { name, .. } | .Newtype { name, .. } | .Trait { name, .. } | .Service { name, .. } | .Layer { name, .. } | .Bundle { name, .. } => name.span.lo,
+        .Section { name, .. } | .Refined { name, .. } | .Record { name, .. } | .Data { name, .. } | .Const { name, .. } | .Newtype { name, .. } | .Trait { name, .. } | .Service { name, .. } | .Layer { name, .. } | .Bundle { name, .. } => name.span.lo,
         .Def { sig, .. } => sig.name.span.lo,
         .Impl { trait_, .. } => a.types[trait_.raw].span.lo,
-        .Test { body, .. } => a.exprs[body.raw].span.lo,
+        .Test { params, body, .. } => if params.is_empty() { a.exprs[body.raw].span.lo } else { params[0].name.span.lo },
     }
 }
 
 priv fn Printer.item(mut p: Printer, a: Ast, it: Item) {
     p.attrs_above(a, it.attrs)
-    if (it.public && !(it.kind is .Impl { .. } | .Test { .. })) { p.put("pub ") }
+    if (it.kind is .Impl { .. }) {
+        if !it.public { p.put("priv ") }
+    } else if (it.public && !(it.kind is .Test { .. })) { p.put("pub ") }
     match it.kind {
+        .Section { name, .. } => p.put("module ${name.text}"),
         .Refined { name, base, rule } => {
             p.put("type ${name.text} = ")
             p.ty(a, base)
             p.put(" where ")
             p.step(a, rule)
         }
-        .Record { name, linear_, params, fields, deriving_ } => {
-            p.head(if linear_ { "linear record" } else { "record" }, name, params)
+        .Record { name, linear_, params, asked, fields, deriving_ } => {
+            p.head(a, if linear_ { "linear record" } else { "record" }, name, params, asked)
             p.depth += 1
             p.opening = true
             for f in fields {
@@ -73,8 +76,8 @@ priv fn Printer.item(mut p: Printer, a: Ast, it: Item) {
             }
             p.depth -= 1
         }
-        .Data { name, linear_, params, variants, deriving_ } => {
-            p.head(if linear_ { "linear data" } else { "data" }, name, params)
+        .Data { name, linear_, params, asked, variants, deriving_ } => {
+            p.head(a, if linear_ { "linear data" } else { "data" }, name, params, asked)
             p.data(a, it, variants, deriving_)
         }
         .Const { name, ty, value } => {
@@ -84,17 +87,17 @@ priv fn Printer.item(mut p: Printer, a: Ast, it: Item) {
             p.body(a, value, true)
         }
         .Newtype { name, params, base, .. } => {
-            p.head("newtype", name, params)
+            p.head(a, "newtype", name, params, Asked {})
             p.put(" = ")
             p.plain(a, base)
         }
         .Def { sig, body, .. } => p.def_(a, sig, .Some(body)),
-        .Trait { name, params, members } => {
-            p.head("trait", name, params)
+        .Trait { name, params, asked, members } => {
+            p.head(a, "trait", name, params, asked)
             p.members(a, members, it.span.hi)
         }
-        .Impl { trait_, for_, forall_, given_, linear_vars, members } => {
-            p.put("impl ")
+        .Impl { derived, trait_, for_, forall_, given_, linear_vars, members } => {
+            p.put(if derived { "deriving " } else { "impl " })
             p.plain(a, trait_)
             p.put(" for ")
             p.plain(a, for_)
@@ -104,46 +107,71 @@ priv fn Printer.item(mut p: Printer, a: Ast, it: Item) {
             p.depth -= 1
             p.members(a, members, it.span.hi)
         }
-        .Service { name, shareable, extern_, fallback, members } => {
+        .Service { name, shareable, extern_, fallback, members, deriving_ } => {
             p.put("${if shareable { "shareable " } else { "" }}${if extern_ { "extern " } else { "" }}service ${name.text}")
             if fallback is .Some(t) {
                 p.put(" default ")
                 p.plain(a, t)
             }
             p.members(a, members, it.span.hi)
+            p.depth += 1
+            p.clauses(a, "deriving", deriving_)
+            p.depth -= 1
         }
-        .Layer { name, params, provides, needs_, fails_, steps, members } => {
+        .Layer { name, params, provides, needs_, fails_, steps, members, rest } => {
             p.put("layer ${name.text}")
             if !params.is_empty() { p.params(a, params) }
             p.types(a, " provides ", provides, "")
             p.depth += 1
             p.clauses(a, "needs", needs_)
             p.clauses(a, "fails", fails_)
-            p.opening = true
-            for s in steps {
-                p.begin(a.exprs[s.raw].span.lo)
-                p.step(a, s)
-                p.trailing(a.exprs[s.raw].span.hi)
-            }
             p.depth -= 1
-            p.functions(a, members, steps.is_empty(), it.span.hi)
+            p.functions(a, members, steps, it.span.hi)
+            if rest {
+                p.depth += 1
+                p.line()
+                p.put("..")
+                p.depth -= 1
+            }
         }
-        .Bundle { name, layers } => {
-            p.put("bundle ${name.text} = ")
+        .Bundle { name, layer_, layers } => {
+            p.put("${if layer_ { "layer" } else { "bundle" }} ${name.text} = ")
+            let before = p.text.len()
             p.types(a, "", layers, "")
+            if p.width() > WIDTH || p.has_note(it.span) {
+                p.text = p.text[0..before].trim_end().clone()
+                p.depth += 1
+                p.opening = true
+                for i in 0..layers.len() {
+                    p.begin(a.types[layers[i].raw].span.lo)
+                    p.ty(a, layers[i])
+                    if i + 1 < layers.len() { p.put(",") }
+                    p.trailing(a.types[layers[i].raw].span.hi)
+                }
+                p.flush(it.span.hi)
+                p.depth -= 1
+            }
         }
-        .Test { title, body } => {
-            p.put("test ${title} =")
+        .Test { title, params, body } => {
+            p.put("test ${title} ")
+            if !params.is_empty() {
+                p.params(a, params)
+                p.put(" ")
+            }
+            p.put("=")
             p.body(a, body, true)
         }
     }
 }
 
-priv fn Printer.head(mut p: Printer, word: str, name: Name, params: Vec<str>) {
+priv fn Printer.head(mut p: Printer, a: Ast, word: str, name: Name, params: Vec<str>, asked: Asked) {
     p.put("${word} ${name.text}")
     for x in params {
         p.put(" ${x}")
     }
+    p.depth += 1
+    p.given_lines(a, asked.given_, asked.linear_vars)
+    p.depth -= 1
 }
 
 /// How far a field goes on after its name, up to the end of its line.
@@ -165,7 +193,7 @@ priv fn Printer.field(mut p: Printer, a: Ast, f: FieldDecl) {
 /// The variants, on one line when they are only names.
 priv fn Printer.data(mut p: Printer, a: Ast, it: Item, variants: Vec<VariantDecl>, deriving_: Vec<TypeId>) {
     let names = [ v.name.text.clone() for v in variants ]
-    let bare = variants.r#all({ v => (v.shape is .Bare) && v.attrs.is_empty() })
+    let bare = variants.r#all({ v => (v.shape is .Bare) && v.attrs.is_empty() && !v.private }) && !p.text[line_start(p.text, p.text.len())..p.text.len()].starts_with("  ")
     let before = p.text.len()
     if bare && !p.has_note(it.span) {
         p.put(" = ${std.text.join(names, " | ")}")
@@ -180,6 +208,7 @@ priv fn Printer.data(mut p: Printer, a: Ast, it: Item, variants: Vec<VariantDecl
         p.begin(v.name.span.lo)
         p.put(if i == 0 { "= " } else { "| " })
         p.attrs(a, v.attrs)
+        if v.private { p.put("priv ") }
         p.put(v.name.text)
         match v.shape {
             .Bare => (),
@@ -205,16 +234,27 @@ priv fn Printer.data(mut p: Printer, a: Ast, it: Item, variants: Vec<VariantDecl
 }
 
 priv fn Printer.members(mut p: Printer, a: Ast, members: Vec<Member>, hi: u64) {
-    p.functions(a, members, true, hi)
+    p.functions(a, members, [], hi)
 }
 
-/// The functions of a group that ends at `hi`. `first` says that nothing is in it yet.
-priv fn Printer.functions(mut p: Printer, a: Ast, members: Vec<Member>, first: bool, hi: u64) {
+/// The functions of a group that ends at `hi`, and a layer's `steps` between them.
+priv fn Printer.functions(mut p: Printer, a: Ast, members: Vec<Member>, steps: Vec<LayerStep>, hi: u64) {
     p.depth += 1
-    p.opening = first
-    for m in members {
-        p.begin(line_start(p.src, m.sig.name.span.lo))
+    p.opening = true
+    for i in 0..(members.len() + 1) {
+        for s in steps {
+            if s.after != i { continue }
+            p.begin(a.exprs[s.step.raw].span.lo)
+            p.step(a, s.step)
+            p.trailing(a.exprs[s.step.raw].span.hi)
+        }
+        if i == members.len() { break }
+        let m = members[i]
+        let name = m.sig.name.span.lo
+        let line = line_start(p.src, name)
+        p.begin(if (p.src[line..name].contains(";") || p.src[line..name].contains("{")) { name } else { line })
         p.attrs_above(a, m.attrs)
+        if m.private { p.put("priv ") }
         p.def_(a, m.sig, m.body)
         if m.body is .Some(b) { p.trailing(a.exprs[b.raw].span.hi) }
     }
@@ -229,6 +269,7 @@ priv fn Printer.def_(mut p: Printer, a: Ast, sig: Signature, body: Option<ExprId
         p.put(" -> ")
         p.plain(a, t)
     }
+    p.from_(sig.from_)
     p.depth += 1
     let before = p.text.len()
     p.forall(sig.forall_)
@@ -245,6 +286,7 @@ priv fn Printer.def_(mut p: Printer, a: Ast, sig: Signature, body: Option<ExprId
         p.put("ensures ")
         p.step(a, x)
     }
+    p.clauses(a, "deriving", sig.deriving_)
     let clauses = p.text.len() > before
     p.depth -= 1
     let .Some(b) = body else { return }
@@ -302,13 +344,13 @@ priv fn Printer.params_with(mut p: Printer, a: Ast, params: Vec<Param>, gap: str
         if i > 0 { p.put(if gap.is_empty() { ", " } else { "," }) }
         p.put(gap)
         let end = i + 1
-        while end < params.len() && (params[i].default is .None) && (params[end].default is .None) && params[i].attrs.is_empty() && params[end].attrs.is_empty() && p.type_text(a, params[end].ty) == ty {
+        while end < params.len() && !params[i].variadic && !params[end].variadic && (params[i].default is .None) && (params[end].default is .None) && params[i].attrs.is_empty() && params[end].attrs.is_empty() && p.type_text(a, params[end].ty) == ty {
             end += 1
         }
         for k in i..end {
             if k > i { p.put(", ") }
             p.attrs(a, params[k].attrs)
-            p.put("${access_word(params[k].access)}${params[k].name.text}")
+            p.put("${if params[k].variadic { "..." } else { "" }}${access_word(params[k].access)}${params[k].name.text}")
         }
         p.put(" : ${ty}")
         if params[i].default is .Some(d) {
@@ -323,7 +365,7 @@ priv fn Printer.params_with(mut p: Printer, a: Ast, params: Vec<Param>, gap: str
 
 priv fn Printer.param(mut p: Printer, a: Ast, x: Param) {
     p.attrs(a, x.attrs)
-    p.put("${access_word(x.access)}${x.name.text} : ")
+    p.put("${if x.variadic { "..." } else { "" }}${access_word(x.access)}${x.name.text} : ")
     p.ty(a, x.ty)
     if x.default is .Some(d) {
         p.put(" = ")

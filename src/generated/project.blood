@@ -142,8 +142,8 @@ pub struct Draft {
     pub errors: Vec<Diag>
     /// The names of definitions that aren't in the Blood at all.
     pub lost: Vec<str>
-    /// Whether something stands in for code in it.
-    pub gaps: bool
+    /// The modules in it where something stands in for code.
+    pub gaps: Vec<str>
     /// Its module, and where each definition is in the source.
     pub home: str
     pub items: Vec<Span>

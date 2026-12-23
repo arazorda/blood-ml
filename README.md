@@ -51,7 +51,7 @@ pub def total(prices : Vec u64, off : Percent) -> u64 =
     def cut(price : u64) -> u64 = discount(price, off)
 ```
 
-This is v0.7, and blood-ml is written in itself: see [src](src). The syntax, what comes later and why are in [FUTURE.md](FUTURE.md); what to watch out for is in [LIMITS.md](LIMITS.md).
+This is v0.8, and blood-ml is written in itself: see [src](src). The syntax, what comes later and why are in [FUTURE.md](FUTURE.md); what to watch out for is in [LIMITS.md](LIMITS.md).
 
 ## Use it
 
@@ -73,7 +73,7 @@ blood-ml convert a.blood     # writes a.mbl; --replace also deletes a.blood
 
 The Blood goes to `src/generated/`, or to `generated/` when the package has no `src`. blood-ml only replaces or deletes files there that it wrote itself. `.mbl` and `.blood` files can share a package and a module, so anything blood-ml lacks can go in a `.blood` file beside it.
 
-`convert` turns Blood you already have into blood-ml, comments and line breaks included. It translates its result back, and only writes a file that means exactly the same. What blood-ml has no words for yet it refuses, and says where. It can take four in five files of Blood's own library and apps.
+`convert` turns Blood you already have into blood-ml, comments and line breaks included. It translates its result back, and only writes a file that means exactly the same. What blood-ml has no words for it refuses, and says where. Of the 5,577 files that make up Blood (its compiler, library, packages and apps) it takes 5,570.
 
 ## In your editor
 
@@ -98,7 +98,7 @@ Your files are never touched while you type: unsaved text is checked in a copy u
 * **Plain parameters are borrows.** `def id(x : a) -> a = x` is refused, because `x` still belongs to the caller. Write `def id(move x : a) -> a = x` to take it over, `mut x` to change it, or return `x.clone()`.
 * **Calls have no space: `f(a, b)`.** `f a` works for one simple argument. There is no currying.
 * **A loop's name must be the last thing a step does.** `go(i + 1)` goes round again; any other last value ends the loop. `1 + go(i)` is an error.
-* **Lambdas only go straight into a call.** Blood can't store one in a value yet.
+* **A lambda that is kept can't use what is around it.** `let f : fn u64 -> u64 = \x -> x + 1` works, but `\x -> x + n` only goes straight into a call.
 
 [LIMITS.md](LIMITS.md) has the full list, with what to do instead.
 

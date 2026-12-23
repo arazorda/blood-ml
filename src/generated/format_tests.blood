@@ -82,3 +82,10 @@ test "attributes stay on top of their definition" {
     assert tidy(kept) == kept
     assert tidy("def a() = 1\n@inline\n\ndef b() =\n  g @u64(1)\n") == "def a() = 1\n\n@inline\ndef b() =\n  g @u64(1)\n"
 }
+
+test "lists that aren't a call's stand apart from the word before" {
+    assert tidy("def f(b : B,...  xs:u32)->T from( a,b )=quote  $$x+$$( g(y) ).$$n(..$$zs,1)\n") == "def f(b : B, ...xs : u32) -> T from (a, b) = quote $$x + $$(g(y)).$$n(..$$zs, 1)\n"
+    assert (tidy("def g(h:fn(a,b)->c)=.{ x=1 }\n") == "def g(h : fn (a, b) -> c) = .{ x = 1 }\n")
+    assert tidy("test \"x\"(a:u64)=sql\"a\"\n") == "test \"x\" (a : u64) = sql\"a\"\n"
+    assert tidy("def f() = from(1)\n") == "def f() = from(1)\n"
+}

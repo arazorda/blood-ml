@@ -40,9 +40,12 @@ pub def mirror(p : Project, folder : str, drafts : Vec Draft)
   for d in drafts
     -- Without its `module` line there is nowhere to put it.
     if d.home.is_empty() then continue
-    let fill = d.gaps and not filled.contains(d.home)
-    if fill then filled.push(d.home.clone())
-    put(folder, d.made.to_, if fill then "${d.made.text}$GAP_DEF" else d.made.text, mut kept)?
+    let text = d.made.text.clone()
+    for home in d.gaps
+      if filled.contains(home) then continue
+      filled.push(home.clone())
+      text.push("\nnamespace ${escaped_path(home)}\n$GAP_DEF")
+    put(folder, d.made.to_, text, mut kept)?
   -- A package that moved would otherwise be there twice.
   for old in all_files(folder, "")?
     if not kept.contains(old) then Fs.remove("$folder/$old")?

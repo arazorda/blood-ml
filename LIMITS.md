@@ -32,7 +32,8 @@ These hold in hand-written `.blood` files too.
 | What happens | Do this |
 |---|---|
 | There is no currying: `add(1)` is an error. | `\x -> add(1, x)`. |
-| A lambda can't be stored in a name or a record. | Pass it straight to a call. |
+| A lambda can only be kept, in a name or a record, where its type is a `fn`, and then it can't use the names around it. | Pass it straight to a call, or hand it what it needs as an input. |
+| A function kept in a record can't be called there: `rule.holds(3)` looks for a method, and `(rule.holds)(3)` is refused too. | `let holds = rule.holds`, then `holds(3)`. |
 | A callback's type can't say `needs`. | Pass a lambda; it may use the services around it when the function it goes to is `@inline`, as `ui.app.run` is. |
 | There is one variable for errors, so `fails e` and `fails d` can't meet in one signature, and `e` can't also be a type there. | Use one letter for errors only. |
 | A method in one file is only found from another when the method and its type are both `pub`. The error says "no method". | Make both `pub`. |
@@ -52,6 +53,8 @@ These hold in hand-written `.blood` files too.
 | A layer's state can only be a plain value or one call to a `def`. Even `k + 1` is refused, and so is a service call. | Put the work in a `def` and call that. |
 | A layer's values can't have defaults, and its state needs written types. | Make a second layer; write `let count : u64 = ..`. |
 | A `bundle` can't hold layers that take values. | Name those in `provide`. |
+| The `..` of a layer doesn't pass on the service's `priv` functions: "layer is missing required op". | Write those out: `def zone() -> str = Clock.zone()`. |
+| A layer that needs the service it provides can't stand beside the one it uses in a single `provide`. | One inside the other: `provide Clock.Fixed`, then `provide Clock.Late` below it. |
 
 ### Concurrency
 
@@ -84,11 +87,15 @@ These hold in hand-written `.blood` files too.
 | Newtypes are only built and matched like functions when they come from `.mbl` files of the same package or workspace. | Elsewhere: `OrderId { raw = 5 }`. |
 | `xs.map(OrderId)` only works where the input is lent and is a simple value. | `\(move x) -> OrderId(move x)`, or `\x -> OrderId(x.clone())`. |
 | `id is OrderId(n)` is refused because it always matches; `is (OrderId(1) \| OrderId(2))` is refused too. | `.raw` or `case`; `is OrderId(1 \| 2)`. |
-| `all`, `race`, `race_ok`, `scope`, `fork` and `with_timeout` are keywords, though Blood lets you use them as names. | Rename on import: `import a.b (all as every)`. After a dot they are fine: `xs.all(f)`, `P { scope = s }`. |
+| `all`, `race`, `race_ok`, `scope`, `fork`, `with_timeout` and `quote` are keywords, though Blood lets you use them as names. | Rename on import: `import a.b (all as every)`. After a dot they are fine: `xs.all(f)`, `P { scope = s }`. |
 | Types for a call go after the whole name: `Option.None @u64`, not `Option @u64.None`. | Blood takes them in either place. |
 | Several steps can't stand inside a line, as in Blood's `f({ let a = 1; a })`. | Name the value with `let`. |
 | A type variable with a longer name has to be declared, or it counts as a type that doesn't exist. | `forall elem` under the signature or the `impl` line. In `record Pair left right` the head declares them. |
-| There is no `quote`, `open` or proof, and no way to say what a callback may keep (Blood's `from`), to spread a layer (`..`), to leave out a record's name (`.{ .. }`), or to give a test inputs. | Write it in a `.blood` file beside; see [FUTURE.md](FUTURE.md). |
+| There are no proofs, and no `dyn` types or numbers as type variables. | See [FUTURE.md](FUTURE.md). |
+| A `quote` builds with a `std.meta.Builder`, which has to be called `b`. | Take `mut b : Builder`, or start with `let b = std.meta.builder(s)`. |
+| A `quote` can't call a `where` helper. | Make the helper a `def` of its own. |
+| A `case` or `if` with steps can't go in a string's `${..}`. | Name the value with `let` first. |
+| `from nothing` says that a result borrows nothing, so with it no parameter can be called `nothing`. | Give it another name. |
 | `do` is only for steps where one value goes, as in `f(do ..)`, or for a scope of its own. After `=`, `then` and `->` it is refused. | Leave it out there. |
 
 ### Errors
@@ -110,7 +117,9 @@ These hold in hand-written `.blood` files too.
 * One thing blood-ml can't write stops the whole file, and only the first is reported. Fix it in the Blood, or move that definition to a file of its own.
 * In a type others can't see, fields lose their `pub`, which makes no difference.
 * Names that are keywords in blood-ml get a `_`, but not those of functions and types. Rename these first.
-* It reads older Blood too, such as `|x| x + 1` closures, but not a file with two namespaces.
+* It reads older Blood too, such as `|x| x + 1` closures, but not a file without a `namespace`.
+* A `match` or a block inside a string is refused. Give it a name in the Blood first.
+* When `package.blood` lists its files in `batches`, those paths have to follow: a converted `pkg/tea/core/*.blood` is now `pkg/tea/generated/core/*.blood`. Until then Blood says that they "matched no files".
 
 ### In the editor
 

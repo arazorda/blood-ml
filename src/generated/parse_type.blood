@@ -2,7 +2,7 @@
 namespace blood_ml
 
 /// Words that end a type written on one line, because they start the next clause.
-priv const CLAUSES: [str; 11] = ["forall", "provides", "needs", "fails", "given", "allows", "requires", "ensures", "deriving", "where", "as"]
+priv const CLAUSES: [str; 12] = ["forall", "from", "provides", "needs", "fails", "given", "allows", "requires", "ensures", "deriving", "where", "as"]
 
 pub fn is_clause(word: str) -> bool {
     for c in CLAUSES {
@@ -30,6 +30,20 @@ pub fn is_type_var(name: str) -> bool {
 /// A type where a function type may stand bare: `f : a -> b fails e`.
 pub fn Parser.full_type(mut p: Parser) -> TypeId fails { Diag } {
     let lo = p.here().span.lo
+    if p.at("fn") {
+        let word = p.take()
+        let ty = p.full_type()?
+        if (!(p.ast.types[ty.raw].kind is .Fn { plain: false, .. }) || p.ast.types[ty.raw].span.hi != p.last_end()) {
+            fail bad(word.span, "`fn` begins the type of a function", "write `fn u64 -> str`, or `fn (a, b) -> c`")
+        }
+        let kind = p.ast.types[ty.raw].kind.clone()
+        if ((move kind) is .Fn { params, ret, from_, fails: errors, .. }) {
+            if !errors.is_empty() {
+                fail bad(p.ast.types[errors[0].raw].span, "a function that is kept can't fail", "let it give a `Result`")
+            }
+            return p.ast.ty(p.span_from(lo), .Fn { plain: true, params, ret, from_, fails: errors })
+        }
+    }
     let mark = p.pos
     if p.at("(") || p.at("mut") || p.at("move") {
         let inputs: Vec<FnInput> = []
@@ -58,13 +72,29 @@ priv fn Parser.fn_rest(mut p: Parser, lo: u64, move params: Vec<FnInput>) -> Typ
     if p.at("->") {
         fail bad(p.here().span, "Blood functions aren't curried", "group the inputs: `(a, b) -> c`")
     }
+    let from_ = p.from_()?
     let fails_: Vec<TypeId> = []
     if p.at("needs") {
-        fail bad(p.here().span, "a callback already uses the effects of whoever passes it", "delete this `needs`")
+        fail bad(p.here().span, "a function type has no `needs`", "delete it: a callback uses the effects of whoever passes it")
     }
     if p.eat("fails") { fails_.push(p.plain_type()?) }
     let span = p.span_from(lo)
-    p.ast.ty(span, .Fn { params, ret, fails: fails_ })
+    p.ast.ty(span, .Fn { plain: false, params, ret, from_, fails: fails_ })
+}
+
+/// `from xs`, `from (a, b)` or `from nothing`, after a result type.
+pub fn Parser.from_(mut p: Parser) -> Option<Vec<Name>> fails { Diag } {
+    if !p.eat("from") { return .None }
+    if p.eat("(") {
+        let names = p.listed(")", { mut p => p.name("a parameter")? })?
+        if names.is_empty() { fail bad(p.toks[p.pos - 1].span, "`from` needs a name", "write `from nothing` for a result that borrows nothing") }
+        return .Some(names)
+    }
+    if p.at("nothing") {
+        let _ = p.take()
+        return .Some([])
+    };
+    .Some([p.name("a parameter or `nothing`")?])
 }
 
 pub fn Parser.access(mut p: Parser) -> Access {
@@ -80,6 +110,7 @@ pub fn Parser.plain_type(mut p: Parser) -> TypeId fails { Diag } {
         let span = p.span_from(lo)
         return p.ast.ty(span, .View { elem })
     }
+    if p.at("fn") { fail bad(p.here().span, "a function type needs brackets here", "write `(fn a -> b)`") }
     if !p.at_kind(.Word) { return p.type_atom()? }
     let head = p.path("a type")?
     if p.at_tight("<") {
@@ -96,7 +127,7 @@ pub fn Parser.plain_type(mut p: Parser) -> TypeId fails { Diag } {
 priv fn Parser.at_type_atom(p: Parser) -> bool {
     if !p.visible() || p.here().line_start { return false }
     if p.here().kind == .Word { return !is_clause(p.here_text()) && !is_reserved(p.here_text()) }
-    p.at("(") || p.at("[") || p.at_kind(.Number)
+    p.at("(") || p.at("[") || p.at("$$") || p.at_kind(.Number)
 }
 
 pub fn Parser.type_atom(mut p: Parser) -> TypeId fails { Diag } {
@@ -133,6 +164,10 @@ pub fn Parser.type_atom(mut p: Parser) -> TypeId fails { Diag } {
             .None => p.ast.ty(span, .Slice { elem }),
         }
     }
+    if p.at("$$") {
+        let value = p.splice()?
+        return p.ast.ty(p.span_from(lo), .Splice { value })
+    }
     if p.at("<") {
         fail bad(p.here().span, "types take their arguments side by side", "write `Vec a`, not `Vec<a>`")
     }
@@ -168,6 +203,7 @@ pub fn starts_upper(name: str) -> bool {
 pub fn Parser.pattern_one(mut p: Parser) -> PatId fails { Diag } {
     let t = p.here()
     let lo = t.span.lo
+    if p.at("$$") { return p.pattern_splice(lo)? }
     if p.at("_") {
         let _ = p.take()
         return p.ast.pat(t.span, .Wild)
@@ -204,23 +240,7 @@ pub fn Parser.pattern_one(mut p: Parser) -> PatId fails { Diag } {
         }
     }
     if (p.at("{") && !p.here().line_start) {
-        let _ = p.take()
-        let rest = false
-        let fields: Vec<PatField> = []
-        let saved = p.limit
-        p.limit = 0
-        while !p.at("}") {
-            if p.eat("..") {
-                rest = true
-                break
-            }
-            let name = p.field_name()?
-            let pat: Option<PatId> = if p.eat("=") { .Some(p.pattern()?) } else { .None }
-            fields.push(PatField { name, pat })
-            if !p.eat(",") { break }
-        }
-        let _ = p.expect("}")?
-        p.limit = saved
+        let (fields, rest) = p.pattern_fields()?
         let span = p.span_from(lo)
         return p.ast.pat(span, .Record { path, fields, rest })
     }
@@ -236,6 +256,47 @@ pub fn Parser.pattern_one(mut p: Parser) -> PatId fails { Diag } {
     p.ast.pat(span, .Variant { path, items })
 }
 
+/// `{ at, by = who, .. }` in a pattern.
+priv fn Parser.pattern_fields(mut p: Parser) -> (Vec<PatField>, bool) fails { Diag } {
+    let _ = p.expect("{")?
+    let rest = false
+    let fields: Vec<PatField> = []
+    let saved = p.limit
+    p.limit = 0
+    while !p.at("}") {
+        if p.eat("..") {
+            rest = true
+            break
+        }
+        let name = p.field_name()?
+        let pat: Option<PatId> = if p.eat("=") { .Some(p.pattern()?) } else { .None }
+        fields.push(PatField { name, pat })
+        if !p.eat(",") { break }
+    }
+    let _ = p.expect("}")?
+    p.limit = saved;
+    (fields, rest)
+}
+
+/// `$pat`, `$owner.$variant` or `$owner.Open { x, .. }`, in a `quote`.
+priv fn Parser.pattern_splice(mut p: Parser, lo: u64) -> PatId fails { Diag } {
+    let owner = p.splice()?
+    let variant: Option<ExprId> = .None
+    let name = ""
+    if p.at_tight(".") {
+        let _ = p.take()
+        if p.at_tight("$$") { variant = .Some(p.splice()?) } else { name = p.foreign_name("a variant")?.text }
+    }
+    let fields: Option<Vec<PatField>> = .None
+    let rest = false
+    if (p.at("{") && !p.here().line_start) {
+        let (found, more) = p.pattern_fields()?
+        fields = .Some(found)
+        rest = more
+    } else if (variant is .None) && name.is_empty() { return p.ast.pat(p.span_from(lo), .Splice { value: owner }) }
+    p.ast.pat(p.span_from(lo), .Spliced { owner, variant, name, fields, rest })
+}
+
 /// Whether `.Some` is followed by its one payload, side by side: `.Some x`.
 priv fn Parser.at_pattern_atom(p: Parser) -> bool {
     if !p.visible() || p.here().line_start { return false }
@@ -245,7 +306,7 @@ priv fn Parser.at_pattern_atom(p: Parser) -> bool {
             !is_reserved(w) || w == "true" || w == "false"
         }
         .Number | .Char | .Text => true,
-        .Op => p.at(".") && p.toks[p.pos + 1].kind == .Word,
+        .Op => p.at(".") && p.toks[p.pos + 1].kind == .Word || p.at("$$"),
         .Bad | .End => false,
     }
 }

@@ -143,6 +143,7 @@ priv fn convert_files(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } 
     }
     let made: Vec<(str, str)> = []
     let failed = false
+    let (root, names) = ("", Names {})
     for path in files {
         let to = "${path[0..(path.len() - 6)]}.mbl"
         if std.sys.Fs.exists(to)? {
@@ -152,9 +153,17 @@ priv fn convert_files(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } 
         }
         let src = std.sys.Fs.read_text(path)?
         let folder = if path.contains("/") { path[0..(path.rfind("/") ?? 0)].clone() } else { "." }
-        let names = match find_project(folder)? {
-            .Some(p) => package_names(p)?,
-            .None => Names {},
+        match find_project(folder)? {
+            .Some(p) => {
+                if p.root != root {
+                    names = package_names(p)?
+                    root = p.root.clone()
+                }
+            }
+            .None => {
+                names = Names {}
+                root = ""
+            }
         }
         match convert(src, names) {
             .Ok(out) => made.push((to, out)),

@@ -75,7 +75,10 @@ pub enum TypeKind {
     Slice { elem: TypeId }
     Array { elem: TypeId, len: str }
     View { elem: TypeId }
-    Fn { params: Vec<FnInput>, ret: TypeId, fails: Vec<TypeId> }
+    /// `from_` is what the result may borrow from. A `plain` one is written `fn a -> b`, and can be stored.
+    Fn { plain: bool, params: Vec<FnInput>, ret: TypeId, from_: Option<Vec<Name>>, fails: Vec<TypeId> }
+    /// `$(ty)` in a `quote`.
+    Splice { value: ExprId }
 }
 
 @derive(Copy)
@@ -108,7 +111,7 @@ pub enum ExprKind {
     /// `Vec.new @u64`: the types a name is used at.
     Applied { base: ExprId, types: Vec<TypeId> }
     Slice { base: ExprId, lo: Option<ExprId>, hi: Option<ExprId> }
-    /// `Line { sku = "tea", ..old }`
+    /// `Line { sku = "tea", ..old }`, or `.{ sku = "tea" }`, whose head is a `Variant` without a name.
     Construct { head: ExprId, fields: Vec<FieldInit>, rest: Option<ExprId> }
     List { items: Vec<ExprId> }
     /// `[0; 16]`
@@ -156,6 +159,18 @@ pub enum ExprKind {
     Scope { limit: Option<ExprId>, body: ExprId }
     Fork { body: ExprId }
     WithTimeout { limit: ExprId, body: ExprId }
+    /// `sql"SELECT $x"`
+    Tagged { tag: ExprId, text: ExprId }
+    /// `@intrinsic("name")`, the whole body of a `def`.
+    Marked { mark: Attr }
+    /// `quote` and the code it stands for.
+    Quote { body: ExprId }
+    /// `$x` or `$(f(x))` in a `quote`: code worked out while it is built.
+    Splice { value: ExprId }
+    /// `..$xs`: as many arguments, items, steps or fields as there are.
+    Splices { value: ExprId }
+    /// `$target.$name`
+    SpliceField { base: ExprId, name: ExprId }
     /// `rethrow`, the whole body of a `catch` arm.
     Rethrow
     /// Where a mistake was. The block it is in ends here, so what comes before it can still be checked.
@@ -220,6 +235,12 @@ pub enum PatKind {
     Variant { path: str, items: Vec<PatId> }
     /// `.Paid { at, by = who, .. }`
     Record { path: str, fields: Vec<PatField>, rest: bool }
+    /// `$pat` in a `quote`.
+    Splice { value: ExprId }
+    /// `..$arms`, in place of a case.
+    Splices { value: ExprId }
+    /// `$owner { .. }`, `$owner.Open` or `$owner.$variant { .. }`, with the variant in `name` or `variant`.
+    Spliced { owner: ExprId, variant: Option<ExprId>, name: str, fields: Option<Vec<PatField>>, rest: bool }
 }
 
 pub struct PatField {
@@ -236,22 +257,40 @@ pub struct Item {
 }
 
 pub enum ItemKind {
+    /// Everything below it belongs to the module `name`.
+    Section { name: Name, imports: Vec<Import> }
     Refined { name: Name, base: TypeId, rule: ExprId }
-    Record { name: Name, linear_: bool, params: Vec<str>, fields: Vec<FieldDecl>, deriving_: Vec<TypeId> }
-    Data { name: Name, linear_: bool, params: Vec<str>, variants: Vec<VariantDecl>, deriving_: Vec<TypeId> }
+    Record { name: Name, linear_: bool, params: Vec<str>, asked: Asked, fields: Vec<FieldDecl>, deriving_: Vec<TypeId> }
+    Data { name: Name, linear_: bool, params: Vec<str>, asked: Asked, variants: Vec<VariantDecl>, deriving_: Vec<TypeId> }
     Const { name: Name, ty: TypeId, value: ExprId }
     /// `newtype OrderId = u64`: a record whose one field is `raw`.
     Newtype { name: Name, params: Vec<str>, base: TypeId, deriving_: Vec<TypeId> }
     /// `helpers` are the definitions under `where`.
     Def { sig: Signature, body: ExprId, helpers: Vec<Member> }
-    Trait { name: Name, params: Vec<str>, members: Vec<Member> }
-    Impl { trait_: TypeId, for_: TypeId, forall_: Vec<str>, given_: Vec<Given>, linear_vars: Vec<str>, members: Vec<Member> }
+    Trait { name: Name, params: Vec<str>, asked: Asked, members: Vec<Member> }
+    /// One that is `derived` is `deriving Eq for Line`, and holds nothing.
+    Impl { derived: bool, trait_: TypeId, for_: TypeId, forall_: Vec<str>, given_: Vec<Given>, linear_vars: Vec<str>, members: Vec<Member> }
     /// An `extern_` one is C code, and its functions give the names of symbols.
-    Service { name: Name, shareable: bool, extern_: bool, fallback: Option<TypeId>, members: Vec<Member> }
-    /// `steps` build the layer's state: `let`, `defer` and `errdefer`, in order.
-    Layer { name: Name, params: Vec<Param>, provides: Vec<TypeId>, needs_: Vec<TypeId>, fails_: Vec<TypeId>, steps: Vec<ExprId>, members: Vec<Member> }
-    Bundle { name: Name, layers: Vec<TypeId> }
-    Test { title: str, body: ExprId }
+    Service { name: Name, shareable: bool, extern_: bool, fallback: Option<TypeId>, members: Vec<Member>, deriving_: Vec<TypeId> }
+    /// `steps` build the layer's state: `let`, `defer` and `errdefer`, in order. One with a `rest` passes
+    /// everything else on to the layer around it.
+    Layer { name: Name, params: Vec<Param>, provides: Vec<TypeId>, needs_: Vec<TypeId>, fails_: Vec<TypeId>, steps: Vec<LayerStep>, members: Vec<Member>, rest: bool }
+    /// `bundle Testing = A, B`, or `layer Host = A, B`.
+    Bundle { name: Name, layer_: bool, layers: Vec<TypeId> }
+    Test { title: str, params: Vec<Param>, body: ExprId }
+}
+
+/// A step of a layer, and how many of its functions are above it.
+@derive(Copy)
+pub struct LayerStep {
+    pub step: ExprId
+    pub after: u64
+}
+
+/// What a type or trait asks of its variables: `given Ord a` and `allows linear b`.
+pub struct Asked {
+    pub given_: Vec<Given> = []
+    pub linear_vars: Vec<str> = []
 }
 
 pub struct FieldDecl {
@@ -266,6 +305,7 @@ pub struct FieldDecl {
 pub struct VariantDecl {
     pub docs: Vec<str>
     pub attrs: Vec<Attr> = []
+    pub private: bool = false
     pub name: Name
     pub shape: VariantShape
 }
@@ -278,6 +318,8 @@ pub enum VariantShape {
 
 pub struct Param {
     pub attrs: Vec<Attr> = []
+    /// `...n : u32`: from here on, the arguments of a C function that takes any number.
+    pub variadic: bool = false
     pub name: Name
     pub access: Access
     pub ty: TypeId
@@ -294,6 +336,7 @@ pub struct Given {
 pub struct Member {
     pub docs: Vec<str>
     pub attrs: Vec<Attr> = []
+    pub private: bool = false
     pub sig: Signature
     pub body: Option<ExprId>
     pub helpers: Vec<Member>
@@ -303,6 +346,10 @@ pub struct Signature {
     pub name: Name
     pub params: Vec<Param>
     pub ret: Option<TypeId>
+    /// What the result may borrow from: `from xs`, or `[]` for `from nothing`.
+    pub from_: Option<Vec<Name>> = .None
+    /// `deriving Route`, which writes something from the function.
+    pub deriving_: Vec<TypeId> = []
     /// Type variables it names itself, such as `forall key val`, in the order a call gives them.
     pub forall_: Vec<str> = []
     /// For a `where` helper, those of the `def` above it.

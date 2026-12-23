@@ -38,9 +38,13 @@ pub fn mirror(p: Project, folder: str, drafts: Vec<Draft>) needs { std.sys.Fs, s
     let filled: Vec<str> = []
     for d in drafts {
         if d.home.is_empty() { continue }
-        let fill = d.gaps && !filled.contains(d.home)
-        if fill { filled.push(d.home.clone()) }
-        put(folder, d.made.to_, if fill { "${d.made.text}${GAP_DEF}" } else { d.made.text }, mut kept)?
+        let text = d.made.text.clone()
+        for home in d.gaps {
+            if filled.contains(home) { continue }
+            filled.push(home.clone())
+            text.push("\nnamespace ${escaped_path(home)}\n${GAP_DEF}")
+        }
+        put(folder, d.made.to_, text, mut kept)?
     }
     for old in all_files(folder, "")? {
         if !kept.contains(old) { std.sys.Fs.remove("${folder}/${old}")? }

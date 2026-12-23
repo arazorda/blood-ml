@@ -1,0 +1,135 @@
+--- Every v0.8 form at least once.
+module forms.rest
+
+import std.meta (DerivePlan, ImplFn, Schema)
+
+-- ---------- What a result borrows ----------
+
+--- After `from`, what the result is a view into.
+def longer(a, b : str) -> view str from (a, b) = if a.len() < b.len() then b else a
+
+def middle(s : str) -> view str from s
+  requires s.len() >= 2 =
+  s[1..s.len() - 1]
+
+--- `from nothing`: the result stands on its own.
+def nobody() -> str from nothing = "nobody"
+
+def twice(x : u64, f : u64 -> u64 from f) -> u64 = f(f(x))
+
+-- ---------- Functions as values ----------
+
+--- `fn` is a function that can be kept, and so one that captures nothing.
+record Rule
+  name  : str
+  holds : fn u64 -> bool
+
+def broken(rules : [Rule], n : u64) -> Vec str =
+  let out : Vec str = []
+  for r in rules
+    let holds = r.holds
+    if not holds(n) then out.push(r.name.clone())
+  out
+
+-- ---------- Writing code ----------
+
+--- How many fields a type has.
+@deriver(forms.rest.derive_counted)
+trait Counted
+  def fields(x : Self) -> u64
+
+def derive_counted(s : Schema) -> DerivePlan =
+  let b = std.meta.builder(s)
+  let one = std.meta.u64_lit(mut b, 1)
+  let body = quote 0u64
+  for _ in s.fields()
+    body = quote $body + $one
+  std.meta.emit(b, [ImplFn { name = "fields", overflow = .Default, body }])
+
+record Point
+  x : u64
+  y : u64
+  deriving Counted
+
+record Pair a b
+  left  : a
+  right : b
+
+--- For a type that is written somewhere else.
+deriving Eq for Pair a b
+
+-- ---------- Services ----------
+
+shareable service Clock
+  def now() -> u64
+  def today() -> str
+  --- Only this module can ask for it.
+  priv def zone() -> str
+
+--- What a layer keeps can stand between its functions.
+layer Clock.Fixed provides Clock
+  let hour : u64 = 3600
+  def now() -> u64 = hour * hours
+  let hours : u64 = 2
+  def today() -> str = "Monday"
+  def zone() -> str = "UTC"
+
+--- `..` passes every other call on to the clock outside, apart from the `priv` ones.
+layer Clock.Late provides Clock
+  needs Clock
+  def now() -> u64 = Clock.now() + 100
+  def zone() -> str = Clock.zone()
+  ..
+
+data Seat
+  = Free
+  | priv Held { by : str }
+
+trait Labelled
+  def label(x : Self) -> str
+
+priv impl Labelled for Seat
+  def label(x : Seat) -> str =
+    case x of
+      .Free        -> "free"
+      .Held { by } -> by.clone()
+
+record Options
+  width : u64 = 80
+  tall  : bool = false
+
+def area(o : Options) -> u64 = if o.tall then o.width * 2 else o.width
+
+-- ---------- Tests ----------
+
+test "views say what they borrow" =
+  assert longer("ab", "abc") == "abc" and middle("(x)") == "x" and nobody() == "nobody"
+  assert twice(3, \x -> x + 1) == 5
+
+test "functions can be kept" =
+  let rules : Vec Rule = [
+    Rule { name = "even", holds = \x -> x % 2 == 0 },
+    Rule { name = "small", holds = \x -> x < 10 }
+  ]
+  assert broken(rules, 11) == ["even", "small"] and broken(rules, 4).is_empty()
+
+test "code that writes code" =
+  assert Counted.fields(Point { x = 1, y = 2 }) == 2
+  assert Pair { left = 1u64, right = "a" } == Pair { left = 1u64, right = "a" }
+
+test "a layer passes on what it doesn't do" =
+  provide Clock.Fixed
+    provide Clock.Late
+      assert Clock.now() == 7300 and Clock.today() == "Monday" and Clock.zone() == "UTC"
+
+test "a record named by what is wanted" =
+  assert area(.{ width = 3, tall = true }) == 6
+  assert Labelled.label(Seat.Held { by = "Ann" }) == "Ann" and Labelled.label(Seat.Free) == "free"
+
+--- Runs with many seeds.
+test "adding goes either way" (a, b : u32) =
+  assert a.to_u64() + b.to_u64() == b.to_u64() + a.to_u64()
+
+test "a string with a word before it" =
+  let user = "a b"
+  assert std.url"https://example.com/$user"? == "https://example.com/a%20b"

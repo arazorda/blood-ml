@@ -31,6 +31,10 @@
         },
         {
           "type": "SYMBOL",
+          "name": "lent"
+        },
+        {
+          "type": "SYMBOL",
           "name": "_token"
         }
       ]
@@ -247,6 +251,15 @@
               {
                 "type": "SYMBOL",
                 "name": "type"
+              },
+              {
+                "type": "ALIAS",
+                "content": {
+                  "type": "SYMBOL",
+                  "name": "keyword"
+                },
+                "named": true,
+                "value": "identifier"
               }
             ]
           },
@@ -389,9 +402,64 @@
         ]
       }
     },
+    "lent": {
+      "type": "PREC_RIGHT",
+      "value": 3,
+      "content": {
+        "type": "SEQ",
+        "members": [
+          {
+            "type": "STRING",
+            "value": "from"
+          },
+          {
+            "type": "CHOICE",
+            "members": [
+              {
+                "type": "SYMBOL",
+                "name": "identifier"
+              },
+              {
+                "type": "ALIAS",
+                "content": {
+                  "type": "SYMBOL",
+                  "name": "_apart"
+                },
+                "named": true,
+                "value": "group"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "_apart": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "STRING",
+          "value": "("
+        },
+        {
+          "type": "REPEAT",
+          "content": {
+            "type": "SYMBOL",
+            "name": "_token"
+          }
+        },
+        {
+          "type": "STRING",
+          "value": ")"
+        }
+      ]
+    },
     "contextual": {
       "type": "CHOICE",
       "members": [
+        {
+          "type": "STRING",
+          "value": "from"
+        },
         {
           "type": "STRING",
           "value": "def"
@@ -470,6 +538,10 @@
         {
           "type": "SYMBOL",
           "name": "keyword"
+        },
+        {
+          "type": "SYMBOL",
+          "name": "splice"
         },
         {
           "type": "SYMBOL",
@@ -617,8 +689,17 @@
       "type": "SEQ",
       "members": [
         {
-          "type": "STRING",
-          "value": "{"
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "STRING",
+              "value": "{"
+            },
+            {
+              "type": "STRING",
+              "value": ".{"
+            }
+          ]
         },
         {
           "type": "REPEAT",
@@ -754,6 +835,23 @@
                     }
                   ]
                 }
+              },
+              {
+                "type": "SYMBOL",
+                "name": "splice"
+              },
+              {
+                "type": "SEQ",
+                "members": [
+                  {
+                    "type": "STRING",
+                    "value": "$"
+                  },
+                  {
+                    "type": "SYMBOL",
+                    "name": "group"
+                  }
+                ]
               }
             ]
           }
@@ -987,8 +1085,24 @@
         {
           "type": "STRING",
           "value": "as"
+        },
+        {
+          "type": "STRING",
+          "value": "quote"
+        },
+        {
+          "type": "STRING",
+          "value": "priv"
+        },
+        {
+          "type": "STRING",
+          "value": "fn"
         }
       ]
+    },
+    "splice": {
+      "type": "PATTERN",
+      "value": "\\$[A-Za-z_][A-Za-z0-9_]*"
     },
     "boolean": {
       "type": "CHOICE",
@@ -1161,7 +1275,11 @@
           },
           {
             "type": "PATTERN",
-            "value": "r#\"([^\"]|\"[^#])*\"#"
+            "value": "r#\"([^\"]|\"+[^\"#])*\"+#"
+          },
+          {
+            "type": "PATTERN",
+            "value": "r##\"([^\"]|\"+[^\"#]|\"+#[^\"#])*\"+##"
           },
           {
             "type": "PATTERN",
@@ -1313,7 +1431,15 @@
         },
         {
           "type": "STRING",
+          "value": "..."
+        },
+        {
+          "type": "STRING",
           "value": ".."
+        },
+        {
+          "type": "STRING",
+          "value": "$"
         },
         {
           "type": "STRING",

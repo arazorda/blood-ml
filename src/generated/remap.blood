@@ -228,6 +228,9 @@ pub fn explain(m: Made, r: Refusal, span: Span) -> Diag {
         "invalid_operator" if q.len() > 0 && message.starts_with("found ") => {
             bad(span, "this operator doesn't work on `${q[0]}`", "`<` and `>` need `Ord`, which a type can derive; arithmetic only works on numbers")
         }
+        "not_built_yet" if message.starts_with("closure: ") => {
+            bad(span, "this function can't be kept", "one that is kept can only use its own inputs, and needs a `fn` type; or pass it straight to a call")
+        }
         "not_built_yet" if !message.contains("layer_step") => {
             bad(span, "Blood can't compile this yet", "Blood calls what is missing `${message}`")
         }

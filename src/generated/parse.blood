@@ -13,6 +13,8 @@ pub struct Parser {
     pub in_clause: bool = false
     /// Inside a branch on the line of its `then` or `else`, which a `|>` on a later line reaches past.
     pub in_branch: bool = false
+    /// Inside a `quote`, where `$x` stands for code.
+    pub in_quote: bool = false
     pub ast: Ast = Ast {}
     /// What is wrong so far. Parsing goes on after a mistake, to find the next.
     pub errors: Vec<Diag> = []
@@ -20,7 +22,7 @@ pub struct Parser {
     pub lost: Vec<str> = []
 }
 
-priv const RESERVED: [str; 39] = ["let", "if", "then", "else", "case", "of", "for", "in", "while", "loop", "try", "catch", "provide", "defer", "errdefer", "assert", "fail", "return", "break", "continue", "and", "or", "not", "is", "mut", "move", "where", "def", "rethrow", "true", "false", "pub", "do", "all", "race", "race_ok", "scope", "fork", "with_timeout"]
+priv const RESERVED: [str; 40] = ["let", "if", "then", "else", "case", "of", "for", "in", "while", "loop", "try", "catch", "provide", "defer", "errdefer", "assert", "fail", "return", "break", "continue", "and", "or", "not", "is", "mut", "move", "where", "def", "rethrow", "true", "false", "pub", "do", "all", "race", "race_ok", "scope", "fork", "with_timeout", "quote"]
 
 pub fn is_reserved(word: str) -> bool {
     for r in RESERVED {
@@ -163,6 +165,11 @@ pub fn Parser.foreign_name(mut p: Parser, what: str) -> Name fails { Diag } {
     Name { text, span: p.take().span }
 }
 
+/// The name of a function that is only ever called after a dot, where any word can be a name.
+pub fn Parser.member_name(mut p: Parser, what: str) -> Name fails { Diag } {
+    if p.at_kind(.Word) && is_reserved(p.here_text()) && p.next_is("(") { p.foreign_name(what)? } else { p.path(what)? }
+}
+
 /// A field to fill or take apart. Only `name = ..` can be a reserved word: alone it is also a local.
 pub fn Parser.field_name(mut p: Parser) -> Name fails { Diag } {
     if p.next_is("=") { p.foreign_name("a field")? } else { p.name("a field")? }
@@ -217,10 +224,11 @@ pub struct Mark {
     pub before: u64
     pub branch: bool
     pub clause: bool
+    pub quote_: bool
 }
 
 pub fn Parser.mark(p: Parser) -> Mark {
-    Mark { from_: p.pos, col: p.limit, before: p.errors.len(), branch: p.in_branch, clause: p.in_clause }
+    Mark { from_: p.pos, col: p.limit, before: p.errors.len(), branch: p.in_branch, clause: p.in_clause, quote_: p.in_quote }
 }
 
 /// Notes `d` and moves on to the line after the step. One mistake often leads to another in the same
@@ -230,6 +238,7 @@ pub fn Parser.recover(mut p: Parser, m: Mark, move d: Diag) {
     p.limit = m.col
     p.in_branch = m.branch
     p.in_clause = m.clause
+    p.in_quote = m.quote_
     if p.text_at(m.from_) == "def" { p.lose(m.from_) }
     p.skip_past(m.from_, m.col)
 }
@@ -324,6 +333,7 @@ pub fn parse(src: str) -> Parsed {
         p.limit = 1
         p.in_branch = false
         p.in_clause = false
+        p.in_quote = false
         let before = p.errors.len()
         let from_ = p.pos
         try {
@@ -332,13 +342,20 @@ pub fn parse(src: str) -> Parsed {
             }
             if p.at("module") {
                 let word = p.take()
-                if !name.text.is_empty() || items.len() > 0 || imports.len() > 0 {
-                    fail bad(word.span, "`module` must come first, once", "")
+                if name.text.is_empty() {
+                    if items.len() > 0 || imports.len() > 0 { fail bad(word.span, "`module` must come first", "") }
+                    name = p.path("a module name")?
+                } else {
+                    let name = p.path("a module name")?
+                    items.push(Item { docs: [], public: false, span: p.span_from(word.span.lo), kind: .Section { name, imports: [] } })
                 }
-                name = p.path("a module name")?
             } else if p.at("import") {
-                if items.len() > 0 { fail bad(p.here().span, "imports go above the first definition", "") }
-                parse_import(mut p, mut imports)?
+                if items.is_empty() { parse_import(mut p, mut imports)? } else if (items[items.len() - 1].kind is .Section { name, imports: above }) {
+                    let more = above.clone()
+                    let name = Name { text: name.text.clone(), span: name.span }
+                    parse_import(mut p, mut more)?
+                    items[items.len() - 1].kind = .Section { name, imports: more }
+                } else { fail bad(p.here().span, "imports go above the first definition", "") }
             } else {
                 items.push(parse_item(mut p)?)
             }

@@ -23,14 +23,14 @@ pub record Lexed
   pub docs   : Vec DocLine
   pub errors : Vec Diag
 
-const OPS3 : [str; 3] = ["..=", "<<=", ">>="]
+const OPS3 : [str; 4] = ["...", "..=", "<<=", ">>="]
 
 const OPS2 : [str; 20] = [
   "->", "|>", "??", "==", "!=", "<=", ">=", "+=", "-=", "*=", "/=", "%=", "..", "<<", ">>", "&&", "||",
   "&=", "|=", "^="
 ]
 
-const OPS1 : str = "()[]{},:=.?+-*/%<>|&^~\\!;@"
+const OPS1 : str = "()[]{},:=.?+-*/%<>|&^~\\!;@$$"
 
 pub def is_word_start(b : u8) -> bool = b >= 'a' and b <= 'z' or b >= 'A' and b <= 'Z' or b == '_'
 pub def is_digit(b : u8) -> bool = b >= '0' and b <= '9'

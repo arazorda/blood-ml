@@ -11,19 +11,19 @@ pub struct Refused {
 
 /// Every refusal in `report`. They look like
 /// `[check] rejected CODE: MESSAGE (DEFINITION) at PATH:LINE:COLUMN (expr N)`, or for what it can't compile
-/// yet, `[check] unsupported construct: WHAT (DEFINITION) at ..`.
+/// yet, `[check] unsupported construct: WHAT (DEFINITION) at ..` or `unsupported closure: WHY ..`.
 pub fn read_report(report: str) -> Vec<Refused> {
     let out: Vec<Refused> = []
     for part in report.split("\n") {
         let line = part.trim()
         if !line.starts_with("[") { continue }
-        let lead = if line.contains("] rejected ") { "] rejected " } else { "] unsupported construct: " }
+        let lead = if line.contains("] rejected ") { "] rejected " } else { "] unsupported " }
         let from_ = (line.find(lead) ?? continue) + lead.len()
         let (at, place) = last_place(line) ?? continue
         if at < from_ { continue }
         let said = without_owner(line[from_..at].trim())
         if lead != "] rejected " {
-            out.push(Refused { path: place.0.clone(), line: place.1, col: place.2, refusal: Refusal { code: "not_built_yet", message: said, hint: "" } })
+            out.push(Refused { path: place.0.clone(), line: place.1, col: place.2, refusal: Refusal { code: "not_built_yet", message: if said.starts_with("construct: ") { said[11..said.len()].clone() } else { said }, hint: "" } })
             continue
         }
         let colon = said.find(": ") ?? said.len()
