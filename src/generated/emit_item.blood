@@ -29,6 +29,7 @@ pub fn Emitter.item(mut o: Emitter, a: Ast, it: Item) {
                     }
                     o.attrs_beside(a, f.attrs)
                     o.put(if f.public { "pub " } else { "priv " })
+                    o.member_def("${o.home}.${name.text}", f.name)
                     o.field(a, f)
                 }
                 o.put("\n}")
@@ -45,6 +46,7 @@ pub fn Emitter.item(mut o: Emitter, a: Ast, it: Item) {
                 }
                 o.attrs_beside(a, v.attrs)
                 if v.private { o.put("priv ") }
+                o.member_def("${o.home}.${name.text}", v.name)
                 o.named(v.name)
                 match v.shape {
                     .Bare => (),
@@ -58,6 +60,7 @@ pub fn Emitter.item(mut o: Emitter, a: Ast, it: Item) {
                         for i in 0..fields.len() {
                             if i > 0 { o.put(", ") }
                             o.attrs_beside(a, fields[i].attrs)
+                            o.member_def("${o.home}.${name.text}.${v.name.text}", fields[i].name)
                             o.field(a, fields[i])
                         }
                         o.put(" }")

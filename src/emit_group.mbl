@@ -19,13 +19,10 @@ pub def Emitter.group(mut o : Emitter, a : Ast, it : Item) =
               "a trait's functions can't have type variables of their own, and `$v` is one",
               "give it to the trait: `trait ${name.text}${std.text.join([" $x" for x in params], "")} $v`"))
         o.check_promise(a, m.sig, "trait")
-        if m.helpers.len() > 0 then
-          o.errors.push(bad(m.sig.name.span, "a trait's functions can't have `where` helpers",
-            "make the helper a `def` of its own"))
         if m.sig.needs_.len() > 0 then
           o.errors.push(bad(a.types[m.sig.needs_[0].raw].span, "a trait's functions can't need a service",
             "make this a `service`"))
-      o.members(a, members, [], .None, Around { vars = params.clone(), given_ = asked.given_.clone(), linear_vars = asked.linear_vars.clone() }, name.text)
+      o.members(a, members, [], .None, Around { trait_name = name.text.clone(), vars = params.clone(), given_ = asked.given_.clone(), linear_vars = asked.linear_vars.clone() }, name.text)
       o.mark(lo, name.span)
     .Impl { derived, trait_, for_, forall_, given_, linear_vars, members } ->
       let vars : Vec str = []
@@ -119,6 +116,9 @@ def Emitter.members(
       first = false
     if i == members.len() then break
     let m = members[i]
+    if around.kind is .Impl(t) then
+      if a.types[t.raw].kind is .Path { .. } and not around.vars.contains(owner) then o.member_def(o.full_path(owner), m.sig.name)
+    else o.member_def("${o.home}.$owner", m.sig.name)
     o.no_deriving(a, m.sig)
     -- A blank line round anything taller than a promise.
     if not first and (m.body is .Some(_) or not m.docs.is_empty()) then o.put("\n")

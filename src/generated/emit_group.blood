@@ -20,14 +20,11 @@ pub fn Emitter.group(mut o: Emitter, a: Ast, it: Item) {
                     }
                 }
                 o.check_promise(a, m.sig, "trait")
-                if m.helpers.len() > 0 {
-                    o.errors.push(bad(m.sig.name.span, "a trait's functions can't have `where` helpers", "make the helper a `def` of its own"))
-                }
                 if m.sig.needs_.len() > 0 {
                     o.errors.push(bad(a.types[m.sig.needs_[0].raw].span, "a trait's functions can't need a service", "make this a `service`"))
                 }
             }
-            o.members(a, members, [], .None, Around { vars: params.clone(), given_: asked.given_.clone(), linear_vars: asked.linear_vars.clone() }, name.text)
+            o.members(a, members, [], .None, Around { trait_name: name.text.clone(), vars: params.clone(), given_: asked.given_.clone(), linear_vars: asked.linear_vars.clone() }, name.text)
             o.mark(lo, name.span)
         }
         .Impl { derived, trait_, for_, forall_, given_, linear_vars, members } => {
@@ -121,6 +118,9 @@ priv fn Emitter.members(mut o: Emitter, a: Ast, members: Vec<Member>, steps: Vec
         }
         if i == members.len() { break }
         let m = members[i]
+        if around.kind is .Impl(t) {
+            if ((a.types[t.raw].kind is .Path { .. }) && !around.vars.contains(owner)) { o.member_def(o.full_path(owner), m.sig.name) }
+        } else { o.member_def("${o.home}.${owner}", m.sig.name) }
         o.no_deriving(a, m.sig)
         if !first && ((m.body is .Some(_)) || !m.docs.is_empty()) { o.put("\n") }
         first = false

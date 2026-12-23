@@ -16,6 +16,7 @@ pub struct Around {
     pub given_: Vec<Given> = []
     pub linear_vars: Vec<str> = []
     pub kind: AroundKind = .Header
+    pub trait_name: str = ""
 }
 
 pub struct Helper {
@@ -180,6 +181,11 @@ priv fn Emitter.write_helpers(mut o: Emitter, a: Ast, outer: Signature, helpers:
     for v in around.linear_vars {
         parent.linear_vars.push(v.clone())
     }
+    if !around.trait_name.is_empty() {
+        o.self_var = o.fresh("_self_type")
+        o.self_bound = escaped_path(around.trait_name)
+        if !around.vars.is_empty() { o.self_bound.push("<${std.text.join(around.vars, ", ")}>") }
+    }
     for k in 0..helpers.len() {
         let h = helpers[k]
         o.no_deriving(a, h.sig)
@@ -208,6 +214,8 @@ priv fn Emitter.write_helpers(mut o: Emitter, a: Ast, outer: Signature, helpers:
         o.put("\n")
     }
     o.self_ty = .None
+    o.self_var = ""
+    o.self_bound = ""
     o.depth = depth
     let base = o.side.len()
     o.side.push(o.text)
@@ -310,6 +318,10 @@ pub fn Emitter.generics(mut o: Emitter, a: Ast, vars: Vec<str>, given_: Vec<Give
     o.put("<")
     for i in 0..vars.len() {
         if i > 0 { o.put(", ") }
+        if vars[i] == "Self" && !o.self_var.is_empty() {
+            o.put("${o.self_var}: ?Discard + ${o.self_bound}")
+            continue
+        }
         o.put(vars[i])
         let sep = ": "
         if linear_vars.contains(vars[i]) {
@@ -366,6 +378,7 @@ pub fn Emitter.attrs_beside(mut o: Emitter, a: Ast, attrs: Vec<Attr>) {
 }
 
 pub fn Emitter.attr(mut o: Emitter, a: Ast, m: Attr) {
+    if m.name.text.contains(".") { o.use_alias(m.name.text) }
     o.put("@${if m.name.text.contains(".") { o.type_path(m.name.text) } else { m.name.text }}")
     if m.args.is_empty() { return }
     o.put("(")
@@ -444,12 +457,18 @@ pub fn Emitter.signature(mut o: Emitter, a: Ast, sig: Signature, around: Around,
     for v in around.vars {
         named.push(v.clone())
     }
+    if !o.self_var.is_empty() { named.push("Self") }
     let found: Vec<str> = []
     let self_ty = o.self_ty
     for p in sig.params {
         type_vars(a, p.ty, named, self_ty, mut found)
     }
     if sig.ret is .Some(r) { type_vars(a, r, named, self_ty, mut found) }
+    if found.contains("Self") {
+        for v in around.vars {
+            if !found.contains(v) { found.push(v.clone()) }
+        }
+    }
     let vars = sig.forall_.clone()
     for v in found {
         if !vars.contains(v) { vars.push(v.clone()) }

@@ -1,0 +1,80 @@
+module forms.patterns
+
+import std.tasks (Tasks, PoolTasks, NoError)
+
+record Line
+  sku   : str
+  price : u64
+
+trait Priced
+  def total(line : Self) -> u64
+  def discounted(line : Self, off : u64) -> u64 = lower(off)
+    where
+      def lower(by : u64) -> u64 = line.total() - by
+
+impl Priced for Line
+  def total(line : Self) -> u64 = line.price
+
+trait WithExtra a
+  def plus(line : Self, extra : a) -> u64
+  def adjusted(line : Self, extra : a) -> u64 = cost(extra)
+    where
+      def cost(n : a) -> u64 = line.plus(n) + 1
+
+impl WithExtra u64 for Line
+  def plus(line : Self, extra : u64) -> u64 = line.price + extra
+
+def compare_prices(mut line : Line) -> u64
+  needs Tasks
+  fails NoError =
+  line.price += 1
+  let (first, second) = all
+    price()
+    price()
+  scope
+    let third = fork price()
+    first + second + third.join()?
+  where
+    def price() -> u64 = line.total()
+
+test "helpers in defaults and tasks" =
+  let line = Line { sku = "tea", price = 8 }
+  assert line.discounted(2) == 6 and line.adjusted(2u64) == 11
+  provide PoolTasks
+    assert compare_prices(mut line)? == 27
+
+test "a lambda can take apart a borrowed or a moved input" =
+  let prices : Vec (str, u64) = [("tea", 5)]
+  let _input_0 : u64 = 1
+  let costs = prices.map \((sku, price)) -> sku.len() + price + _input_0
+  assert costs[0] == 9 and prices[0].0 == "tea"
+  let sum = prices.fold(0u64) \(acc, (_, price)) -> acc + price
+  assert sum == 5
+  let lines : Vec Line = [Line { sku = "tea", price = 5 }]
+  let widths = lines.map \(Line { sku, price }) -> sku.len() + price
+  assert widths[0] == 8 and lines[0].sku == "tea"
+  let item : Option Line = .Some(Line { sku = "tea", price = 5 })
+  let name = item.map \(move Line { sku, .. }) -> sku
+  assert name == .Some("tea")
+  let pair : Option (str, u64) = .Some(("milk", 7))
+  assert pair.map(\(move (name, _)) -> name) == .Some("milk")
+
+newtype OrderId = u64
+newtype Limit = Option str
+
+def next(mut calls : u64) -> Limit =
+  calls += 1
+  Limit(.Some("tea"))
+
+def label(id : OrderId) -> str =
+  "order ${case id of
+    OrderId(1) -> "one"
+    OrderId(n) -> "$n"}"
+
+test "a newtype pattern checks its subject once" =
+  assert OrderId(2) is (OrderId(1) | OrderId(2))
+  assert not (OrderId(3) is (OrderId(1) | OrderId(2)))
+  let calls : u64 = 0
+  let count = if next(mut calls) is Limit(.Some(s)) and s.len() > 0 then s.len() else 0
+  assert count == 3 and calls == 1
+  assert label(OrderId(1)) == "order one" and label(OrderId(3)) == "order 3"

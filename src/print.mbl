@@ -638,12 +638,12 @@ def Printer.binary(mut p : Printer, a : Ast, op : str, lhs, rhs : ExprId, last :
   p.expr(a, rhs, if bits then 13 else bind + 1, last)
 
 def Printer.lambda(mut p : Printer, a : Ast, params : Vec LambdaParam, ret : Option TypeId, body : ExprId, last : bool) =
-  let bare = ret is .None and params.len() == 1 and params[0].access is .Read and params[0].ty is .None
+  let bare = ret is .None and params.len() == 1 and params[0].pat is .None and params[0].access is .Read and params[0].ty is .None
   p.put(if bare then "\\" else "\\(")
   for i in 0..params.len()
     if i > 0 then p.put(", ")
     p.put(access_word(params[i].access))
-    p.put(params[i].name.text)
+    if params[i].pat is .Some(pat) then p.pat(a, pat) else p.put(params[i].name.text)
     if params[i].ty is .Some(t) then
       p.put(" : ")
       p.ty(a, t)

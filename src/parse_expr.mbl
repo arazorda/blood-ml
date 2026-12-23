@@ -711,6 +711,15 @@ def Parser.lambda(mut p : Parser, bare : bool) -> ExprId
 def Parser.lambda_param(mut p : Parser) -> LambdaParam
   fails Diag =
   let access = p.access()
+  if p.at("{") then fail bad(p.here().span, "a record pattern needs its name", "write `\\(Line { sku, price }) -> ..`")
+  if p.at("(") or p.at_kind(.Word) and (p.next_is("{") or p.next_is(".")) then
+    let pat = p.pattern_one()?
+    let span = p.ast.pats[pat.raw].span
+    if access is .Mut then fail bad(span, "a pattern can't stand for a mutable input", "name the input and change its fields directly")
+    if not (p.ast.pats[pat.raw].kind is (.Tuple { .. } | .Record { .. })) then
+      fail bad(span, "expected a tuple or a record here", "name the input and take it apart with `case`")
+    let ty : Option TypeId = if p.eat(":") then .Some(p.full_type()?) else .None
+    return LambdaParam { name = Name { text = "", span }, access, ty, pat = .Some(pat) }
   let name = p.name("a lambda input")?
   let ty : Option TypeId = if p.eat(":") then .Some(p.full_type()?) else .None
   LambdaParam { name, access, ty }
@@ -758,7 +767,10 @@ def Parser.text_literal(mut p : Parser) -> ExprId
 
 def Parser.hole(mut p : Parser, lo, hi : u64) -> ExprId
   fails Diag =
-  let Lexed { tokens, errors, .. } = lex_range(p.src, lo, hi, false)
+  -- Only a leading `case` needs layout. Existing holes ignore line breaks, even inside calls.
+  let first = p.src[lo..hi].trim_start()
+  let layout = first.starts_with("case") and word_end(first, 0, first.len()) == 4
+  let Lexed { tokens, errors, .. } = lex_range(p.src, lo, hi, layout)
   if errors.len() > 0 then fail errors[0].clone()
   let outer = std.mem.replace(mut p.toks, move tokens)
   let (pos, limit, start, branch) = (p.pos, p.limit, p.start, p.in_branch)

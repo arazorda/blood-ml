@@ -13,6 +13,7 @@ pub record Around
   pub given_      : Vec Given = []
   pub linear_vars : Vec str = []
   pub kind        : AroundKind = .Header
+  pub trait_name  : str = ""
 
 pub record Helper
   pub name    : str
@@ -180,6 +181,11 @@ def Emitter.write_helpers(
     parent.given_.push(g.clone())
   for v in around.linear_vars
     parent.linear_vars.push(v.clone())
+  -- Outside a trait, Self becomes a fresh type variable. Like Self, it may be linear.
+  if not around.trait_name.is_empty() then
+    o.self_var = o.fresh("_self_type")
+    o.self_bound = escaped_path(around.trait_name)
+    if not around.vars.is_empty() then o.self_bound.push("<${std.text.join(around.vars, ", ")}>")
   for k in 0..helpers.len()
     let h = helpers[k]
     o.no_deriving(a, h.sig)
@@ -209,6 +215,8 @@ def Emitter.write_helpers(
     o.mark(lo, h.sig.name.span)
     o.put("\n")
   o.self_ty = .None
+  o.self_var = ""
+  o.self_bound = ""
   o.depth = depth
   let base = o.side.len()
   o.side.push(o.text)
@@ -305,6 +313,9 @@ pub def Emitter.generics(mut o : Emitter, a : Ast, vars : Vec str, given_ : Vec 
   o.put("<")
   for i in 0..vars.len()
     if i > 0 then o.put(", ")
+    if vars[i] == "Self" and not o.self_var.is_empty() then
+      o.put("${o.self_var}: ?Discard + ${o.self_bound}")
+      continue
     o.put(vars[i])
     let sep = ": "
     if linear_vars.contains(vars[i]) then
@@ -347,6 +358,7 @@ pub def Emitter.attrs_beside(mut o : Emitter, a : Ast, attrs : Vec Attr) =
 
 pub def Emitter.attr(mut o : Emitter, a : Ast, m : Attr) =
   -- A word by itself, such as `inline` or `wrap`, is Blood's own, whatever is imported here.
+  if m.name.text.contains(".") then o.use_alias(m.name.text)
   o.put("@${if m.name.text.contains(".") then o.type_path(m.name.text) else m.name.text}")
   if m.args.is_empty() then return
   o.put("(")
@@ -412,11 +424,15 @@ pub def Emitter.signature(mut o : Emitter, a : Ast, sig : Signature, around : Ar
   let named = sig.forall_.clone()
   for v in around.vars
     named.push(v.clone())
+  if not o.self_var.is_empty() then named.push("Self")
   let found : Vec str = []
   let self_ty = o.self_ty
   for p in sig.params
     type_vars(a, p.ty, named, self_ty, mut found)
   if sig.ret is .Some(r) then type_vars(a, r, named, self_ty, mut found)
+  if found.contains("Self") then
+    for v in around.vars
+      if not found.contains(v) then found.push(v.clone())
   -- A `forall` says the order that a call gives them in. It may name some that only the body uses.
   let vars = sig.forall_.clone()
   for v in found

@@ -768,12 +768,12 @@ priv fn Printer.binary(mut p: Printer, a: Ast, op: str, lhs: ExprId, rhs: ExprId
 }
 
 priv fn Printer.lambda(mut p: Printer, a: Ast, params: Vec<LambdaParam>, ret: Option<TypeId>, body: ExprId, last: bool) {
-    let bare = (ret is .None) && params.len() == 1 && (params[0].access is .Read) && (params[0].ty is .None)
+    let bare = (ret is .None) && params.len() == 1 && (params[0].pat is .None) && (params[0].access is .Read) && (params[0].ty is .None)
     p.put(if bare { "\\" } else { "\\(" })
     for i in 0..params.len() {
         if i > 0 { p.put(", ") }
         p.put(access_word(params[i].access))
-        p.put(params[i].name.text)
+        if params[i].pat is .Some(pat) { p.pat(a, pat) } else { p.put(params[i].name.text) }
         if params[i].ty is .Some(t) {
             p.put(" : ")
             p.ty(a, t)

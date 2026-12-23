@@ -66,10 +66,14 @@ priv fn oops(lo: u64, hi: u64, message: str, help: str) -> Diag {
 
 /// The offset just past the string literal opening at `at`, reading through `${ .. }` holes.
 pub fn text_end(src: str, at: u64, end: u64, multiline: bool) -> u64 fails { Diag } {
+    nested_text_end(src, at, end, multiline, 0)?
+}
+
+priv fn nested_text_end(src: str, at: u64, end: u64, multiline: bool, nesting: u64) -> u64 fails { Diag } {
     let i = at + 1
     while i < end {
         let b = src.byte(i)
-        if b == '\\' && i + 1 < end && (multiline || src.byte(i + 1) != '\n') { i += 2 } else if b == '"' { return i + 1 } else if !multiline && b == '\n' { break } else if b == '$' && i + 1 < end && src.byte(i + 1) == '$' { i += 2 } else if (b == '$' && i + 1 < end && src.byte(i + 1) == '{') { i = hole_end(src, i + 2, end)? + 1 } else { i += 1 }
+        if b == '\\' && i + 1 < end && (multiline || src.byte(i + 1) != '\n') { i += 2 } else if b == '"' { return i + 1 } else if !multiline && b == '\n' { break } else if b == '$' && i + 1 < end && src.byte(i + 1) == '$' { i += 2 } else if (b == '$' && i + 1 < end && src.byte(i + 1) == '{') { i = nested_hole_end(src, i + 2, end, nesting + 1)? + 1 } else { i += 1 }
     }
     fail oops(at, at + 1, "this string never ends", if multiline { "" } else { "add a closing `\"`; a line break inside a string is written `\\n`" })
 }
@@ -77,13 +81,17 @@ pub fn text_end(src: str, at: u64, end: u64, multiline: bool) -> u64 fails { Dia
 /// The offset just past the `"""` that closes the one opening at `at`. It starts its line, and how far in
 /// it stands is what every line of the text loses.
 pub fn block_text_end(src: str, at: u64, end: u64) -> u64 fails { Diag } {
+    nested_block_text_end(src, at, end, 0)?
+}
+
+priv fn nested_block_text_end(src: str, at: u64, end: u64, nesting: u64) -> u64 fails { Diag } {
     let i = at + 3
     if line_end(src, i) >= end || !src[i..line_end(src, i)].trim().is_empty() {
         fail oops(at, at + 3, "the text starts on the line after `\"\"\"`", "break the line here; for text on one line, use `\"`")
     }
     while i < end {
         let b = src.byte(i)
-        if b == '\\' && i + 1 < end { i += 2 } else if b == '$' && i + 1 < end && src.byte(i + 1) == '$' { i += 2 } else if (b == '$' && i + 1 < end && src.byte(i + 1) == '{') { i = hole_end(src, i + 2, end)? + 1 } else if b == '"' && spells(src, i, end, "\"\"\"") {
+        if b == '\\' && i + 1 < end { i += 2 } else if b == '$' && i + 1 < end && src.byte(i + 1) == '$' { i += 2 } else if (b == '$' && i + 1 < end && src.byte(i + 1) == '{') { i = nested_hole_end(src, i + 2, end, nesting + 1)? + 1 } else if b == '"' && spells(src, i, end, "\"\"\"") {
             if src[line_start(src, i)..i].trim().is_empty() { return i + 3 }
             fail oops(i, i + 3, "this `\"\"\"` has text before it", "put it on a line of its own")
         } else { i += 1 }
@@ -117,6 +125,11 @@ pub fn prefixed_text_end(src: str, at: u64, end: u64) -> u64 fails { Diag } {
 
 /// The offset of the `}` closing a `${` hole whose expression starts at `at`.
 pub fn hole_end(src: str, at: u64, end: u64) -> u64 fails { Diag } {
+    nested_hole_end(src, at, end, 0)?
+}
+
+priv fn nested_hole_end(src: str, at: u64, end: u64, nesting: u64) -> u64 fails { Diag } {
+    if nesting > DEEPEST { fail oops(at - 2, at, "this is nested too deeply", "name part of the string with `let`") }
     let i = at
     let depth: u64 = 0
     while i < end {
@@ -127,7 +140,7 @@ pub fn hole_end(src: str, at: u64, end: u64) -> u64 fails { Diag } {
             continue
         }
         if b == '"' {
-            i = if spells(src, i, end, "\"\"\"") { block_text_end(src, i, end)? } else { text_end(src, i, end, false)? }
+            i = if spells(src, i, end, "\"\"\"") { nested_block_text_end(src, i, end, nesting)? } else { nested_text_end(src, i, end, false, nesting)? }
             continue
         }
         if b == '\'' {
@@ -195,7 +208,7 @@ pub fn lex(src: str) -> Lexed {
 }
 
 /// Tokens of `src[lo..hi]`, with spans into the whole of `src`. `layout` is false inside a string's
-/// `${ .. }` hole, where line breaks mean nothing. Whatever can't be read is one `Bad` token, up to the
+/// `${ .. }` hole unless it starts with a `case`. Whatever can't be read is one `Bad` token, up to the
 /// end of its line, and an error.
 pub fn lex_range(src: str, lo: u64, hi: u64, layout: bool) -> Lexed {
     let tokens: Vec<Token> = []
@@ -234,7 +247,7 @@ pub fn lex_range(src: str, lo: u64, hi: u64, layout: bool) -> Lexed {
             if !space {
                 errors.push(oops(i, i + 2, "this could be a comment or two minus signs", "put a space before a comment, and between two minus signs: `a - -b`"))
             }
-            let stop = line_end(src, i)
+            let stop = std.num.min(hi, line_end(src, i))
             let doc = i + 2 < stop && src.byte(i + 2) == '-' && !(i + 3 < stop && src.byte(i + 3) == '-')
             if doc { docs.push(DocLine { text: src[(i + 3)..stop].trim(), before: tokens.len() }) }
             i = stop
