@@ -2,7 +2,7 @@
 
 Everything that has tripped us up, and what to do instead. Add to this list whenever something new does (see [AGENTS.md](AGENTS.md)).
 
-Every entry was seen with stock `blood 0.0.19` on macOS. When Blood moves on, try them again and delete what no longer holds.
+Every entry was seen with stock `blood 0.0.20` on macOS. When Blood moves on, try them again and delete what no longer holds.
 
 ## Blood's limits
 
@@ -28,6 +28,8 @@ These hold in hand-written `.blood` files too.
 | Comparing what a function without a result gives with `()` can come out false: `assert s.clear() == ()` fails in `blood test`, but passes with `--release` and with `--engine vm`. Blood's own `ui` has a test that fails this way. Reported as [anomalyco/blood#1658](https://github.com/anomalyco/blood/issues/1658). | Call it on a line of its own; there is nothing to compare. |
 | A module's name can't hold a hyphen, though a package's can. | `module my_app` in the package `my-app`. |
 | Names from `is` end with their line: `let ok = o is .Some(n)`, then `n`, is refused. Those in the `if` of a `case` branch don't reach its body either. | Use `case`, or use `n` in the same condition. |
+| Passing `view Vec a` or `view std.bytes.Bytes` to a generic expecting `[a]` is refused (`expected [T0], found view std.Vec<..>`). | Pass `.view_of()`, or call a method directly. |
+| Calling a function that returns a `view str` directly on `x ?? ""`, `if`, `case` or another such call is refused ("a view into this value outlives the copy of it made here"). | Name it with `let` first, or take the part inside each branch. |
 
 ### Functions
 
@@ -57,7 +59,6 @@ These hold in hand-written `.blood` files too.
 | A layer's values can't have defaults, and its state needs written types. | Make a second layer; write `let count : u64 = ..`. |
 | A `bundle` can't hold layers that take values. | Name those in `provide`. |
 | The `..` of a layer doesn't pass on the service's `priv` functions: "layer is missing required op". | Write those out: `def zone() -> str = Clock.zone()`. |
-| A layer that needs the service it provides can't stand beside the one it uses in a single `provide`. | One inside the other: `provide Clock.Fixed`, then `provide Clock.Late` below it. |
 
 ### Concurrency
 

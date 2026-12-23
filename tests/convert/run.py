@@ -9,12 +9,12 @@ Each test has to end as it did. Nothing in the packages themselves is touched: i
 
 For the second, get the source of the Blood you have, and the C libraries that some packages use:
 
-    git clone --depth 1 --branch v0.0.19 https://github.com/anomalyco/blood
+    git clone --depth 1 --branch v0.0.20 https://github.com/anomalyco/blood
     tests/convert/libs.sh
     brew install libngtcp2
 
 `--linux` then also tests, in Docker, the packages with code of their own for Linux. `--quick` only
-converts and checks, without running tests. `blood.patch` mends tests of v0.0.19 that can't pass on a
+converts and checks, without running tests. `blood.patch` mends tests of v0.0.20 that can't pass on a
 Mac, all of them fixed or reported since; `run.py` applies it to its copies. A file that starts with `// refused: WHY` must
 be refused for that reason. `known.txt` has the files and tests that can't work, and why.
 """

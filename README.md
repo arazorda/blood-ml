@@ -55,7 +55,7 @@ This is v0.09, and blood-ml is written in itself: see [src](src). The syntax, wh
 
 ## Use it
 
-You need `blood` on your `PATH` (tested with 0.0.19).
+You need `blood` on your `PATH` (tested with 0.0.20).
 
 ```sh
 blood build -o blood-ml      # in this folder

@@ -1,7 +1,7 @@
 # Blood for Linux and what its tests need, for `run.py --linux`.
 FROM ubuntu:24.04
 ARG TARGETARCH
-ARG BLOOD=0.0.19
+ARG BLOOD=0.0.20
 RUN apt-get update -qq \
  && apt-get install -yqq --no-install-recommends clang lld libc6-dev ca-certificates curl >/dev/null \
  && rm -rf /var/lib/apt/lists/*

@@ -2,7 +2,7 @@
 
 > ML / Haskell / PureScript-style syntax for [Blood](https://github.com/anomalyco/blood). It is a standalone transpiler (**Option B**). Proofs would need changes to Blood itself (the `arazorda/blood` fork), but not a frontend inside the compiler (**Option A**).
 
-Claims marked **[tested]** were checked by compiling and running small Blood programs on stock `blood 0.0.19` (`macos-arm64`). Claims marked **[read]** come from reading the fork at `b7f7e95`. Everything else is design intent. What trips people up in practice is in [LIMITS.md](LIMITS.md).
+Claims marked **[tested]** were checked by compiling and running small Blood programs on stock `blood 0.0.20` (`macos-arm64`). Claims marked **[read]** come from reading the fork at `b7f7e95`. Everything else is design intent. What trips people up in practice is in [LIMITS.md](LIMITS.md).
 
 ---
 
