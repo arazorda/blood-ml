@@ -210,8 +210,7 @@ pub def explain(m : Made, r : Refusal, span : Span) -> Diag =
       bad(span, "a layer's state can only be a plain value or one call to a `def`",
         "put the work in a `def`, and call that here")
     -- "no method `.eat` on `app.Reader`", or only "eat" when the value has no name.
-    "dot_call" if message.starts_with("no method `.") and q.len() > 1 and not q[1].starts_with("std.")
-      and q[1].contains(".") ->
+    "dot_call" if message.starts_with("no method `.") and is_own(between(message, " on `", "`")) ->
       bad(span, ml_types(m.known, message),
         "if another file defines it, both the method and its type have to be `pub`")
     "dot_call" if not message.is_empty() and not message.contains(" ") ->
@@ -225,6 +224,9 @@ pub def explain(m : Made, r : Refusal, span : Span) -> Diag =
     _ ->
       bad(span, if message.is_empty() then "Blood refuses this: ${r.code}" else ml_types(m.known, message),
         "")
+
+--- Whether `path` names a type of some package, not one of Blood's own.
+def is_own(path : str) -> bool = path.contains(".") and not path.starts_with("std.")
 
 pub def last_part(path : str) -> str =
   let at = path.rfind(".") ?? return path.clone()

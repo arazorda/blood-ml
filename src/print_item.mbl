@@ -208,6 +208,10 @@ def Printer.clauses(mut p : Printer, a : Ast, word : str, items : Vec TypeId) =
 
 --- `(x, y : u64, mut s : str = "")`: neighbours of the same type share it.
 def Printer.params(mut p : Printer, a : Ast, params : Vec Param) =
+  let spans = [Span { lo = x.name.span.lo, hi = if x.default is .Some(d) then a.exprs[d.raw].span.hi else a.types[x.ty.raw].span.hi } for x in params]
+  if p.has_note_between(spans) then
+    p.row("(", ")", spans) \(mut p, i) -> p.param(a, params[i])
+    return
   let before = p.text.len()
   p.params_with(a, params, "")
   if p.width() <= WIDTH then return
@@ -234,6 +238,13 @@ def Printer.params_with(mut p : Printer, a : Ast, params : Vec Param, gap : str)
     i = end
   if not gap.is_empty() then p.line()
   p.put(")")
+
+def Printer.param(mut p : Printer, a : Ast, x : Param) =
+  p.put("${access_word(x.access)}${x.name.text} : ")
+  p.ty(a, x.ty)
+  if x.default is .Some(d) then
+    p.put(" = ")
+    p.expr(a, d, 0, false)
 
 def Printer.type_text(mut p : Printer, a : Ast, id : TypeId) -> str =
   let before = p.text.len()

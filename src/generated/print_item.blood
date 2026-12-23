@@ -251,6 +251,11 @@ priv fn Printer.clauses(mut p: Printer, a: Ast, word: str, items: Vec<TypeId>) {
 
 /// `(x, y : u64, mut s : str = "")`: neighbours of the same type share it.
 priv fn Printer.params(mut p: Printer, a: Ast, params: Vec<Param>) {
+    let spans = [ Span { lo: x.name.span.lo, hi: if x.default is .Some(d) { a.exprs[d.raw].span.hi } else { a.types[x.ty.raw].span.hi } } for x in params ]
+    if p.has_note_between(spans) {
+        p.row("(", ")", spans, { mut p, i => p.param(a, params[i]) })
+        return
+    }
     let before = p.text.len()
     p.params_with(a, params, "")
     if p.width() <= WIDTH { return }
@@ -282,6 +287,15 @@ priv fn Printer.params_with(mut p: Printer, a: Ast, params: Vec<Param>, gap: str
     }
     if !gap.is_empty() { p.line() }
     p.put(")")
+}
+
+priv fn Printer.param(mut p: Printer, a: Ast, x: Param) {
+    p.put("${access_word(x.access)}${x.name.text} : ")
+    p.ty(a, x.ty)
+    if x.default is .Some(d) {
+        p.put(" = ")
+        p.expr(a, d, 0, false)
+    }
 }
 
 priv fn Printer.type_text(mut p: Printer, a: Ast, id: TypeId) -> str {

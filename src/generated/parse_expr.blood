@@ -204,7 +204,7 @@ priv fn Parser.operators(mut p: Parser, lo: u64, first: ExprId, min: u64) -> Exp
             continue
         }
         let right = {
-            if op == "??" && p.at_block() { p.block()? } else { p.infix(if op == "??" { bind } else { bind + 1 })? }
+            if op == "??" && p.at_steps() { p.block()? } else { p.infix(if op == "??" { bind } else { bind + 1 })? }
         }
         if bind == 5 && (p.at_kind(.Op) || p.at("is")) && power(p.here_text()) == 5 {
             fail bad(p.here().span, "comparisons don't chain", "join them with `and`, or add brackets")
@@ -218,6 +218,22 @@ priv fn Parser.operators(mut p: Parser, lo: u64, first: ExprId, min: u64) -> Exp
         }
     }
     left
+}
+
+/// Whether a block of several steps comes next, and not one value that goes on over a few lines.
+priv fn Parser.at_steps(p: Parser) -> bool {
+    if !p.at_block() { return false }
+    let col = p.here().col
+    for i in (p.pos + 1)..p.toks.len() {
+        let t = p.toks[i]
+        if !t.line_start { continue }
+        if t.kind == .End || t.col < col { return false }
+        if t.col > col { continue }
+        let (above, here) = (p.text_at(i - 1), p.text_at(i))
+        let sign = here == "-" && !p.toks[i + 1].space_before
+        return power(above) == 0 && (power(here) == 0 || sign)
+    }
+    false
 }
 
 priv fn Parser.prefix(mut p: Parser) -> ExprId fails { Diag } {

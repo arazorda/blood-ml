@@ -234,7 +234,7 @@ pub fn explain(m: Made, r: Refusal, span: Span) -> Diag {
         _ if message.contains("layer_step") => {
             bad(span, "a layer's state can only be a plain value or one call to a `def`", "put the work in a `def`, and call that here")
         }
-        "dot_call" if message.starts_with("no method `.") && q.len() > 1 && !q[1].starts_with("std.") && q[1].contains(".") => {
+        "dot_call" if message.starts_with("no method `.") && is_own(between(message, " on `", "`")) => {
             bad(span, ml_types(m.known, message), "if another file defines it, both the method and its type have to be `pub`")
         }
         "dot_call" if !message.is_empty() && !message.contains(" ") => {
@@ -250,6 +250,11 @@ pub fn explain(m: Made, r: Refusal, span: Span) -> Diag {
             bad(span, if message.is_empty() { "Blood refuses this: ${r.code}" } else { ml_types(m.known, message) }, "")
         }
     }
+}
+
+/// Whether `path` names a type of some package, not one of Blood's own.
+priv fn is_own(path: str) -> bool {
+    path.contains(".") && !path.starts_with("std.")
 }
 
 pub fn last_part(path: str) -> str {

@@ -302,7 +302,7 @@ let got = try
 ```
 
 * `blood-ml convert` turns Blood into blood-ml. It reads Blood into the same tree, prints that, translates it back, and refuses to write anything that isn't the same Blood, token by token.
-* blood-ml's own source was converted with it: 27 files, 5,600 lines. Blood identifies code by what it says, and afterwards took every cached test result as still good. The same held for the 31 files it could convert in six of Blood's own packages, but for fields of hidden types, which lose their `pub`. **[tested]**
+* blood-ml's own source was converted with it: 27 files, 5,600 lines. Blood identifies code by what it says, and afterwards took every cached test result as still good. The same held for the 62 files it could convert in eight of Blood's own packages, but for fields of hidden types, which lose their `pub`. **[tested]**
 * `src/generated` is committed, so a fresh clone builds with plain `blood`.
 * **Lists use `for`, not Haskell's `[e | x <- xs]`.** `for x in xs` is already how blood-ml goes through things, `|` already separates patterns, and it reads as a sentence.
 * **Types for a call use `@`, as in Haskell.** They always follow the whole name, though Blood also allows `Option<u64>.None`.

@@ -309,3 +309,38 @@ test "a definition nobody can read is left out by name" {
     let .Impl { members, .. } = q.module.items[0].kind else { fail NotFound {} }
     assert members.len() == 1 && members[0].sig.name.text == "two"
 }
+
+test "lists made with `for`" {
+    assert blood_of("def f() = [x.n + 1 for x in xs if x.ok and x.n > 2]").contains("[ x.n + 1 for x in xs if x.ok && x.n > 2 ]")
+    assert blood_of("def f() = [i for (i, _) in a..b + 1]").contains("[ i for (i, _) in a..(b + 1) ]")
+    assert complaint("def f() = [x for x in xs, 2]").contains("holds nothing else")
+}
+
+test "types for a call go after its name" {
+    assert blood_of("def f() = g(Option.None @u64, Vec.new @(Vec a)(), x.map @u8 @str(y))").contains("g(Option.None<u64>, Vec.new<Vec<a>>(), x.map<u8, str>(y))")
+    assert complaint("def f() = g @ u64").contains("straight after its `@`")
+    assert complaint("def f() = cut @u64(1)\n  where\n    def cut(n : u64) -> u64 = n").contains("can't be given its types")
+}
+
+test "`??` can go on with steps, or with a value over several lines" {
+    assert (blood_of("def f() =\n  let x = a ??\n    g()\n    return 2\n  x").contains("let x = a ?? {\n        g()\n        return 2\n    }"))
+    assert blood_of("def f() =\n  a ??\n    b ??\n    c").contains("a ?? b ?? c")
+    assert blood_of("def f() =\n  a ??\n    b\n    - 1").contains("a ?? (b - 1)")
+}
+
+test "a `try` with steps keeps what each fails with" {
+    assert (blood_of("def f() =\n  let r = try\n    g(h()?)\n  r").contains("let r = try {\n        g(h()?)\n    }"))
+}
+
+test "raw strings and blocks of text" {
+    assert blood_of("def f() = g(r\"\\d$$\", r#\"a \"b\"\"#)").contains("g(r\"\\d$$\", r#\"a \"b\"\"#)")
+    assert (blood_of("def f() = \"\"\"\n  a $$n\n  \"\"\"").contains("\"\"\"\n  a $${n}\n  \"\"\""))
+    assert (blood_of("def f() = \"$${g(r\"\\\")} $${h('\\u{41}')}\"").contains("$${g(r\"\\\")} $${h('\\u{41}')}"))
+    assert complaint("def f() = \"\"\"a\n\"\"\"").contains("on the line after")
+    assert complaint("def f() = \"\"\"\n  a\"\"\"").contains("has text before it")
+    assert complaint("def f() = '😀'").contains("one ASCII letter")
+}
+
+test "keywords can name fields, and types can have dots" {
+    assert (blood_of("record R.S\n  all : u64\n  pub scope : bool").contains("struct R.S {\n    priv r#all: u64\n    pub r#scope: bool\n}"))
+}

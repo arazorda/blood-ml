@@ -135,11 +135,21 @@ test "steps keep the author's lines" {
     """)
 }
 
+test "a line that starts with a tight minus is a step" {
+    assert (converted("priv fn f() -> i64 {\n    if a { return b }\n    -c\n}\n") == "def f() -> i64 =\n  if a then return b\n  -c\n")
+    assert (converted("priv fn f() -> i64 {\n    a\n    - c\n}\n") == "def f() -> i64 =\n  a - c\n")
+}
+
+test "patterns" {
+    assert (converted("priv fn f() { for K { a, b } in xs { g('\\u{41}', '}') } }\n") == "def f() =\n  for K { a, b } in xs\n    g('\\u{41}', '}')\n")
+}
+
 test "how things group is kept" {
     assert (converted("priv fn f() -> bool { !(a && b) || !c == d }\n") == "def f() -> bool = not (a and b) or (not c) == d\n")
     assert (converted("priv fn f() -> u64 { (a + b) * c - (d - e) | 1 << 2 }\n") == "def f() -> u64 = ((a + b) * c - (d - e)) | (1 << 2)\n")
     assert (converted("priv fn f() -> u64 { (a ?? b) + -(-c) }\n") == "def f() -> u64 = (a ?? b) + - -c\n")
     assert (converted("priv fn f() { if a { if b { c() } } else { d() } }\n") == "def f() =\n  if a then\n    if b then c()\n  else d()\n")
+    assert (converted("priv fn f() { if a { defer if b { c() } } else { d() } }\n") == "def f() =\n  if a then\n    defer if b then c()\n  else d()\n")
     assert (converted("priv fn f() -> bool { (x is .A | .B) && y is .P { q, r: 1, .. } }\n") == "def f() -> bool = x is (.A | .B) and y is .P { q, r = 1, .. }\n")
 }
 
@@ -183,6 +193,17 @@ test "comments stay where they are" {
     }
 
     // ---------- End ----------
+    priv fn g(
+        a: u64, // the a
+        b: u64 // the b
+    ) -> [u64; 2] {
+        let all = a > 0 // some
+            && b > 0
+        [
+            a, // one
+            b // two
+        ]
+    }
     """
     assert (converted(blood) == """
     -- About f,
@@ -202,6 +223,17 @@ test "comments stay where they are" {
       -- last
 
     -- ---------- End ----------
+    def g(
+      a : u64, -- the a
+      b : u64 -- the b
+    ) -> [u64; 2] =
+      let all_ =
+        a > 0 -- some
+          and b > 0
+      [
+        a, -- one
+        b -- two
+      ]
 
     """)
 }
@@ -214,6 +246,8 @@ test "strings" {
 
 test "names that are keywords here" {
     assert (converted("priv fn f(of: u64) -> R { let all = of; R { of, then: all } }\n") == "def f(of_ : u64) -> R =\n  let all_ = of_\n  R { of = of_, then = all_ }\n")
+    assert (converted("priv fn f(then: u64, then_: u64) -> u64 { then - then_ }\n") == "def f(then__, then_ : u64) -> u64 = then__ - then_\n")
+    assert (converted("priv fn f(result: u64) -> u64 ensures { r => r > result } { result }\n").starts_with("! `result` is what"))
     assert (converted("priv fn all() -> R { 1 }\n") == "! `all` is a keyword in blood-ml")
 }
 

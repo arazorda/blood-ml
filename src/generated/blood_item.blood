@@ -222,9 +222,15 @@ priv fn BloodReader.signature(mut p: BloodReader) -> Signature fails { Diag } {
 /// `{ r => r > 0 }` after `ensures`, where blood-ml always says `result`.
 priv fn BloodReader.promise(mut p: BloodReader) -> ExprId fails { Diag } {
     if (!(p.at("{") && p.word(p.pos + 2) == "=>")) { fail p.beyond("this kind of `ensures`", "write `ensures { r => .. }` first") }
+    let open = p.pos
     p.pos += 1
     p.answer = p.plain()?.text
     p.pos += 1
+    for i in p.pos..p.closer(open) {
+        if p.answer != "result" && p.word(i) == "result" && p.word(i - 1) != "." {
+            fail bad(p.toks[i].span, "`result` is what blood-ml calls the value a function gives back", "give this another name first")
+        }
+    }
     let rule = p.steps(p.here().span.lo)?
     p.answer = ""
     rule

@@ -201,7 +201,7 @@ def Parser.operators(mut p : Parser, lo : u64, first : ExprId, min : u64) -> Exp
       continue
     -- `x ??` can go on with several steps, the last of which is the value or leaves.
     let right =
-      if op == "??" and p.at_block() then p.block()? else p.infix(if op == "??" then bind else bind + 1)?
+      if op == "??" and p.at_steps() then p.block()? else p.infix(if op == "??" then bind else bind + 1)?
     if bind == 5 and (p.at_kind(.Op) or p.at("is")) and power(p.here_text()) == 5 then
       fail bad(p.here().span, "comparisons don't chain", "join them with `and`, or add brackets")
     let span = p.span_from(lo)
@@ -212,6 +212,21 @@ def Parser.operators(mut p : Parser, lo : u64, first : ExprId, min : u64) -> Exp
         let blood = if op == "and" then "&&" else if op == "or" then "||" else op
         p.ast.expr(span, .Binary { op = blood.clone(), lhs = left, rhs = right })
   left
+
+--- Whether a block of several steps comes next, and not one value that goes on over a few lines.
+def Parser.at_steps(p : Parser) -> bool =
+  if not p.at_block() then return false
+  let col = p.here().col
+  for i in p.pos + 1..p.toks.len()
+    let t = p.toks[i]
+    if not t.line_start then continue
+    if t.kind == .End or t.col < col then return false
+    if t.col > col then continue
+    -- An operator at the end of a line or the start of the next holds the two together.
+    let (above, here) = (p.text_at(i - 1), p.text_at(i))
+    let sign = here == "-" and not p.toks[i + 1].space_before
+    return power(above) == 0 and (power(here) == 0 or sign)
+  false
 
 def Parser.prefix(mut p : Parser) -> ExprId
   fails Diag =

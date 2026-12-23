@@ -97,12 +97,16 @@ pub def hole_end(src : str, at, end : u64) -> u64
   let depth : u64 = 0
   while i < end
     let b = src.byte(i)
+    let raw = if b == 'r' and (i == at or not is_word_byte(src.byte(i - 1))) then raw_text_end(src, i, end)? else 0
+    if raw > 0 then
+      i = raw
+      continue
     if b == '"' then
-      i = text_end(src, i, end)?
+      i = if spells(src, i, end, "\"\"\"") then block_text_end(src, i, end)? else text_end(src, i, end)?
       continue
     if b == '\'' then
       -- A brace or quote in a character, such as `'}'`, closes nothing.
-      i += if i + 1 < end and src.byte(i + 1) == '\\' then 4 else 3
+      i = std.num.max(character_end(src, i, end), i + 1)
       continue
     if b == '{' then depth += 1
     if b == '}' then
@@ -110,6 +114,19 @@ pub def hole_end(src : str, at, end : u64) -> u64
       depth -= 1
     i += 1
   fail oops(at - 2, at, "this `$${` never closes", "add a closing `}`")
+
+--- Where the character in quotes at `i` ends, such as `'a'`, `'\\n'` or `'\\u{41}'`, or 0 when it isn't one.
+pub def character_end(src : str, i, hi : u64) -> u64 =
+  if i + 1 >= hi then return 0
+  let e =
+    if src.byte(i + 1) != '\\' then char_end(src, i + 1, hi)
+    else if spells(src, i, hi, "'\\x") then i + 5
+    else i + 3
+  if spells(src, i, hi, "'\\u{") then
+    while e < hi and src.byte(e) != '}'
+      e += 1
+    e += 1
+  if e < hi and src.byte(e) == '\'' then e + 1 else 0
 
 pub def number_end(src : str, at, end : u64, whole : bool) -> u64 =
   let i = at
@@ -229,11 +246,10 @@ def token_at(src : str, i, hi : u64, after_dot : bool) -> (Tok, u64)
     if spells(src, i, hi, "\"\"\"") then return (Tok.Text, block_text_end(src, i, hi)?)
     return (Tok.Text, text_end(src, i, hi)?)
   if b == '\'' then
-    let long = src[i..std.num.min(i + 4, hi)].starts_with("'\\u{")
-    let e = if long then i + (src[i..hi].find("}") ?? 0) + 1 else if i + 1 < hi and src.byte(i + 1) == '\\' then i + 3 else i + 2
-    if e >= hi or src.byte(e) != '\'' then
+    let e = character_end(src, i, hi)
+    if e == 0 or src.byte(i + 1) >= 128 then
       fail oops(i, i + 1, "a character is one ASCII letter in quotes, like `'a'`", "use `\"..\"` for text")
-    return (Tok.Char, e + 1)
+    return (Tok.Char, e)
   let n = op_len(src, i, hi)
   if n == 0 then fail oops(i, char_end(src, i, hi), "this character isn't part of blood-ml", "")
   (Tok.Op, i + n)

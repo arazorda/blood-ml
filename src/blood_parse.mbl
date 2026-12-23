@@ -22,8 +22,8 @@ pub record BloodReader
   caught : u64 = 0
   --- How many `f() { .. }` were read whose lambda has no `=>`.
   bare   : u64 = 0
-  --- Names that are keywords here, and got a `_`.
-  words  : Vec str = []
+  --- Names that are keywords here, and what they are called instead.
+  words  : Vec (str, str) = []
 
 --- The tokens of `src`, with the types of `Option<u64>.None` moved to the end, as in `Option.None<u64>`.
 --- Both mean the same to Blood, and blood-ml has only the second.
@@ -115,14 +115,20 @@ def unescaped(word : str) -> str = if word.starts_with("r#") then word[2..word.l
 pub def BloodReader.own(mut p : BloodReader) -> Name
   fails Diag =
   let n = p.plain()?
-  if is_reserved(n.text) and not p.words.contains(n.text) then p.words.push(n.text.clone())
+  if is_reserved(n.text) and not p.words.any(\w -> w.0 == n.text) then
+    let other = "${n.text}_"
+    while p.src.contains(other)
+      other.push("_")
+    p.words.push((n.text.clone(), other))
   Name { text = p.known_as(n.text), span = n.span }
 
 --- What the local `name` is called here.
 pub def BloodReader.known_as(p : BloodReader, name : str) -> str =
   if not p.answer.is_empty() and name == p.answer then "result"
-  else if p.words.contains(name) then "${name}_"
-  else name.clone()
+  else
+    for (word, other) in p.words
+      if word == name then return other.clone()
+    name.clone()
 
 --- `a.b.C`, joined by tight dots.
 pub def BloodReader.path(mut p : BloodReader) -> Name
@@ -441,6 +447,8 @@ pub def BloodReader.infix(mut p : BloodReader, least : u64) -> ExprId
     if two then op = ">>"
     let bind = blood_power(op)
     if bind == 0 or bind < least then break
+    -- A line that starts with `-x` is a step of its own.
+    if op == "-" and p.here().line_start and not p.toks[p.pos + 1].space_before then break
     p.pos += if two then 2 else 1
     if op == "is" then
       let pat = p.pattern()?
@@ -588,8 +596,8 @@ pub def BloodReader.for_(mut p : BloodReader, item : Option ExprId) -> ExprId
   fails Diag =
   let lo = p.here().span.lo
   p.take()
+  let pat = p.inner_pattern()?
   let header = std.mem.replace(mut p.header, item is .None)
-  let pat = p.pattern()?
   if p.at(":") then fail p.beyond("a type in a `for`", "")
   p.expect("in")?
   let access = p.access()

@@ -214,9 +214,13 @@ def BloodReader.signature(mut p : BloodReader) -> Signature
 def BloodReader.promise(mut p : BloodReader) -> ExprId
   fails Diag =
   if not (p.at("{") and p.word(p.pos + 2) == "=>") then fail p.beyond("this kind of `ensures`", "write `ensures { r => .. }` first")
+  let open = p.pos
   p.pos += 1
   p.answer = p.plain()?.text
   p.pos += 1
+  for i in p.pos..p.closer(open)
+    if p.answer != "result" and p.word(i) == "result" and p.word(i - 1) != "." then
+      fail bad(p.toks[i].span, "`result` is what blood-ml calls the value a function gives back", "give this another name first")
   let rule = p.steps(p.here().span.lo)?
   p.answer = ""
   rule

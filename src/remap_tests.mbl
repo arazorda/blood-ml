@@ -51,6 +51,8 @@ pub type Percent = u64 where self <= 100
 
 def want(p : Percent) -> u64 = p
 
+def unknown_method(p : Percent) -> u64 = p.look() -- ! no method `.look` on `Percent`
+
 def unproved(n : u64) -> u64 =
   let m = n
   want(m) -- ! might not be a `Percent`

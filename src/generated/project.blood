@@ -53,6 +53,8 @@ priv fn source_folder(root: str, rel: str) -> str needs { std.sys.Fs } fails { s
     let dir = joined(root, rel)
     let named = field_texts(std.sys.Fs.read_text("${dir}/package.blood")?, "src")
     let src = if named.len() > 0 { named[0].clone() } else if (std.sys.Fs.exists("${dir}/src")?) { "src" } else { "" }
+    if src == "." { src = "" }
+    if src.starts_with("./") { src = src[2..src.len()].clone() }
     if src.is_empty() { rel.clone() } else { joined(rel, src) }
 }
 

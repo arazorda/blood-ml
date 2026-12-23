@@ -75,6 +75,13 @@ def blank_before(src : str, at : u64) -> bool =
 
 pub def Printer.has_note(p : Printer, s : Span) -> bool = p.notes.any \n -> n.at > s.lo and n.at < s.hi
 
+--- Whether there is a comment beside one of `spans`, on its line or before the next.
+pub def Printer.has_note_between(p : Printer, spans : Vec Span) -> bool =
+  for i in 0..spans.len()
+    let next = if i + 1 < spans.len() then spans[i + 1].lo else line_end(p.src, spans[i].hi)
+    if p.notes.any(\n -> n.at >= spans[i].hi and n.at < next) then return true
+  false
+
 -- ---------- Layout ----------
 
 --- Writes `id` on the rest of this line if it goes there, and otherwise nothing.
@@ -139,7 +146,7 @@ def hangs(a : Ast, id : ExprId) -> bool =
     _ -> false
 
 --- Things in brackets, on this line or on one each. `spans` are where the Blood has them.
-def Printer.row(mut p : Printer, open, close : str, spans : Vec Span, one : (mut Printer, u64) -> ()) =
+pub def Printer.row(mut p : Printer, open, close : str, spans : Vec Span, one : (mut Printer, u64) -> ()) =
   let n = spans.len()
   p.put(open)
   if p.flat or n < 2 then
@@ -241,7 +248,7 @@ pub def Printer.expr(mut p : Printer, a : Ast, id : ExprId, least : u64, last : 
       p.put("]")
     .Construct { head, fields, rest } -> p.construct(a, head, fields, rest)
     .List { items } ->
-      if not p.flat and items.all(\x -> a.exprs[x.raw].kind is (.Lit { .. } | .Str { .. } | .Variant { .. } | .Name { .. })) then p.filled(a, items)
+      if not p.flat and not p.has_note(e.span) and items.all(\x -> a.exprs[x.raw].kind is (.Lit { .. } | .Str { .. } | .Variant { .. } | .Name { .. })) then p.filled(a, items)
       else p.row("[", "]", spans_of(a, items)) \(mut p, i) -> p.expr(a, items[i], 0, false)
     .Each { source, keep } -> p.each(a, source, keep)
     .Tuple { items }       -> p.row("(", ")", spans_of(a, items)) \(mut p, i) -> p.expr(a, items[i], 0, false)
@@ -408,6 +415,12 @@ def Printer.call(mut p : Printer, a : Ast, id : ExprId, callee : ExprId, args : 
   p.arguments(a, args, n)
 
 def Printer.arguments(mut p : Printer, a : Ast, args : Vec Arg, n : u64) =
+  let spans = [a.exprs[args[i].value.raw].span for i in 0..n]
+  if n > 1 and not p.flat and p.has_note_between(spans) then
+    p.row("(", ")", spans) \(mut p, i) ->
+      p.put(access_word(args[i].access))
+      p.expr(a, args[i].value, 0, false)
+    return
   p.put("(")
   p.depth += 1
   for i in 0..n
@@ -503,8 +516,10 @@ def Printer.binary(mut p : Printer, a : Ast, op : str, lhs, rhs : ExprId, last :
   p.expr(a, lhs, if bits or mixed then 13 else if power == 5 then 6 else power, false)
   if p.flat or not (op is ("&&" | "||")) then p.put(" $word ")
   else
+    p.trailing(a.exprs[lhs.raw].span.hi)
     p.depth += 1
-    p.line()
+    p.opening = true
+    p.begin(a.exprs[rhs.raw].span.lo)
     p.put("$word ")
     p.depth -= 1
   p.expr(a, rhs, if bits then 13 else power + 1, last)
@@ -540,7 +555,7 @@ def Printer.if_(mut p : Printer, a : Ast, cond, then_ : ExprId, else_ : Option E
 def ends_open(a : Ast, id : ExprId) -> bool =
   case a.exprs[id.raw].kind of
     .If { else_, .. } -> if else_ is .Some(x) then ends_open(a, x) else true
-    .Assign { value = x, .. } | .Return { value = .Some(x) } | .Fail { value = x } | .Lambda { body = x, .. } | .Default { fallback = x, .. } | .Binary { rhs = x, .. } | .Unary { operand = x, .. } | .TryResult { operand = x } -> ends_open(a, x)
+    .Assign { value = x, .. } | .Return { value = .Some(x) } | .Fail { value = x } | .Lambda { body = x, .. } | .Default { fallback = x, .. } | .Binary { rhs = x, .. } | .Unary { operand = x, .. } | .TryResult { operand = x } | .Defer { action = x, .. } | .Fork { body = x } | .Assert { cond = x } | .Move { operand = x } -> ends_open(a, x)
     _ -> false
 
 --- The cases, which end at `hi` in the Blood.

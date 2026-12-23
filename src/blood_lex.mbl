@@ -71,9 +71,9 @@ def blood_token(src : str, i, hi : u64) -> (Tok, u64)
       return (.Text, block_text_end(src, i, hi)?)
     return (.Text, blood_text_end(src, i, hi)?)
   if b == '\'' then
-    let from = if next == '\\' then i + 3 else i + 2
-    let more = src[std.num.min(from, hi)..hi].find("'") ?? fail bad(Span { lo = i, hi = i + 1 }, "this character never ends", "")
-    return (.Char, from + more + 1)
+    let end = character_end(src, i, hi)
+    if end == 0 then fail bad(Span { lo = i, hi = i + 1 }, "this character never ends", "")
+    return (.Char, end)
   for op in BLOOD_OPS
     if src[i..hi].starts_with(op) then return (.Op, i + op.len())
   if not BLOOD_SIGNS.contains(src[i..char_end(src, i, hi)]) then fail bad(Span { lo = i, hi = char_end(src, i, hi) }, "this character isn't part of Blood", "")

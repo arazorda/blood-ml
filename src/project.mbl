@@ -63,6 +63,9 @@ def source_folder(root, rel : str) -> str
   let dir = joined(root, rel)
   let named = field_texts(Fs.read_text("$dir/package.blood")?, "src")
   let src = if named.len() > 0 then named[0].clone() else if Fs.exists("$dir/src")? then "src" else ""
+  -- `blood` prints paths without the `.` a manifest may say.
+  if src == "." then src = ""
+  if src.starts_with("./") then src = src[2..src.len()].clone()
   if src.is_empty() then rel.clone() else joined(rel, src)
 
 --- The packages `root/workspace.blood` lists, relative to `root`.

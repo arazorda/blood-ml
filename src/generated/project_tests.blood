@@ -98,3 +98,13 @@ test "a package its workspace doesn't list is on its own" {
         assert (find_project("/w")?.ok_or(NotFound {})?.srcs == ["libs/deep/three", "libs/two"])
     }
 }
+
+test "a source folder of `.` is the package's own" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/p/lib")?
+        std.sys.write_text("/p/package.blood", "Package { name: \"p\", src: \".\" }\n")?
+        assert ((find_project("/p")? ?? fail NotFound {}).srcs == [""])
+        std.sys.write_text("/p/package.blood", "Package { name: \"p\", src: \"./lib\" }\n")?
+        assert ((find_project("/p")? ?? fail NotFound {}).srcs == ["lib"])
+    }
+}

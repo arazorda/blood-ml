@@ -86,6 +86,15 @@ pub fn Printer.has_note(p: Printer, s: Span) -> bool {
     p.notes.any({ n => n.at > s.lo && n.at < s.hi })
 }
 
+/// Whether there is a comment beside one of `spans`, on its line or before the next.
+pub fn Printer.has_note_between(p: Printer, spans: Vec<Span>) -> bool {
+    for i in 0..spans.len() {
+        let next = if i + 1 < spans.len() { spans[i + 1].lo } else { line_end(p.src, spans[i].hi) }
+        if (p.notes.any({ n => n.at >= spans[i].hi && n.at < next })) { return true }
+    }
+    false
+}
+
 /// Writes `id` on the rest of this line if it goes there, and otherwise nothing.
 priv fn Printer.tries(mut p: Printer, a: Ast, id: ExprId, least: u64, last: bool) -> bool {
     if p.flat {
@@ -161,7 +170,7 @@ priv fn hangs(a: Ast, id: ExprId) -> bool {
 }
 
 /// Things in brackets, on this line or on one each. `spans` are where the Blood has them.
-priv fn Printer.row(mut p: Printer, open: str, close: str, spans: Vec<Span>, one: (mut Printer, u64) -> ()) {
+pub fn Printer.row(mut p: Printer, open: str, close: str, spans: Vec<Span>, one: (mut Printer, u64) -> ()) {
     let n = spans.len()
     p.put(open)
     if p.flat || n < 2 {
@@ -279,7 +288,7 @@ pub fn Printer.expr(mut p: Printer, a: Ast, id: ExprId, least: u64, last: bool) 
         }
         .Construct { head, fields, rest } => p.construct(a, head, fields, rest),
         .List { items } => {
-            if (!p.flat && items.r#all({ x => a.exprs[x.raw].kind is .Lit { .. } | .Str { .. } | .Variant { .. } | .Name { .. } })) { p.filled(a, items) } else { p.row("[", "]", spans_of(a, items), { mut p, i => p.expr(a, items[i], 0, false) }) }
+            if (!p.flat && !p.has_note(e.span) && items.r#all({ x => a.exprs[x.raw].kind is .Lit { .. } | .Str { .. } | .Variant { .. } | .Name { .. } })) { p.filled(a, items) } else { p.row("[", "]", spans_of(a, items), { mut p, i => p.expr(a, items[i], 0, false) }) }
         }
         .Each { source, keep } => p.each(a, source, keep),
         .Tuple { items } => p.row("(", ")", spans_of(a, items), { mut p, i => p.expr(a, items[i], 0, false) }),
@@ -487,6 +496,14 @@ priv fn Printer.call(mut p: Printer, a: Ast, id: ExprId, callee: ExprId, args: V
 }
 
 priv fn Printer.arguments(mut p: Printer, a: Ast, args: Vec<Arg>, n: u64) {
+    let spans = [ a.exprs[args[i].value.raw].span for i in 0..n ]
+    if n > 1 && !p.flat && p.has_note_between(spans) {
+        p.row("(", ")", spans, { mut p, i =>
+            p.put(access_word(args[i].access))
+            p.expr(a, args[i].value, 0, false)
+        })
+        return
+    }
     p.put("(")
     p.depth += 1
     for i in 0..n {
@@ -596,8 +613,10 @@ priv fn Printer.binary(mut p: Printer, a: Ast, op: str, lhs: ExprId, rhs: ExprId
     let mixed = power == 12 && (a.exprs[lhs.raw].kind is .Binary { op: inner, .. }) && ml_power(inner) == 12 && (op != "*" || inner != "*")
     p.expr(a, lhs, if bits || mixed { 13 } else if power == 5 { 6 } else { power }, false)
     if p.flat || !(op is "&&" | "||") { p.put(" ${word} ") } else {
+        p.trailing(a.exprs[lhs.raw].span.hi)
         p.depth += 1
-        p.line()
+        p.opening = true
+        p.begin(a.exprs[rhs.raw].span.lo)
         p.put("${word} ")
         p.depth -= 1
     }
@@ -638,7 +657,7 @@ priv fn Printer.if_(mut p: Printer, a: Ast, cond: ExprId, then_: ExprId, else_: 
 priv fn ends_open(a: Ast, id: ExprId) -> bool {
     match a.exprs[id.raw].kind {
         .If { else_, .. } => if else_ is .Some(x) { ends_open(a, x) } else { true },
-        .Assign { value: x, .. } | .Return { value: .Some(x) } | .Fail { value: x } | .Lambda { body: x, .. } | .Default { fallback: x, .. } | .Binary { rhs: x, .. } | .Unary { operand: x, .. } | .TryResult { operand: x } => ends_open(a, x),
+        .Assign { value: x, .. } | .Return { value: .Some(x) } | .Fail { value: x } | .Lambda { body: x, .. } | .Default { fallback: x, .. } | .Binary { rhs: x, .. } | .Unary { operand: x, .. } | .TryResult { operand: x } | .Defer { action: x, .. } | .Fork { body: x } | .Assert { cond: x } | .Move { operand: x } => ends_open(a, x),
         _ => false,
     }
 }

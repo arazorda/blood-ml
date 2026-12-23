@@ -409,7 +409,9 @@ pub def Emitter.header(mut o : Emitter, a : Ast, id : ExprId) =
 --- in Blood; or anything else.
 def Emitter.call(mut o : Emitter, a : Ast, id : ExprId, first : Option Arg, args : Vec Arg) =
   let span = a.exprs[id.raw].span
-  if a.exprs[id.raw].kind is .Field { base, name } and not o.only_reads(name) then o.touch(a, base)
+  let named = if a.exprs[id.raw].kind is .Applied { base, .. } then base else id
+  if a.exprs[named.raw].kind is .Field { base, name } and not o.only_reads(name) then o.touch(a, base)
+  if o.refuses_types(a, id) then return
   if o.helper_at(a, id) is .Some(k) then
     o.call_helper(a, k, span, first, args)
     return
@@ -425,6 +427,14 @@ def Emitter.call(mut o : Emitter, a : Ast, id : ExprId, first : Option Arg, args
   o.put("${o.type_path(path)} { raw: ")
   if first is .Some(x) then o.arg(a, x) else o.arg(a, args[0])
   o.put(" }")
+
+--- Refuses `cut @u64` for a helper or newtype, which Blood knows by another name and with other types.
+def Emitter.refuses_types(mut o : Emitter, a : Ast, id : ExprId) -> bool =
+  let .Applied { base, .. } = a.exprs[id.raw].kind else return false
+  let path = dotted(a, base)
+  if o.helper_at(a, base) is .None and o.newtype_path(path) is .None then return false
+  o.errors.push(bad(a.exprs[id.raw].span, "`$path` can't be given its types with `@`", "leave them out, or write the type where its result is bound"))
+  true
 
 --- Whether a method called `name` can't change what it is called on. Without types there is no telling
 --- whose method it is, so only the commonest ones are trusted.
@@ -483,6 +493,7 @@ pub def Emitter.args(mut o : Emitter, a : Ast, before : Vec str, first : Option 
 --- A helper or newtype handed over by name becomes a lambda: neither is a function Blood knows.
 def Emitter.arg(mut o : Emitter, a : Ast, x : Arg) =
   let span = a.exprs[x.value.raw].span
+  if o.refuses_types(a, x.value) then return
   if o.helper_at(a, x.value) is .Some(k) then
     o.helper_lambda(a, k, span)
     return

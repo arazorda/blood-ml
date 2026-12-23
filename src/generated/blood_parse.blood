@@ -19,8 +19,8 @@ pub struct BloodReader {
     priv caught: u64 = 0
     /// How many `f() { .. }` were read whose lambda has no `=>`.
     priv bare: u64 = 0
-    /// Names that are keywords here, and got a `_`.
-    priv words: Vec<str> = []
+    /// Names that are keywords here, and what they are called instead.
+    priv words: Vec<(str, str)> = []
 }
 
 /// The tokens of `src`, with the types of `Option<u64>.None` moved to the end, as in `Option.None<u64>`.
@@ -135,13 +135,24 @@ priv fn unescaped(word: str) -> str {
 /// A name this definition makes up for itself. One that is a keyword here gets a `_`.
 pub fn BloodReader.own(mut p: BloodReader) -> Name fails { Diag } {
     let n = p.plain()?
-    if is_reserved(n.text) && !p.words.contains(n.text) { p.words.push(n.text.clone()) }
+    if (is_reserved(n.text) && !p.words.any({ w => w.0 == n.text })) {
+        let other = "${n.text}_"
+        while p.src.contains(other) {
+            other.push("_")
+        }
+        p.words.push((n.text.clone(), other))
+    }
     Name { text: p.known_as(n.text), span: n.span }
 }
 
 /// What the local `name` is called here.
 pub fn BloodReader.known_as(p: BloodReader, name: str) -> str {
-    if !p.answer.is_empty() && name == p.answer { "result" } else if p.words.contains(name) { "${name}_" } else { name.clone() }
+    if !p.answer.is_empty() && name == p.answer { "result" } else {
+        for (word, other) in p.words {
+            if word == name { return other.clone() }
+        }
+        name.clone()
+    }
 }
 
 /// `a.b.C`, joined by tight dots.
@@ -476,6 +487,7 @@ pub fn BloodReader.infix(mut p: BloodReader, least: u64) -> ExprId fails { Diag 
         if two { op = ">>" }
         let bind = blood_power(op)
         if bind == 0 || bind < least { break }
+        if op == "-" && p.here().line_start && !p.toks[p.pos + 1].space_before { break }
         p.pos += if two { 2 } else { 1 }
         if op == "is" {
             let pat = p.pattern()?
@@ -639,8 +651,8 @@ pub fn BloodReader.list(mut p: BloodReader, lo: u64) -> ExprId fails { Diag } {
 pub fn BloodReader.for_(mut p: BloodReader, item: Option<ExprId>) -> ExprId fails { Diag } {
     let lo = p.here().span.lo
     p.take()
+    let pat = p.inner_pattern()?
     let header = std.mem.replace(mut p.header, item is .None)
-    let pat = p.pattern()?
     if p.at(":") { fail p.beyond("a type in a `for`", "") }
     p.expect("in")?
     let access = p.access()
