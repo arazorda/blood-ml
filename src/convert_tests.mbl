@@ -247,11 +247,85 @@ test "long paths get an import when that is clear" =
 
 test "what blood-ml can't say is refused where it is" =
   let refused = [
-    ("@inline fn f() {}", "`@inline`"), ("fn f() { loop { break } }", "a `loop` without a name"), ("fn f() { g(x: 1) }", "a named argument"),
-    ("fn f(g: |u64| -> u64) {}", "this kind of function type"), ("fn f<const N: u64>() {}", "a number as a type variable"),
-    ("test \"x\" { provide { A = B } { () } }", "`Service = layer` in a `provide`"),
+    ("fn f() { quote { 1 } }", "`quote`"), ("fn f<const N: u64>() {}", "a number as a type variable"),
+    ("test \"x\"(n: u64) { () }", "a test with inputs"), ("fn f() { let r: R = .{ x: 1 } }", "a record without its name"),
+    ("enum E { priv A }", "a hidden variant"), ("fn f() { sql\"x\" }", "a string with a tag before it"),
   ]
   for (src, what) in refused
     assert converted("$src\n") == "! blood-ml has no way to write $what"
-  let .Err(errors) = convert("namespace m\nfn f() {}\n@inline fn g() {}\n", Names {}) else fail NotFound {}
-  assert errors[0].span.lo == 23
+  let .Err(errors) = convert("namespace m\nfn f() {}\nfn g() { quote { 1 } }\n", Names {}) else fail NotFound {}
+  assert errors[0].span.lo == 31
+
+test "attributes" =
+  let blood = """
+    @repr(C) @derive(Eq) @target(os = "macos")
+    pub struct S {
+        @json.Name("x") pub a: u64
+    }
+    @inline @overflow(wrap)
+    priv fn f(@ptr a: u64) {}
+    shareable extern service Sleep {
+        @c_symbol("nanosleep") fn sleep(n: u64) -> i32;
+        fn wait() = "wait"
+    }
+    """
+  assert converted(blood) == """
+    @repr(C) @target(os = "macos")
+    pub record S
+      @json.Name("x") pub a : u64
+      deriving Eq
+
+    @inline @overflow(wrap)
+    def f(@ptr a : u64) = ()
+
+    pub shareable extern service Sleep
+      @c_symbol("nanosleep")
+      def sleep(n : u64) -> i32
+      def wait() = "wait"
+
+    """
+
+test "type variables keep their order and their names" =
+  assert converted("priv fn f<U, T>(a: T, b: U) {}\n") == "def f(a : t, b : u)\n  forall u t =\n  ()\n"
+  assert converted("priv fn f<Key: Eq + ?Discard, V>(m: Map<Key, V>) {}\n") == "def f(m : Map key v)\n  forall key v\n  given Eq key\n  allows linear key =\n  ()\n"
+  assert converted("priv fn show<T: Show>() -> str { \"\" }\n") == "def show() -> str\n  forall t\n  given Show t =\n  \"\"\n"
+  assert converted("impl<Left: Eq> Eq for Two<Left> {}\n") == "impl Eq for Two left\n  forall left\n  given Eq left\n"
+
+test "loops of every kind" =
+  let blood = """
+    priv fn f(xs: Vec<u64>) -> u64 {
+        let a = loop { if g() { break 1 } }
+        let b = loop (i: u64 = 0, n = 1) {
+            if i > 3 { break n }
+            continue(i + 1, n * 2)
+        }
+        for x: u64 in xs { if x == b { return a } } else { return 0 }
+        a |= 1
+        [0u8; 16].len()
+    }
+    """
+  assert converted(blood) == """
+    def f(xs : Vec u64) -> u64 =
+      let a = loop
+        if g() then break 1
+      let b = loop (i : u64 = 0, n = 1)
+        if i > 3 then break n
+        continue(i + 1, n * 2)
+      for x : u64 in xs
+        if x == b then return a
+      else return 0
+      a |= 1
+      [0u8; 16].len()
+
+    """
+
+test "older closures" =
+  assert converted("priv fn f(g: |u64, mut S| -> bool, h: |str|) {}\n") == "def f(g : (u64, mut S) -> bool, h : str -> ()) = ()\n"
+  assert converted("priv fn f() { xs.map(|x| x + 1); g(|a: u64, mut b| -> u64 { a }, || h()) }\n") == "def f() =\n  xs.map(\\x -> x + 1)\n  g(\\(a : u64, mut b) : u64 -> a, \\() -> h())\n"
+
+test "steps where only a value can go" =
+  assert converted("priv fn f() {\n    {\n        defer a()\n        b()\n    }\n    g({ let x = 1; x })\n}\n") == "def f() =\n  do\n    defer a()\n    b()\n  g(do\n    let x = 1\n    x)\n"
+  assert converted("priv fn f() { provide { Fs = MemFs(), Host } { g() } }\n") == "def f() =\n  provide Fs = MemFs, Host\n    g()\n"
+
+test "arguments with names, and strings of bytes" =
+  assert converted("priv fn f() { g(1, width: 3, on: { => h() }); k(b\"\\x00$$\", c\"x\") }\n") == "def f() =\n  g(1, width = 3, on = \\() -> h())\n  k(b\"\\x00$$\", c\"x\")\n"

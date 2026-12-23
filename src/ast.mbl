@@ -93,6 +93,10 @@ pub data ExprKind
   --- `Line { sku = "tea", ..old }`
   | Construct { head : ExprId, fields : Vec FieldInit, rest : Option ExprId }
   | List { items : Vec ExprId }
+  --- `[0; 16]`
+  | Repeat { value : ExprId, len : str }
+  --- `width = 3`, among the arguments of a call.
+  | Labelled { name : Name, value : ExprId }
   --- `[x.name for x in xs if x.ok]`; `source` is a `For` whose body is `item`.
   | Each { source : ExprId, keep : Option ExprId }
   | Tuple { items : Vec ExprId }
@@ -104,19 +108,22 @@ pub data ExprKind
   --- Postfix `?`.
   | Propagate { operand : ExprId }
   | Move { operand : ExprId }
-  | Lambda { params : Vec LambdaParam, body : ExprId }
+  | Lambda { params : Vec LambdaParam, ret : Option TypeId, body : ExprId }
   | If { cond : ExprId, then_ : ExprId, else_ : Option ExprId }
   | Case { subject : ExprId, arms : Vec Arm }
   | Block { stmts : Vec ExprId }
   | Let { pat : PatId, ty : Option TypeId, value : ExprId, otherwise : Option ExprId }
   --- `op` is `=`, `+=` and so on.
   | Assign { place : ExprId, op : str, value : ExprId }
-  | For { access : Access, pat : PatId, start : ExprId, end : Option ExprId, inclusive : bool, body : ExprId }
+  --- `otherwise` runs when the loop ends by itself.
+  | For { over : Range, body : ExprId, otherwise : Option ExprId }
   | While { cond : ExprId, body : ExprId }
   --- `loop go(i = 0) = ..`
   | Loop { name : Name, state : Vec LoopVar, body : ExprId }
-  | Break
-  | Continue
+  --- `loop` without a name, which `break` leaves and `continue(..)` begins again.
+  | Cycle { state : Vec LoopVar, body : ExprId }
+  | Break { value : Option ExprId }
+  | Continue { args : Vec ExprId }
   | Return { value : Option ExprId }
   | Fail { value : ExprId }
   | Assert { cond : ExprId }
@@ -140,6 +147,21 @@ pub record Arg
   pub access : Access
   pub value  : ExprId
   deriving Copy
+
+--- `x : T in xs` or `i in a..b`, after a `for`.
+pub record Range
+  pub pat       : PatId
+  pub ty        : Option TypeId
+  pub access    : Access
+  pub start     : ExprId
+  pub end       : Option ExprId
+  pub inclusive : bool
+  deriving Copy
+
+--- `@inline` or `@overflow(wrap)`, before a definition.
+pub record Attr
+  pub name : Name
+  pub args : Vec ExprId
 
 pub record FieldInit
   pub name  : Name
@@ -179,6 +201,7 @@ pub record PatField
 
 pub record Item
   pub docs   : Vec str
+  pub attrs  : Vec Attr = []
   pub public : bool
   pub span   : Span
   pub kind   : ItemKind
@@ -193,8 +216,9 @@ pub data ItemKind
   --- `helpers` are the definitions under `where`.
   | Def { sig : Signature, body : ExprId, helpers : Vec Member }
   | Trait { name : Name, params : Vec str, members : Vec Member }
-  | Impl { trait_ : TypeId, for_ : TypeId, given_ : Vec Given, linear_vars : Vec str, members : Vec Member }
-  | Service { name : Name, shareable : bool, fallback : Option TypeId, members : Vec Member }
+  | Impl { trait_ : TypeId, for_ : TypeId, forall_ : Vec str, given_ : Vec Given, linear_vars : Vec str, members : Vec Member }
+  --- An `extern_` one is C code, and its functions give the names of symbols.
+  | Service { name : Name, shareable : bool, extern_ : bool, fallback : Option TypeId, members : Vec Member }
   --- `steps` build the layer's state: `let`, `defer` and `errdefer`, in order.
   | Layer { name : Name, params : Vec Param, provides : Vec TypeId, needs_ : Vec TypeId, fails_ : Vec TypeId, steps : Vec ExprId, members : Vec Member }
   | Bundle { name : Name, layers : Vec TypeId }
@@ -202,6 +226,7 @@ pub data ItemKind
 
 pub record FieldDecl
   pub docs    : Vec str
+  pub attrs   : Vec Attr = []
   pub public  : bool
   pub name    : Name
   pub ty      : TypeId
@@ -209,6 +234,7 @@ pub record FieldDecl
 
 pub record VariantDecl
   pub docs  : Vec str
+  pub attrs : Vec Attr = []
   pub name  : Name
   pub shape : VariantShape
 
@@ -218,6 +244,7 @@ pub data VariantShape
   | Fields { fields : Vec FieldDecl }
 
 pub record Param
+  pub attrs   : Vec Attr = []
   pub name    : Name
   pub access  : Access
   pub ty      : TypeId
@@ -231,6 +258,7 @@ pub record Given
 --- A `def` inside a trait, impl, service or layer, or under `where`. Without a body it is only promised.
 pub record Member
   pub docs    : Vec str
+  pub attrs   : Vec Attr = []
   pub sig     : Signature
   pub body    : Option ExprId
   pub helpers : Vec Member
@@ -239,6 +267,10 @@ pub record Signature
   pub name        : Name
   pub params      : Vec Param
   pub ret         : Option TypeId
+  --- Type variables it names itself, such as `forall key val`, in the order a call gives them.
+  pub forall_     : Vec str = []
+  --- For a `where` helper, those of the `def` above it.
+  pub lent        : Vec str = []
   pub given_      : Vec Given
   --- What the `def` above a helper requires, for those type variables the helper shares.
   pub inherited   : Vec Given = []

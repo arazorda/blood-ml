@@ -18,13 +18,7 @@ def BloodReader.item(mut p : BloodReader) -> Item
   let deriving_ : Vec TypeId = []
   p.vars = []
   p.words = []
-  while p.at("@")
-    p.take()
-    if not p.at("derive") then fail p.beyond("`@${p.word(p.pos)}`", "leave this definition in a `.blood` file")
-    p.take()
-    p.expect("(")?
-    for t in p.listed(")", \(mut p) -> p.ty()?)?
-      deriving_.push(t)
+  let attrs = p.attrs(mut deriving_)?
   let public = p.eat("pub") or not p.eat("priv")
   let linear_ = p.eat("linear")
   if not deriving_.is_empty() and not (p.at("struct") or p.at("enum")) then fail p.beyond("`@derive` on a `${p.word(p.pos)}`", "leave this definition in a `.blood` file")
@@ -41,7 +35,7 @@ def BloodReader.item(mut p : BloodReader) -> Item
       let (vars, _, _) = p.generics()?
       .Trait { name, params = vars, members = p.functions()? }
     "impl" -> p.impl_()?
-    "service" | "shareable" -> p.service(word == "shareable")?
+    "service" | "shareable" | "extern" -> p.service(word == "shareable", word)?
     "layer" -> p.layer()?
     "bundle" ->
       let name = p.path()?
@@ -51,7 +45,7 @@ def BloodReader.item(mut p : BloodReader) -> Item
       p.pos -= 1
       fail p.beyond("`$word`", "leave this definition in a `.blood` file")
   p.eat(";")
-  Item { docs = [], public, span = p.span_from(lo), kind }
+  Item { docs = [], attrs, public, span = p.span_from(lo), kind }
 
 --- `<T: Ord + Show, U: ?Discard>`: the variables as they are called here, and what is asked of them.
 def BloodReader.generics(mut p : BloodReader) -> (Vec str, Vec Given, Vec str)
@@ -82,14 +76,15 @@ def BloodReader.generics(mut p : BloodReader) -> (Vec str, Vec Given, Vec str)
         if not p.eat("+") then break)?
   (names, given_, linear_vars)
 
---- A letter for the type variable `name`: its own first one, if no other has it.
+--- What the type variable `name` is called here: `k` for `K`, or the next free letter, and `key` for `Key`.
 def BloodReader.free_letter(p : BloodReader, name : str) -> str =
-  let first = std.text.ascii_lower_str(name[0..1].clone())
-  let letters = "${first}abcdfghijklmnopqrstuvwxyz"
+  let small = std.text.ascii_lower_str(name)
+  if name.len() > 1 and is_var_name(small) and not p.vars.any(\v -> v.1 == small) then return small.clone()
+  let letters = "${small[0..1]}abcdfghijklmnopqrstuvwxyz"
   for i in 0..letters.len()
     let one = letters[i..i + 1].clone()
     if not p.vars.any(\v -> v.1 == one) then return one
-  first
+  small.clone()
 
 def BloodReader.struct_(mut p : BloodReader, public, linear_ : bool, move deriving_ : Vec TypeId) -> ItemKind
   fails Diag =
@@ -104,13 +99,13 @@ def BloodReader.fields(mut p : BloodReader, public : bool) -> Vec FieldDecl
   fails Diag =
   p.expect("{")?
   p.listed("}", \(mut p) ->
-    if p.at("@") then fail p.beyond("an attribute on a field", "")
+    let attrs = p.plain_attrs()?
     let shown = p.eat("pub") or not p.eat("priv")
     let name = p.plain()?
     p.expect(":")?
     let ty = p.ty()?
     let default : Option ExprId = if p.eat("=") then .Some(p.expression()?) else .None
-    FieldDecl { docs = [], public = shown and public, name, ty, default })?
+    FieldDecl { docs = [], attrs, public = shown and public, name, ty, default })?
 
 def BloodReader.enum_(mut p : BloodReader, linear_ : bool, move deriving_ : Vec TypeId) -> ItemKind
   fails Diag =
@@ -119,11 +114,13 @@ def BloodReader.enum_(mut p : BloodReader, linear_ : bool, move deriving_ : Vec 
   if not given_.is_empty() or not linear_vars.is_empty() then fail p.beyond("a bound on a type's variable", "")
   p.expect("{")?
   let variants = p.listed("}", \(mut p) ->
+    let attrs = p.plain_attrs()?
+    if p.at("priv") then fail p.beyond("a hidden variant", "leave this definition in a `.blood` file")
     let name = p.plain()?
     let shape : VariantShape = if p.at("{") then .Fields { fields = p.fields(false)? }
     else if p.eat("(") then .Items { types = p.listed(")", \(mut p) -> p.ty()?)? }
     else .Bare
-    VariantDecl { docs = [], name, shape })?
+    VariantDecl { docs = [], attrs, name, shape })?
   .Data { name, linear_, params, variants, deriving_ }
 
 def BloodReader.const_(mut p : BloodReader) -> ItemKind
@@ -175,11 +172,22 @@ def BloodReader.fn_(mut p : BloodReader) -> ItemKind
   p.answer = ""
   .Def { sig, body, helpers = [] }
 
+--- Marks where nothing can be derived.
+def BloodReader.plain_attrs(mut p : BloodReader) -> Vec Attr
+  fails Diag =
+  let deriving_ : Vec TypeId = []
+  let out = p.attrs(mut deriving_)?
+  if not deriving_.is_empty() then fail p.beyond("`@derive` here", "leave this definition in a `.blood` file")
+  out
+
 --- `{ .. }` or `= value`. One that is only promised has neither.
 def BloodReader.fn_body(mut p : BloodReader) -> Option ExprId
   fails Diag =
   if p.at("{") then return .Some(p.braces()?)
-  if p.eat("=") then
+  if p.at("=") then
+    -- blood-ml always writes a body in braces.
+    if not p.symbols then p.bars.push((p.here().span.lo, ""))
+    p.take()
     if p.at("@") then fail p.beyond("`@${p.word(p.pos + 1)}`", "leave this definition in a `.blood` file")
     return .Some(p.expression()?)
   .None
@@ -193,14 +201,13 @@ def BloodReader.signature(mut p : BloodReader) -> Signature
   p.expect("(")?
   let params = p.params()?
   let ret : Option TypeId = if p.eat("->") then .Some(p.ty()?) else .None
-  -- Whoever writes out the types of a call gives them in this order.
+  -- Whoever writes out the types of a call gives them in this order, and a long name has to be declared.
   let found : Vec str = []
   for x in params
-    type_vars(p.ast, x.ty, .None, mut found)
-  if ret is .Some(t) then type_vars(p.ast, t, .None, mut found)
-  if [v.clone() for v in found if vars.contains(v)] != vars then
-    fail bad(name.span, "blood-ml takes type variables in the order the types name them, and these have another", "change their order first")
-  let sig = Signature { name, params, ret, given_, linear_vars, needs_ = [], fails_ = [], requires_ = [], ensures_ = [] }
+    type_vars(p.ast, x.ty, vars, .None, mut found)
+  if ret is .Some(t) then type_vars(p.ast, t, vars, .None, mut found)
+  let plain = vars.all(\v -> is_type_var(v)) and [v.clone() for v in found if vars.contains(v)] == vars
+  let sig = Signature { name, params, ret, forall_ = if plain then [] else vars, given_, linear_vars, needs_ = [], fails_ = [], requires_ = [], ensures_ = [] }
   while true
     if p.eat("needs") then sig.needs_ = p.braced_types()?
     else if p.at("fails") then sig.fails_ = p.errors()?
@@ -229,14 +236,15 @@ def BloodReader.promise(mut p : BloodReader) -> ExprId
 def BloodReader.params(mut p : BloodReader) -> Vec Param
   fails Diag =
   p.listed(")", \(mut p) ->
-    if p.at("@") then fail p.beyond("an attribute on a parameter", "leave this definition in a `.blood` file")
+    let attrs = p.plain_attrs()?
+    if p.at("..") or p.at(".") then fail p.beyond("`...` in the parameters", "leave this definition in a `.blood` file")
     let access = p.access()
     if p.at("view") and not p.next_is(":") then fail p.beyond("a `view` parameter", "give it a `view` type first")
     let name = p.own()?
     p.expect(":")?
     let ty = p.ty()?
     let default : Option ExprId = if p.eat("=") then .Some(p.expression()?) else .None
-    Param { name, access, ty, default })?
+    Param { attrs, name, access, ty, default })?
 
 --- `{ fn .. fn .. }`, as in a trait or service.
 def BloodReader.functions(mut p : BloodReader) -> Vec Member
@@ -250,30 +258,36 @@ def BloodReader.functions(mut p : BloodReader) -> Vec Member
 def BloodReader.function(mut p : BloodReader) -> Member
   fails Diag =
   let outer = p.vars.clone()
+  let attrs = p.plain_attrs()?
   if not p.eat("fn") then fail p.beyond("`${p.word(p.pos)}` here", "leave this definition in a `.blood` file")
   p.words = []
   let sig = p.signature()?
   let body = p.fn_body()?
   p.eat(";")
   p.vars = outer
-  Member { docs = [], sig, body, helpers = [] }
+  Member { docs = [], attrs, sig, body, helpers = [] }
 
 def BloodReader.impl_(mut p : BloodReader) -> ItemKind
   fails Diag =
-  let (_, given_, linear_vars) = p.generics()?
+  let (vars, given_, linear_vars) = p.generics()?
   let trait_ = p.type_one()?
   p.expect("for")?
   let for_ = p.ty()?
   let members = if p.at("{") then p.functions()? else []
-  .Impl { trait_, for_, given_, linear_vars, members }
+  let forall_ = if vars.all(\v -> is_type_var(v)) then [] else vars
+  .Impl { trait_, for_, forall_, given_, linear_vars, members }
 
-def BloodReader.service(mut p : BloodReader, shareable : bool) -> ItemKind
+def BloodReader.service(mut p : BloodReader, shareable : bool, word : str) -> ItemKind
   fails Diag =
-  if shareable then p.expect("service")?
+  let extern_ = word == "extern" or shareable and p.eat("extern")
+  if word != "service" then p.expect("service")?
   let name = p.path()?
   if p.at("<") then fail p.beyond("a service with type variables", "")
   let fallback : Option TypeId = if p.eat("default") then .Some(p.type_one()?) else .None
-  .Service { name, shareable, fallback, members = p.functions()? }
+  p.symbols = extern_
+  let members = p.functions()?
+  p.symbols = false
+  .Service { name, shareable, extern_, fallback, members }
 
 def BloodReader.layer(mut p : BloodReader) -> ItemKind
   fails Diag =
@@ -290,8 +304,9 @@ def BloodReader.layer(mut p : BloodReader) -> ItemKind
   let members : Vec Member = []
   p.expect("{")?
   while not p.eat("}")
-    if p.at("fn") then members.push(p.function()?)
+    if p.at("fn") or p.at("@") then members.push(p.function()?)
     else if p.at("let") or p.at("defer") or p.at("errdefer") then
+      if not members.is_empty() then fail p.beyond("a layer's state after its functions", "move it above them first")
       steps.push(p.step()?)
       p.eat(";")
     else fail p.beyond("`${p.word(p.pos)}` in a layer", "leave this definition in a `.blood` file")

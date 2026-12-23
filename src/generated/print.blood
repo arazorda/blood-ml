@@ -14,6 +14,8 @@ pub struct Printer {
     /// Writing on one line, and whether something turned out not to go there.
     priv flat: bool = false
     priv failed: bool = false
+    /// What comes next may be a step although more follows it, as in `if a then x = 1 else ..`.
+    priv step_here: bool = false
     /// Right after a line that opens a block, where no blank line goes.
     priv opening: bool = true
     /// Full paths, and the names imported for them.
@@ -114,6 +116,7 @@ priv fn Printer.tries(mut p: Printer, a: Ast, id: ExprId, least: u64, last: bool
 }
 
 pub fn Printer.step(mut p: Printer, a: Ast, id: ExprId) {
+    p.step_here = true
     p.expr(a, id, 0, true)
 }
 
@@ -152,6 +155,7 @@ pub fn Printer.body(mut p: Printer, a: Ast, id: ExprId, last: bool) {
         return
     }
     p.put(" ")
+    p.step_here = true
     if p.tries(a, id, 0, last) { return }
     if hangs(a, id) { p.expr(a, id, 0, last) } else {
         p.text = p.text[0..(p.text.len() - 1)].clone()
@@ -162,7 +166,7 @@ pub fn Printer.body(mut p: Printer, a: Ast, id: ExprId, last: bool) {
 /// Whether `id` can start on a line and go on below it.
 priv fn hangs(a: Ast, id: ExprId) -> bool {
     match a.exprs[id.raw].kind {
-        .Case { .. } | .Construct { .. } | .List { .. } | .Together { .. } | .Scope { .. } | .WithTimeout { .. } | .Fork { .. } => true,
+        .Case { .. } | .Construct { .. } | .List { .. } | .Together { .. } | .Scope { .. } | .WithTimeout { .. } | .Fork { .. } | .Cycle { .. } => true,
         .Call { args, .. } => args.any({ x => a.exprs[x.value.raw].kind is .Lambda { .. } }) || args.len() == 1 && hangs(a, args[0].value),
         .Propagate { operand } | .Return { value: .Some(operand) } | .Fail { value: operand } => hangs(a, operand),
         _ => false,
@@ -210,7 +214,7 @@ priv fn tight(a: Ast, id: ExprId) -> u64 {
         .Applied { .. } => 14,
         .If { .. } | .Case { .. } | .Lambda { .. } | .Return { .. } | .Fail { .. } | .TryCatch { .. } | .TryResult { .. } => 0,
         .Block { .. } | .Let { .. } | .Assign { .. } | .For { .. } | .While { .. } | .Assert { .. } | .Defer { .. } => 0,
-        .Provide { .. } | .Together { .. } | .Scope { .. } | .Fork { .. } | .WithTimeout { .. } | .Loop { .. } => 0,
+        .Provide { .. } | .Together { .. } | .Scope { .. } | .Fork { .. } | .WithTimeout { .. } | .Loop { .. } | .Cycle { .. } | .Break { .. } | .Labelled { .. } => 0,
         _ => 16,
     }
 }
@@ -240,7 +244,9 @@ priv fn gives_unit(a: Ast, callee: ExprId, args: Vec<Arg>) -> bool {
 /// `id` where something that holds together at least as tightly as `least` goes. `last` says that nothing
 /// comes after it in this step.
 pub fn Printer.expr(mut p: Printer, a: Ast, id: ExprId, least: u64, last: bool) {
+    let here = p.step_here
     if !p.flat && p.tries(a, id, least, last) { return }
+    p.step_here = here
     if tight(a, id) < least {
         p.put("(")
         p.expr(a, id, 0, false)
@@ -248,14 +254,56 @@ pub fn Printer.expr(mut p: Printer, a: Ast, id: ExprId, least: u64, last: bool) 
         return
     }
     let e = a.exprs[id.raw]
+    if ((e.kind is .Let { .. } | .For { .. } | .While { .. } | .Assign { .. } | .Defer { .. } | .Assert { .. }) && !p.step_here) {
+        p.put("do")
+        p.nest(a, id)
+        return
+    }
+    p.step_here = false
     match e.kind {
         .Lit { text } => p.put(text),
         .Unit => p.put("()"),
         .Str { parts, block } => p.string(a, parts, block, e.span),
         .Name { name } => p.put(name),
         .Variant { name } => p.put(".${name}"),
-        .Break => p.put("break"),
-        .Continue => p.put("continue"),
+        .Break { value } => {
+            p.put("break")
+            if value is .Some(x) {
+                p.put(" ")
+                p.expr(a, x, 0, last)
+            }
+        }
+        .Continue { args } => {
+            p.put("continue")
+            if !args.is_empty() { p.row("(", ")", spans_of(a, args), { mut p, i => p.expr(a, args[i], 0, false) }) }
+        }
+        .Cycle { state, body } => {
+            p.put("loop")
+            if !state.is_empty() {
+                p.put(" (")
+                for i in 0..state.len() {
+                    if i > 0 { p.put(", ") }
+                    p.put(state[i].name.text)
+                    if state[i].ty is .Some(t) {
+                        p.put(" : ")
+                        p.ty(a, t)
+                    }
+                    p.put(" = ")
+                    p.expr(a, state[i].value, 0, false)
+                }
+                p.put(")")
+            }
+            p.nest(a, body)
+        }
+        .Repeat { value, len } => {
+            p.put("[")
+            p.expr(a, value, 0, false)
+            p.put("; ${len}]")
+        }
+        .Labelled { name, value } => {
+            p.put("${name.text} = ")
+            p.expr(a, value, 0, false)
+        }
         .Rethrow => p.put("rethrow"),
         .Field { base, name } => {
             let path = dotted(a, id)
@@ -325,7 +373,7 @@ pub fn Printer.expr(mut p: Printer, a: Ast, id: ExprId, least: u64, last: bool) 
             p.put("move ")
             p.expr(a, operand, 15, false)
         }
-        .Lambda { params, body } => p.lambda(a, params, body, last),
+        .Lambda { params, ret, body } => p.lambda(a, params, ret, body, last),
         .If { cond, then_, else_ } => p.if_(a, cond, then_, else_, last),
         .Case { subject, arms } => {
             p.put("case ")
@@ -352,10 +400,15 @@ pub fn Printer.expr(mut p: Printer, a: Ast, id: ExprId, least: u64, last: bool) 
             p.put(" ${op}")
             p.body(a, value, last)
         }
-        .For { access, pat, start, end, inclusive, body } => {
+        .For { over, body, otherwise } => {
             p.put("for ")
-            p.source(a, access, pat, start, end, inclusive)
+            p.source(a, over)
             p.nest(a, body)
+            if otherwise is .Some(x) {
+                p.line()
+                p.put("else")
+                p.body(a, x, last)
+            }
         }
         .While { cond, body } => {
             p.put("while ")
@@ -385,6 +438,7 @@ pub fn Printer.expr(mut p: Printer, a: Ast, id: ExprId, least: u64, last: bool) 
             p.put("provide ")
             for i in 0..layers.len() {
                 if i > 0 { p.put(", ") }
+                p.step_here = true
                 p.expr(a, layers[i], 0, false)
             }
             p.nest(a, body)
@@ -437,7 +491,8 @@ pub fn Printer.expr(mut p: Printer, a: Ast, id: ExprId, least: u64, last: bool) 
             p.nest(a, body)
         }
         .Block { .. } => {
-            if p.flat { p.failed = true } else { p.refuse(e.span, "a block in the middle of a line", "name its value with `let` first") }
+            p.put("do")
+            p.nest(a, id)
         }
         .Pipe { .. } | .Loop { .. } | .Gap => (),
     }
@@ -579,11 +634,11 @@ priv fn Printer.filled(mut p: Printer, a: Ast, items: Vec<ExprId>) {
 }
 
 priv fn Printer.each(mut p: Printer, a: Ast, source: ExprId, keep: Option<ExprId>) {
-    let .For { access, pat, start, end, inclusive, body } = a.exprs[source.raw].kind else { return }
+    let .For { over, body, .. } = a.exprs[source.raw].kind else { return }
     p.put("[")
     p.expr(a, body, 0, false)
     p.put(" for ")
-    p.source(a, access, pat, start, end, inclusive)
+    p.source(a, over)
     if keep is .Some(x) {
         p.put(" if ")
         p.expr(a, x, 0, false)
@@ -591,9 +646,14 @@ priv fn Printer.each(mut p: Printer, a: Ast, source: ExprId, keep: Option<ExprId
     p.put("]")
 }
 
-/// `x in xs` or `i in a..b`
-priv fn Printer.source(mut p: Printer, a: Ast, access: Access, pat: PatId, start: ExprId, end: Option<ExprId>, inclusive: bool) {
+/// `x : T in xs` or `i in a..b`
+priv fn Printer.source(mut p: Printer, a: Ast, over: Range) {
+    let Range { pat, ty, access, start, end, inclusive } = over
     p.pat(a, pat)
+    if ty is .Some(t) {
+        p.put(" : ")
+        p.ty(a, t)
+    }
     p.put(" in ${access_word(access)}")
     p.expr(a, start, 1, false)
     if end is .Some(x) {
@@ -623,8 +683,8 @@ priv fn Printer.binary(mut p: Printer, a: Ast, op: str, lhs: ExprId, rhs: ExprId
     p.expr(a, rhs, if bits { 13 } else { power + 1 }, last)
 }
 
-priv fn Printer.lambda(mut p: Printer, a: Ast, params: Vec<LambdaParam>, body: ExprId, last: bool) {
-    let bare = params.len() == 1 && (params[0].access is .Read) && (params[0].ty is .None)
+priv fn Printer.lambda(mut p: Printer, a: Ast, params: Vec<LambdaParam>, ret: Option<TypeId>, body: ExprId, last: bool) {
+    let bare = (ret is .None) && params.len() == 1 && (params[0].access is .Read) && (params[0].ty is .None)
     p.put(if bare { "\\" } else { "\\(" })
     for i in 0..params.len() {
         if i > 0 { p.put(", ") }
@@ -635,7 +695,12 @@ priv fn Printer.lambda(mut p: Printer, a: Ast, params: Vec<LambdaParam>, body: E
             p.ty(a, t)
         }
     }
-    p.put(if bare { " ->" } else { ") ->" })
+    if !bare { p.put(")") }
+    if ret is .Some(t) {
+        p.put(" : ")
+        p.plain(a, t)
+    }
+    p.put(" ->")
     p.body(a, body, last)
 }
 
@@ -657,7 +722,7 @@ priv fn Printer.if_(mut p: Printer, a: Ast, cond: ExprId, then_: ExprId, else_: 
 priv fn ends_open(a: Ast, id: ExprId) -> bool {
     match a.exprs[id.raw].kind {
         .If { else_, .. } => if else_ is .Some(x) { ends_open(a, x) } else { true },
-        .Assign { value: x, .. } | .Return { value: .Some(x) } | .Fail { value: x } | .Lambda { body: x, .. } | .Default { fallback: x, .. } | .Binary { rhs: x, .. } | .Unary { operand: x, .. } | .TryResult { operand: x } | .Defer { action: x, .. } | .Fork { body: x } | .Assert { cond: x } | .Move { operand: x } => ends_open(a, x),
+        .Assign { value: x, .. } | .Return { value: .Some(x) } | .Fail { value: x } | .Lambda { body: x, .. } | .Default { fallback: x, .. } | .Binary { rhs: x, .. } | .Unary { operand: x, .. } | .TryResult { operand: x } | .Defer { action: x, .. } | .Fork { body: x } | .Assert { cond: x } | .Move { operand: x } | .Break { value: .Some(x) } => ends_open(a, x),
         _ => false,
     }
 }
@@ -684,6 +749,23 @@ priv fn Printer.arms(mut p: Printer, a: Ast, arms: Vec<Arm>, hi: u64) {
     p.flush(hi)
     p.depth -= 1
     p.opening = false
+}
+
+/// `@inline @overflow(wrap) `, with a space after each.
+pub fn Printer.attrs(mut p: Printer, a: Ast, attrs: Vec<Attr>) {
+    for m in attrs {
+        p.put("@${p.short(m.name.text)}")
+        if !m.args.is_empty() { p.row("(", ")", spans_of(a, m.args), { mut p, i => p.expr(a, m.args[i], 0, false) }) }
+        p.put(" ")
+    }
+}
+
+/// The same on a line above what they are about.
+pub fn Printer.attrs_above(mut p: Printer, a: Ast, attrs: Vec<Attr>) {
+    if attrs.is_empty() { return }
+    p.attrs(a, attrs)
+    p.text = p.text.trim_end().clone()
+    p.line()
 }
 
 /// A type where a function type can go without brackets.

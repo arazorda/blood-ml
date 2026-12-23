@@ -2,6 +2,11 @@
 (doc) @comment.doc
 
 (string) @string
+(text) @string
+(raw) @string
+(attribute) @attribute
+((attribute) @type.builtin
+  (#any-of? @type.builtin "@u8" "@u16" "@u32" "@u64" "@i8" "@i16" "@i32" "@i64" "@f32" "@f64" "@bool" "@str"))
 (character) @string
 (escape) @string.escape
 (variable) @string.special

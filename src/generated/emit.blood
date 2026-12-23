@@ -311,7 +311,7 @@ pub fn Emitter.ty(mut o: Emitter, a: Ast, id: TypeId) {
             if o.self_ty is .Some(t) { o.ty(a, t) }
         }
         .Path { name, args } => {
-            o.put(o.type_path(name))
+            o.put(if (name is "buf" | "simd") && !args.is_empty() { name } else { o.type_path(name) })
             if args.len() > 0 {
                 o.put("<")
                 for i in 0..args.len() {
@@ -444,7 +444,7 @@ priv fn Emitter.pat_path(o: Emitter, path: str) -> str {
 priv fn Emitter.operand(mut o: Emitter, a: Ast, id: ExprId) {
     let e = a.exprs[id.raw]
     let atomic = {
-        e.kind is .Lit { .. } | .Str { .. } | .Unit | .Name { .. } | .Variant { .. } | .Field { .. } | .Call { .. } | .Index { .. } | .Slice { .. } | .List { .. } | .Each { .. } | .Applied { .. } | .Tuple { .. } | .Propagate { .. } | .Construct { .. } | .Pipe { .. }
+        e.kind is .Lit { .. } | .Str { .. } | .Unit | .Name { .. } | .Variant { .. } | .Field { .. } | .Call { .. } | .Index { .. } | .Slice { .. } | .List { .. } | .Each { .. } | .Repeat { .. } | .Applied { .. } | .Tuple { .. } | .Propagate { .. } | .Construct { .. } | .Pipe { .. }
     }
     if atomic {
         o.expr(a, id)
@@ -716,7 +716,7 @@ pub fn Emitter.expr(mut o: Emitter, a: Ast, id: ExprId) {
             o.put("move ")
             o.operand(a, operand)
         }
-        .Lambda { params, body } => o.lambda(a, params, body),
+        .Lambda { params, ret, body } => o.lambda(a, params, ret, body),
         .If { cond, then_, else_ } => {
             let mark = o.r#scope.len()
             o.put("if ")
@@ -761,12 +761,17 @@ pub fn Emitter.expr(mut o: Emitter, a: Ast, id: ExprId) {
             o.put(" ${op} ")
             o.expr(a, value)
         }
-        .For { access, pat, start, end, inclusive, body } => {
+        .For { over, body, otherwise } => {
+            let Range { pat, ty, access, start, end, inclusive } = over
             let mark = o.r#scope.len()
             if access is .Mut { o.touch(a, start) }
             o.put("for ")
             o.pat(a, pat)
             let bound = o.unbind_since(mark)
+            if ty is .Some(t) {
+                o.put(": ")
+                o.ty(a, t)
+            }
             o.put(" in ${access_word(access)}")
             match end {
                 .Some(x) => {
@@ -782,6 +787,10 @@ pub fn Emitter.expr(mut o: Emitter, a: Ast, id: ExprId) {
             o.braces(a, body)
             o.leave()
             o.r#scope.truncate(mark)
+            if otherwise is .Some(x) {
+                o.put(" else ")
+                o.braces(a, x)
+            }
         }
         .While { cond, body } => {
             let mark = o.r#scope.len()
@@ -794,13 +803,46 @@ pub fn Emitter.expr(mut o: Emitter, a: Ast, id: ExprId) {
             o.r#scope.truncate(mark)
         }
         .Loop { name, state, body } => o.named_loop(a, name, state, body),
-        .Break | .Continue => {
-            let word = if e.kind is .Break { "break" } else { "continue" }
+        .Cycle { state, body } => {
+            let mark = o.r#scope.len()
+            o.put("loop ")
+            o.loop_state(a, state)
+            for s in state {
+                o.bind(s.name.text)
+            }
+            o.frames.push(.Steps)
+            o.braces(a, body)
+            o.leave()
+            o.r#scope.truncate(mark)
+        }
+        .Break { .. } | .Continue { .. } => {
+            let word = if (e.kind is .Break { .. }) { "break" } else { "continue" }
             if o.frames.len() == 0 || o.frames[o.frames.len() - 1] != .Steps {
                 let named = o.frames.len() > 0 && o.frames[o.frames.len() - 1] == .Named
-                o.errors.push(bad(e.span, "`${word}` only works inside `for` and `while`", if named { "a named loop ends when its last step is a value" } else { "" }))
+                o.errors.push(bad(e.span, "`${word}` only works inside `for`, `while` and `loop`", if named { "a named loop ends when its last step is a value" } else { "" }))
             }
             o.put(word)
+            if (e.kind is .Break { value: .Some(x) }) {
+                o.put(" ")
+                o.expr(a, x)
+            }
+            if ((e.kind is .Continue { args }) && !args.is_empty()) {
+                o.put("(")
+                for i in 0..args.len() {
+                    if i > 0 { o.put(", ") }
+                    o.expr(a, args[i])
+                }
+                o.put(")")
+            }
+        }
+        .Repeat { value, len } => {
+            o.put("[")
+            o.expr(a, value)
+            o.put("; ${len}]")
+        }
+        .Labelled { name, value } => {
+            o.put("${escaped(name.text)}: ")
+            o.arg(a, Arg { access: .Read, value })
         }
         .Return { value } => {
             o.put("return")
@@ -886,7 +928,8 @@ pub fn Emitter.expr(mut o: Emitter, a: Ast, id: ExprId) {
 /// `[ item for pat in source if keep ]`. The item comes first in the text, but sees what `pat` binds, so
 /// the rest is written first and moved behind it.
 priv fn Emitter.each(mut o: Emitter, a: Ast, source: ExprId, keep: Option<ExprId>) {
-    let .For { access, pat, start, end, inclusive, body } = a.exprs[source.raw].kind else { return }
+    let .For { over, body, .. } = a.exprs[source.raw].kind else { return }
+    let Range { pat, ty, access, start, end, inclusive } = over
     let mark = o.r#scope.len()
     if access is .Mut { o.touch(a, start) }
     o.put("[ ")
@@ -894,6 +937,10 @@ priv fn Emitter.each(mut o: Emitter, a: Ast, source: ExprId, keep: Option<ExprId
     o.put(" for ")
     o.pat(a, pat)
     let bound = o.unbind_since(mark)
+    if ty is .Some(t) {
+        o.put(": ")
+        o.ty(a, t)
+    }
     o.put(" in ${access_word(access)}")
     match end {
         .Some(x) => {
@@ -969,7 +1016,7 @@ priv fn Emitter.tasks(mut o: Emitter, a: Ast, body: ExprId) {
 
 /// The right of `??`: leaving early needs no brackets, and Blood reads it better without.
 priv fn Emitter.fallback(mut o: Emitter, a: Ast, id: ExprId) {
-    if (a.exprs[id.raw].kind is .Return { .. } | .Fail { .. } | .Break | .Continue | .Default { .. } | .Block { .. }) {
+    if (a.exprs[id.raw].kind is .Return { .. } | .Fail { .. } | .Break { .. } | .Continue { .. } | .Default { .. } | .Block { .. }) {
         o.expr(a, id)
     } else { o.operand(a, id) }
 }
@@ -1017,9 +1064,9 @@ priv fn Emitter.construct(mut o: Emitter, a: Ast, head: ExprId, fields: Vec<Fiel
     o.put(if some { " }" } else { "}" })
 }
 
-priv fn Emitter.lambda(mut o: Emitter, a: Ast, params: Vec<LambdaParam>, body: ExprId) {
+priv fn Emitter.lambda(mut o: Emitter, a: Ast, params: Vec<LambdaParam>, ret: Option<TypeId>, body: ExprId) {
     let mark = o.r#scope.len()
-    o.put("{ ")
+    o.put(if ret is .Some(_) { "{ (" } else { "{ " })
     for i in 0..params.len() {
         if i > 0 { o.put(", ") }
         o.put(access_word(params[i].access))
@@ -1030,7 +1077,11 @@ priv fn Emitter.lambda(mut o: Emitter, a: Ast, params: Vec<LambdaParam>, body: E
             o.ty(a, t)
         }
     }
-    o.put(if params.len() > 0 { " =>" } else { "=>" })
+    if ret is .Some(t) {
+        o.put(") -> ")
+        o.ty(a, t)
+    }
+    o.put(if params.len() > 0 || (ret is .Some(_)) { " =>" } else { "=>" })
     o.frames.push(.Lambda)
     if (a.exprs[body.raw].kind is .Block { stmts }) {
         o.depth += 1
@@ -1139,9 +1190,8 @@ priv fn Emitter.arms_with(mut o: Emitter, a: Ast, arms: Vec<Arm>, tail: Option<s
     o.put("}")
 }
 
-priv fn Emitter.named_loop(mut o: Emitter, a: Ast, name: Name, state: Vec<LoopVar>, body: ExprId) {
-    let mark = o.r#scope.len()
-    o.put("loop ")
+/// `(i: u64 = 0, n = 1) `, or nothing.
+priv fn Emitter.loop_state(mut o: Emitter, a: Ast, state: Vec<LoopVar>) {
     if state.len() > 0 {
         o.put("(")
         for i in 0..state.len() {
@@ -1156,6 +1206,12 @@ priv fn Emitter.named_loop(mut o: Emitter, a: Ast, name: Name, state: Vec<LoopVa
         }
         o.put(") ")
     }
+}
+
+priv fn Emitter.named_loop(mut o: Emitter, a: Ast, name: Name, state: Vec<LoopVar>, body: ExprId) {
+    let mark = o.r#scope.len()
+    o.put("loop ")
+    o.loop_state(a, state)
     for s in state {
         o.bind(s.name.text)
     }

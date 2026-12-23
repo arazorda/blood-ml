@@ -12,7 +12,11 @@ pub def convert(src : str, names : Names) -> Result str (Vec Diag) =
   -- Short names are only a nicety, so without them if one gets in the way of another.
   let long = printed(src, m, p, [])?
   let short = printed(src, m, p, imports_for(src, p.toks, m, names))?
-  let from_ = blood_words(p.src, p.toks, false)
+  let from_ = [w.clone() for w in blood_words(p.src, p.toks, false) if not p.barred(w.at)]
+  for (at, now) in p.bars
+    if not now.is_empty() then
+      for k in 0..from_.len()
+        if from_[k].at.lo == at then from_[k].text = now.clone()
   let first : Option (Vec Diag) = .None
   for text in [short, long]
     let out = case format(text) of
@@ -22,6 +26,9 @@ pub def convert(src : str, names : Names) -> Result str (Vec Diag) =
       .None    -> return .Ok(out)
       .Some(d) -> if first is .None then first = .Some([d])
   .Err(first ?? [])
+
+--- Whether one of the bars of `|x| ..` is at `s`, and nothing in what blood-ml writes.
+def BloodReader.barred(p : BloodReader, s : Span) -> bool = p.bars.any \b -> b.0 == s.lo and b.1.is_empty()
 
 def read_blood(src : str) -> (Module, BloodReader)
   fails Diag =
@@ -54,7 +61,7 @@ def differs(out : str, m : Module, from_ : Vec Word, p : BloodReader, names : Na
     .Ok(x)  -> x
     .Err(e) -> return .Some(e)
   let changed = "blood-ml would change what this means, so it left the file alone"
-  if apart(from_, plain, true, p.caught, p.bare) is .Some(found) then return .Some(bad(found.0, "$changed (${found.1})", help))
+  if apart(from_, plain, true, p.caught, p.bare + p.units) is .Some(found) then return .Some(bad(found.0, "$changed (${found.1})", help))
   if apart(there, here, false, 0, 0) is .Some(found) then return .Some(bad(start, "$changed (${found.1}, in the Blood it makes)", help))
   .None
 
@@ -66,10 +73,11 @@ def settled(m : Module) -> Module =
   let out = m.clone()
   let kept = [operand.raw for e in m.ast.exprs if e.kind is .TryResult { operand }]
   for i in 0..m.ast.exprs.len()
+    if m.ast.exprs[i].kind is .Block { stmts } and stmts.is_empty() then out.ast.exprs[i].kind = .Unit
     if m.ast.exprs[i].kind is .Block { stmts } and stmts.len() == 1 and not kept.contains(i) then
       let step = stmts[0]
       -- A block in a block was written first, so it is settled already.
-      if not m.ast.exprs[step.raw].kind is .Let { .. } then out.ast.exprs[i].kind = out.ast.exprs[step.raw].kind.clone()
+      if not m.ast.exprs[step.raw].kind is (.Let { .. } | .Defer { .. }) then out.ast.exprs[i].kind = out.ast.exprs[step.raw].kind.clone()
   out
 
 --- One token of Blood that matters, and where it is.
@@ -94,7 +102,7 @@ def blood_words(src : str, toks : Vec Token, braces : bool) -> Vec Word =
   for k in i..toks.len()
     let t = toks[k]
     let s = t.text(src)
-    if t.kind == .End or s is ("," | ";" | "pub" | "priv") or not braces and s is ("{" | "}") then continue
+    if t.kind == .End or s is ("," | ";") or s is ("pub" | "priv") and toks[k + 1].kind == .Word or not braces and s is ("{" | "}") then continue
     if t.kind == .Text then s = canonical(s)
     out.push(Word { text = unescaped(s), at = t.span, soft = s is ("(" | ")") })
   out
@@ -103,7 +111,7 @@ def blood_words(src : str, toks : Vec Token, braces : bool) -> Vec Word =
 --- that stands for itself, which is `@@` here. In its holes brackets don't count, so nor do they anywhere.
 def canonical(s : str) -> str =
   let out = ""
-  let whole = s.replace("$$$$", "@@").replace("\n", "\\n")
+  let whole = s.replace("r#", "").replace("$$$$", "@@").replace("\n", "\\n")
   for part in whole.split("$$")
     let begins = part.starts_with("{") or not part.is_empty() and is_word_start(part.byte(0))
     if not out.is_empty() and not begins then out.push("@@")
@@ -128,21 +136,25 @@ def apart(a, b : Vec Word, loose : bool, caught, bare : u64) -> Option (Span, st
     while loose and k < b.len()
       if b[k].text == "try" and w.text != "try" and tries > 0 then tries -= 1
       else if b[k].text == "?" and w.text != "?" and asks > 0 then asks -= 1
-      else if b[k].text == "=>" and w.text != "=>" and arrows > 0 then arrows -= 1
+      else if b[k].text is ("=>" | "->") and w.text != b[k].text and arrows > 0 then arrows -= 1
       else if b[k].text == ":" and w.text != ":" and k + 1 < b.len() and renamed(before, b[k + 1].text) then k += 1
       else if not b[k].soft then break
       k += 1
     if k >= b.len() then return .Some((w.at, "`${w.text}` is lost"))
-    if w.text != b[k].text and not (loose and stands_for(w.text, b[k].text)) then return .Some((w.at, "`${w.text}` becomes `${b[k].text}`"))
+    if w.text != b[k].text and not (loose and stands_for(w.text, b[k].text)) then
+      let near = std.text.join([x.text.clone() for x in b[std.num.max(k, 6) - 6..k]], " ")
+      return .Some((w.at, "after `$near`, `${w.text}` becomes `${b[k].text}`"))
     last = w.at
     before = w.text.clone()
     k += 1
-  while loose and k < b.len() and b[k].soft
+  while loose and k < b.len()
+    if b[k].text is ("=>" | "->") and arrows > 0 then arrows -= 1
+    else if not b[k].soft then break
     k += 1
   if k < b.len() then .Some((last, "`${b[k].text}` is new")) else .None
 
 def stands_for(blood, ours : str) -> bool =
-  starts_upper(blood) and is_type_var(ours) or renamed(blood, ours) or ours == "result" and is_word_start(blood.byte(0))
+  starts_upper(blood) and is_var_name(ours) and (is_type_var(ours) or ours == std.text.ascii_lower_str(blood)) or renamed(blood, ours) or ours == "result" and is_word_start(blood.byte(0))
 
 --- Whether `ours` is `blood`, a keyword here, with a `_` or more after it.
 def renamed(blood, ours : str) -> bool =

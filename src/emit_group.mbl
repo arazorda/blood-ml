@@ -11,8 +11,8 @@ pub def Emitter.group(mut o : Emitter, a : Ast, it : Item) =
       for m in members
         let own : Vec str = []
         for q in m.sig.params
-          type_vars(a, q.ty, .None, mut own)
-        if m.sig.ret is .Some(t) then type_vars(a, t, .None, mut own)
+          type_vars(a, q.ty, m.sig.forall_, .None, mut own)
+        if m.sig.ret is .Some(t) then type_vars(a, t, m.sig.forall_, .None, mut own)
         for v in own
           if not params.contains(v) then
             o.errors.push(bad(m.sig.name.span,
@@ -27,10 +27,10 @@ pub def Emitter.group(mut o : Emitter, a : Ast, it : Item) =
             "make this a `service`"))
       o.members(a, members, [], Around { vars = params.clone() }, name.text)
       o.mark(lo, name.span)
-    .Impl { trait_, for_, given_, linear_vars, members } ->
+    .Impl { trait_, for_, forall_, given_, linear_vars, members } ->
       let vars : Vec str = []
-      type_vars(a, trait_, .None, mut vars)
-      type_vars(a, for_, .None, mut vars)
+      type_vars(a, trait_, forall_, .None, mut vars)
+      type_vars(a, for_, forall_, .None, mut vars)
       o.check_given(a, vars, given_)
       o.put("impl")
       o.generics(a, vars, given_, linear_vars)
@@ -46,15 +46,15 @@ pub def Emitter.group(mut o : Emitter, a : Ast, it : Item) =
         self_ty = .Some(for_)
       }, owner)
       o.mark(lo, a.types[trait_.raw].span)
-    .Service { name, shareable, fallback, members } ->
-      o.put("${vis(it.public)}${if shareable then "shareable " else ""}service ")
+    .Service { name, shareable, extern_, fallback, members } ->
+      o.put("${vis(it.public)}${if shareable then "shareable " else ""}${if extern_ then "extern " else ""}service ")
       o.path_name(name)
       if fallback is .Some(t) then
         o.put(" default ")
         o.ty(a, t)
       for m in members
         o.check_promise(a, m.sig, "service")
-      o.members(a, members, [], Around {}, name.text)
+      o.members(a, members, [], Around { extern_ }, name.text)
       o.mark(lo, name.span)
     .Layer { name, params, provides, needs_, fails_, steps, members } ->
       let mark = o.scope.len()
@@ -115,6 +115,7 @@ def Emitter.members(
     first = false
     o.line()
     o.docs(m.docs)
+    o.attrs(a, m.attrs)
     let lo = o.text.len()
     o.define(a, m.sig, m.body, m.helpers, around, "$owner.${m.sig.name.text}")
     o.mark(lo, m.sig.name.span)

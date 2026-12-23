@@ -1,0 +1,113 @@
+--- Every v0.6 and v0.7 form at least once.
+module forms.more
+
+import std.sys (Fs)
+
+--- Names of any length for type variables, once they are declared.
+pub record Two left right
+  pub first  : left
+  pub second : right
+  deriving Eq
+
+trait Counted
+  def count(x : Self) -> u64
+
+impl Counted for Two left right
+  forall left right
+  given Eq left
+  def count(x : Two left right) -> u64 = if x.first == x.first then 2 else 0
+
+pub def swapped(move t : Two left right) -> Two right left
+  forall left right =
+  let Two { first, second } = move t
+  Two { first = second, second = first }
+
+--- Attributes go above what they are about.
+@inline @overflow(wrap)
+def mixed(a, b : u64) -> u64 = (a ^ b) * 31
+
+record Options
+  width : u64 = 80
+  --- After a dot, any word can be a name.
+  all   : bool = false
+
+def shown(text : str, o : Options) -> str = if o.all or text.len() <= o.width then text.clone() else text[0..o.width].clone()
+
+--- The options of a call go by name.
+def short(text : str) -> str = shown(text, width = 3)
+
+--- A loop without a name runs until a `break`, which may give its value.
+def halvings(n : u64) -> u64 =
+  let left = n
+  let steps : u64 = 0
+  loop
+    if left < 2 then break steps
+    left /= 2
+    steps += 1
+
+def triangle(n : u64) -> u64 =
+  loop (i : u64 = 0, sum : u64 = 0)
+    if i > n then break sum
+    continue(i + 1, sum + i)
+
+--- The `else` of a `for` is for when nothing left it early.
+def first_big(xs : Vec u64) -> u64 =
+  for x : u64 in xs
+    if x > 9 then return x
+  else return 0
+
+def flags() -> u64 =
+  let f : u64 = 1
+  f |= 4
+  f <<= 1
+  f
+
+def evens(n : u64) -> Vec u64 = [i * 2 for i in 0..n if i != 1]
+
+def nothing() -> Option u64 = Option.None @u64
+
+def fallback(x : Option u64) -> u64 =
+  x ??
+    let y : u64 = 2
+    y + 1
+
+--- With a block, `try` keeps what every step in it fails with.
+def tried(xs : Vec u64, a, b : u64) -> bool =
+  let both = try
+    xs.get(a)? + xs.get(b)?
+  both.is_ok()
+
+def zeros() -> [u8; 4] = [0; 4]
+
+def poem() -> str =
+  """
+  Roses are "red",
+    ${zeros().len()} petals.
+  """
+
+test "type variables with names" =
+  let t = swapped(Two { first = "a", second = 1u64 })
+  assert t == Two { first = 1u64, second = "a" } and Counted.count(t) == 2
+
+test "loops without names" =
+  assert halvings(9) == 3 and triangle(4) == 10
+  assert first_big([1, 12, 30]) == 12 and first_big([1]) == 0
+
+test "values of every kind" =
+  assert flags() == 10 and evens(4) == [0, 4, 6] and nothing() is .None
+  assert fallback(.None) == 3 and fallback(.Some(9)) == 9
+  assert tried([1, 2], 0, 1) and not tried([1], 0, 1) and not tried([1], 1, 0)
+  assert poem() == "Roses are \"red\",\n  4 petals."
+  assert r"\d$" == "\\d$$" and b"ab\x00".len() == 3
+  assert short("abcdef") == "abc" and mixed(1, 2) == 93
+
+test "steps in the middle of a call" =
+  let n = std.num.max(3, do
+    let a : u64 = 2
+    a * a)
+  assert n == 4
+
+test "one service standing in for another" =
+  provide Fs = std.sys.MemFs
+    std.sys.write_text("/a", "x")?
+    assert Fs.read_text("/a")? == "x"

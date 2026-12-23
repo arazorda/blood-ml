@@ -59,3 +59,8 @@ test "comments go where their variants go" =
   assert tidy("data D\n= A\n--- One.\n| B\n") == "data D\n  = A\n  --- One.\n  | B\n"
 
 test "a file with a mistake is left alone" = assert tidy("def f( = 1\n") == "expected a parameter, found `=`"
+
+test "attributes stay on top of their definition" =
+  let kept = "def a() = 1\n\n-- why\n@inline @overflow(wrap)\ndef b(@ptr x : u64) =\n  c\n\n@cold\ndef d() = loop (i = 0)\n  continue(i + 1)\n"
+  assert tidy(kept) == kept
+  assert tidy("def a() = 1\n@inline\n\ndef b() =\n  g @u64(1)\n") == "def a() = 1\n\n@inline\ndef b() =\n  g @u64(1)\n"

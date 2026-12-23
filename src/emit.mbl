@@ -259,7 +259,8 @@ pub def Emitter.ty(mut o : Emitter, a : Ast, id : TypeId) =
     .Path { name, .. } if name == "Self" and o.self_ty is .Some(_) ->
       if o.self_ty is .Some(t) then o.ty(a, t)
     .Path { name, args } ->
-      o.put(o.type_path(name))
+      -- These two are Blood's own when they have types after them.
+      o.put(if name is ("buf" | "simd") and not args.is_empty() then name else o.type_path(name))
       if args.len() > 0 then
         o.put("<")
         for i in 0..args.len()
@@ -363,7 +364,7 @@ def Emitter.pat_path(o : Emitter, path : str) -> str =
 def Emitter.operand(mut o : Emitter, a : Ast, id : ExprId) =
   let e = a.exprs[id.raw]
   let atomic =
-    e.kind is (.Lit { .. } | .Str { .. } | .Unit | .Name { .. } | .Variant { .. } | .Field { .. } | .Call { .. } | .Index { .. } | .Slice { .. } | .List { .. } | .Each { .. } | .Applied { .. } | .Tuple { .. } | .Propagate { .. } | .Construct { .. } | .Pipe { .. })
+    e.kind is (.Lit { .. } | .Str { .. } | .Unit | .Name { .. } | .Variant { .. } | .Field { .. } | .Call { .. } | .Index { .. } | .Slice { .. } | .List { .. } | .Each { .. } | .Repeat { .. } | .Applied { .. } | .Tuple { .. } | .Propagate { .. } | .Construct { .. } | .Pipe { .. })
   if atomic then
     o.expr(a, id)
     return
@@ -588,7 +589,7 @@ pub def Emitter.expr(mut o : Emitter, a : Ast, id : ExprId) =
     .Move { operand } ->
       o.put("move ")
       o.operand(a, operand)
-    .Lambda { params, body } -> o.lambda(a, params, body)
+    .Lambda { params, ret, body } -> o.lambda(a, params, ret, body)
     .If { cond, then_, else_ } ->
       let mark = o.scope.len()
       o.put("if ")
@@ -627,12 +628,16 @@ pub def Emitter.expr(mut o : Emitter, a : Ast, id : ExprId) =
       o.expr(a, place)
       o.put(" $op ")
       o.expr(a, value)
-    .For { access, pat, start, end, inclusive, body } ->
+    .For { over, body, otherwise } ->
+      let Range { pat, ty, access, start, end, inclusive } = over
       let mark = o.scope.len()
       if access is .Mut then o.touch(a, start)
       o.put("for ")
       o.pat(a, pat)
       let bound = o.unbind_since(mark)
+      if ty is .Some(t) then
+        o.put(": ")
+        o.ty(a, t)
       o.put(" in ${access_word(access)}")
       case end of
         .Some(x) ->
@@ -646,6 +651,9 @@ pub def Emitter.expr(mut o : Emitter, a : Ast, id : ExprId) =
       o.braces(a, body)
       o.leave()
       o.scope.truncate(mark)
+      if otherwise is .Some(x) then
+        o.put(" else ")
+        o.braces(a, x)
     .While { cond, body } ->
       let mark = o.scope.len()
       o.put("while ")
@@ -656,13 +664,39 @@ pub def Emitter.expr(mut o : Emitter, a : Ast, id : ExprId) =
       o.leave()
       o.scope.truncate(mark)
     .Loop { name, state, body } -> o.named_loop(a, name, state, body)
-    .Break | .Continue ->
-      let word = if e.kind is .Break then "break" else "continue"
+    .Cycle { state, body } ->
+      let mark = o.scope.len()
+      o.put("loop ")
+      o.loop_state(a, state)
+      for s in state
+        o.bind(s.name.text)
+      o.frames.push(.Steps)
+      o.braces(a, body)
+      o.leave()
+      o.scope.truncate(mark)
+    .Break { .. } | .Continue { .. } ->
+      let word = if e.kind is .Break { .. } then "break" else "continue"
       if o.frames.len() == 0 or o.frames[o.frames.len() - 1] != .Steps then
         let named = o.frames.len() > 0 and o.frames[o.frames.len() - 1] == .Named
-        o.errors.push(bad(e.span, "`$word` only works inside `for` and `while`",
+        o.errors.push(bad(e.span, "`$word` only works inside `for`, `while` and `loop`",
           if named then "a named loop ends when its last step is a value" else ""))
       o.put(word)
+      if e.kind is .Break { value = .Some(x) } then
+        o.put(" ")
+        o.expr(a, x)
+      if e.kind is .Continue { args } and not args.is_empty() then
+        o.put("(")
+        for i in 0..args.len()
+          if i > 0 then o.put(", ")
+          o.expr(a, args[i])
+        o.put(")")
+    .Repeat { value, len } ->
+      o.put("[")
+      o.expr(a, value)
+      o.put("; $len]")
+    .Labelled { name, value } ->
+      o.put("${escaped(name.text)}: ")
+      o.arg(a, Arg { access = .Read, value })
     .Return { value } ->
       o.put("return")
       if value is .Some(x) then
@@ -729,7 +763,8 @@ pub def Emitter.expr(mut o : Emitter, a : Ast, id : ExprId) =
 --- `[ item for pat in source if keep ]`. The item comes first in the text, but sees what `pat` binds, so
 --- the rest is written first and moved behind it.
 def Emitter.each(mut o : Emitter, a : Ast, source : ExprId, keep : Option ExprId) =
-  let .For { access, pat, start, end, inclusive, body } = a.exprs[source.raw].kind else return
+  let .For { over, body, .. } = a.exprs[source.raw].kind else return
+  let Range { pat, ty, access, start, end, inclusive } = over
   let mark = o.scope.len()
   if access is .Mut then o.touch(a, start)
   o.put("[ ")
@@ -737,6 +772,9 @@ def Emitter.each(mut o : Emitter, a : Ast, source : ExprId, keep : Option ExprId
   o.put(" for ")
   o.pat(a, pat)
   let bound = o.unbind_since(mark)
+  if ty is .Some(t) then
+    o.put(": ")
+    o.ty(a, t)
   o.put(" in ${access_word(access)}")
   case end of
     .Some(x) ->
@@ -798,7 +836,7 @@ def Emitter.tasks(mut o : Emitter, a : Ast, body : ExprId) =
 
 --- The right of `??`: leaving early needs no brackets, and Blood reads it better without.
 def Emitter.fallback(mut o : Emitter, a : Ast, id : ExprId) =
-  if a.exprs[id.raw].kind is (.Return { .. } | .Fail { .. } | .Break | .Continue | .Default { .. } | .Block { .. }) then
+  if a.exprs[id.raw].kind is (.Return { .. } | .Fail { .. } | .Break { .. } | .Continue { .. } | .Default { .. } | .Block { .. }) then
     o.expr(a, id)
   else o.operand(a, id)
 
@@ -838,9 +876,9 @@ def Emitter.construct(mut o : Emitter, a : Ast, head : ExprId, fields : Vec Fiel
     some = true
   o.put(if some then " }" else "}")
 
-def Emitter.lambda(mut o : Emitter, a : Ast, params : Vec LambdaParam, body : ExprId) =
+def Emitter.lambda(mut o : Emitter, a : Ast, params : Vec LambdaParam, ret : Option TypeId, body : ExprId) =
   let mark = o.scope.len()
-  o.put("{ ")
+  o.put(if ret is .Some(_) then "{ (" else "{ ")
   for i in 0..params.len()
     if i > 0 then o.put(", ")
     o.put(access_word(params[i].access))
@@ -849,7 +887,10 @@ def Emitter.lambda(mut o : Emitter, a : Ast, params : Vec LambdaParam, body : Ex
     if params[i].ty is .Some(t) then
       o.put(": ")
       o.ty(a, t)
-  o.put(if params.len() > 0 then " =>" else "=>")
+  if ret is .Some(t) then
+    o.put(") -> ")
+    o.ty(a, t)
+  o.put(if params.len() > 0 or ret is .Some(_) then " =>" else "=>")
   o.frames.push(.Lambda)
   if a.exprs[body.raw].kind is .Block { stmts } then
     o.depth += 1
@@ -944,9 +985,8 @@ def Emitter.arms_with(mut o : Emitter, a : Ast, arms : Vec Arm, tail : Option st
 
 -- ---------- Named loops ----------
 
-def Emitter.named_loop(mut o : Emitter, a : Ast, name : Name, state : Vec LoopVar, body : ExprId) =
-  let mark = o.scope.len()
-  o.put("loop ")
+--- `(i: u64 = 0, n = 1) `, or nothing.
+def Emitter.loop_state(mut o : Emitter, a : Ast, state : Vec LoopVar) =
   if state.len() > 0 then
     o.put("(")
     for i in 0..state.len()
@@ -958,6 +998,11 @@ def Emitter.named_loop(mut o : Emitter, a : Ast, name : Name, state : Vec LoopVa
       o.put(" = ")
       o.expr(a, state[i].value)
     o.put(") ")
+
+def Emitter.named_loop(mut o : Emitter, a : Ast, name : Name, state : Vec LoopVar, body : ExprId) =
+  let mark = o.scope.len()
+  o.put("loop ")
+  o.loop_state(a, state)
   for s in state
     o.bind(s.name.text)
   o.scope.push(Bound { name = name.text.clone(), kind = .Loop })

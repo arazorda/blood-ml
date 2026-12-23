@@ -13,6 +13,10 @@
       "required": false,
       "types": [
         {
+          "type": "attribute",
+          "named": true
+        },
+        {
           "type": "boolean",
           "named": true
         },
@@ -61,6 +65,10 @@
           "named": true
         },
         {
+          "type": "raw",
+          "named": true
+        },
+        {
           "type": "self",
           "named": true
         },
@@ -70,6 +78,10 @@
         },
         {
           "type": "string",
+          "named": true
+        },
+        {
+          "type": "text",
           "named": true
         },
         {
@@ -103,6 +115,10 @@
       "required": false,
       "types": [
         {
+          "type": "attribute",
+          "named": true
+        },
+        {
           "type": "boolean",
           "named": true
         },
@@ -151,6 +167,10 @@
           "named": true
         },
         {
+          "type": "raw",
+          "named": true
+        },
+        {
           "type": "self",
           "named": true
         },
@@ -160,6 +180,10 @@
         },
         {
           "type": "string",
+          "named": true
+        },
+        {
+          "type": "text",
           "named": true
         },
         {
@@ -254,6 +278,10 @@
       "required": false,
       "types": [
         {
+          "type": "attribute",
+          "named": true
+        },
+        {
           "type": "boolean",
           "named": true
         },
@@ -302,6 +330,10 @@
           "named": true
         },
         {
+          "type": "raw",
+          "named": true
+        },
+        {
           "type": "self",
           "named": true
         },
@@ -311,6 +343,10 @@
         },
         {
           "type": "string",
+          "named": true
+        },
+        {
+          "type": "text",
           "named": true
         },
         {
@@ -333,6 +369,10 @@
       "required": false,
       "types": [
         {
+          "type": "attribute",
+          "named": true
+        },
+        {
           "type": "boolean",
           "named": true
         },
@@ -381,6 +421,10 @@
           "named": true
         },
         {
+          "type": "raw",
+          "named": true
+        },
+        {
           "type": "self",
           "named": true
         },
@@ -390,6 +434,10 @@
         },
         {
           "type": "string",
+          "named": true
+        },
+        {
+          "type": "text",
           "named": true
         },
         {
@@ -445,6 +493,10 @@
       "required": false,
       "types": [
         {
+          "type": "attribute",
+          "named": true
+        },
+        {
           "type": "boolean",
           "named": true
         },
@@ -493,6 +545,10 @@
           "named": true
         },
         {
+          "type": "raw",
+          "named": true
+        },
+        {
           "type": "self",
           "named": true
         },
@@ -502,6 +558,10 @@
         },
         {
           "type": "string",
+          "named": true
+        },
+        {
+          "type": "text",
           "named": true
         },
         {
@@ -553,6 +613,10 @@
       "required": false,
       "types": [
         {
+          "type": "attribute",
+          "named": true
+        },
+        {
           "type": "boolean",
           "named": true
         },
@@ -601,6 +665,10 @@
           "named": true
         },
         {
+          "type": "raw",
+          "named": true
+        },
+        {
           "type": "self",
           "named": true
         },
@@ -610,6 +678,10 @@
         },
         {
           "type": "string",
+          "named": true
+        },
+        {
+          "type": "text",
           "named": true
         },
         {
@@ -705,6 +777,10 @@
       "required": false,
       "types": [
         {
+          "type": "attribute",
+          "named": true
+        },
+        {
           "type": "boolean",
           "named": true
         },
@@ -757,6 +833,10 @@
           "named": true
         },
         {
+          "type": "raw",
+          "named": true
+        },
+        {
           "type": "self",
           "named": true
         },
@@ -766,6 +846,10 @@
         },
         {
           "type": "string",
+          "named": true
+        },
+        {
+          "type": "text",
           "named": true
         },
         {
@@ -817,6 +901,10 @@
       "multiple": true,
       "required": false,
       "types": [
+        {
+          "type": "attribute",
+          "named": true
+        },
         {
           "type": "boolean",
           "named": true
@@ -878,6 +966,10 @@
           "named": true
         },
         {
+          "type": "raw",
+          "named": true
+        },
+        {
           "type": "self",
           "named": true
         },
@@ -891,6 +983,10 @@
         },
         {
           "type": "test",
+          "named": true
+        },
+        {
+          "type": "text",
           "named": true
         },
         {
@@ -948,6 +1044,29 @@
     }
   },
   {
+    "type": "text",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": false,
+      "types": [
+        {
+          "type": "escape",
+          "named": true
+        },
+        {
+          "type": "hole",
+          "named": true
+        },
+        {
+          "type": "variable",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
     "type": "variant",
     "named": true,
     "fields": {},
@@ -975,6 +1094,10 @@
     "named": false
   },
   {
+    "type": "\"\"\"",
+    "named": false
+  },
+  {
     "type": "#",
     "named": false
   },
@@ -996,6 +1119,10 @@
   },
   {
     "type": "&&",
+    "named": false
+  },
+  {
+    "type": "&=",
     "named": false
   },
   {
@@ -1075,6 +1202,10 @@
     "named": false
   },
   {
+    "type": "<<=",
+    "named": false
+  },
+  {
     "type": "<=",
     "named": false
   },
@@ -1096,6 +1227,10 @@
   },
   {
     "type": ">>",
+    "named": false
+  },
+  {
+    "type": ">>=",
     "named": false
   },
   {
@@ -1127,6 +1262,10 @@
     "named": false
   },
   {
+    "type": "^=",
+    "named": false
+  },
+  {
     "type": "`",
     "named": false
   },
@@ -1149,6 +1288,10 @@
   {
     "type": "assert",
     "named": false
+  },
+  {
+    "type": "attribute",
+    "named": true
   },
   {
     "type": "break",
@@ -1204,6 +1347,10 @@
     "named": false
   },
   {
+    "type": "do",
+    "named": false
+  },
+  {
     "type": "doc",
     "named": true,
     "extra": true
@@ -1225,6 +1372,10 @@
     "named": true
   },
   {
+    "type": "extern",
+    "named": false
+  },
+  {
     "type": "fail",
     "named": false
   },
@@ -1238,6 +1389,10 @@
   },
   {
     "type": "for",
+    "named": false
+  },
+  {
+    "type": "forall",
     "named": false
   },
   {
@@ -1341,6 +1496,10 @@
     "named": false
   },
   {
+    "type": "raw",
+    "named": true
+  },
+  {
     "type": "record",
     "named": false
   },
@@ -1398,11 +1557,11 @@
   },
   {
     "type": "type",
-    "named": true
+    "named": false
   },
   {
     "type": "type",
-    "named": false
+    "named": true
   },
   {
     "type": "variable",
@@ -1430,6 +1589,10 @@
   },
   {
     "type": "|",
+    "named": false
+  },
+  {
+    "type": "|=",
     "named": false
   },
   {

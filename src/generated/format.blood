@@ -51,6 +51,8 @@ priv struct Row {
     priv kind: RowKind = .Other
     priv blank: bool
     priv top: bool = false
+    /// Only marks such as `@inline`, for the definition below.
+    priv leads: bool = false
 }
 
 /// `src` laid out afresh, or what is wrong with it.
@@ -160,13 +162,14 @@ priv fn rows_of(src: str, toks: Vec<Token>, lines: Vec<Line>) -> Vec<Row> {
             let (c, b) = waiting[w]
             rows.push(comment_row(c, comment_col(old, c.col, l.col, col), b && !(deeper && w == 0)))
         }
-        let top = !inside && l.col == 1 && !goes_on_from_above(word)
+        let leads = !inside && l.col == 1 && only_marks(src, toks, l)
+        let top = !inside && l.col == 1 && !leads && !goes_on_from_above(word)
         if top { in_record = starts_record(src, toks, l) }
         let (text, arrow, colon) = spaced(src, toks, l)
         let (kind, mark): (RowKind, u64) = {
             if level.cases && arrow > 0 && !text.ends_with("->") { (.Case, arrow) } else if in_record && !top && !inside && colon > 0 { (.Field, colon) } else { (.Other, 0) }
         }
-        rows.push(Row { col, text, comment: l.comment.clone(), mark, kind, blank: blank && (!deeper || !waiting.is_empty()), top })
+        rows.push(Row { col, text, comment: l.comment.clone(), mark, kind, blank: blank && (!deeper || !waiting.is_empty()), top, leads })
         waiting = []
         blank = false
         for i in l.lo..l.hi {
@@ -240,6 +243,27 @@ priv fn goes_on_from_above(s: str) -> bool {
     closes(s) || (s is "=" | "|" | "then" | "else" | "catch" | "where")
 }
 
+/// Whether `l` has nothing but `@inline @overflow(wrap)` and the like.
+priv fn only_marks(src: str, toks: Vec<Token>, l: Line) -> bool {
+    let i = l.lo
+    while i + 1 < l.hi && toks[i].text(src) == "@" {
+        i += 2
+        while i + 1 < l.hi && toks[i].text(src) == "." {
+            i += 2
+        }
+        if i < l.hi && toks[i].text(src) == "(" {
+            let depth: u64 = 0
+            while i < l.hi {
+                if opens(toks[i].text(src)) { depth += 1 }
+                if closes(toks[i].text(src)) { depth -= 1 }
+                i += 1
+                if depth == 0 { break }
+            }
+        }
+    }
+    i == l.hi && l.lo < l.hi
+}
+
 priv fn starts_record(src: str, toks: Vec<Token>, l: Line) -> bool {
     for i in l.lo..l.hi {
         match toks[i].text(src) {
@@ -292,7 +316,7 @@ priv fn ends_value(src: str, toks: Vec<Token>, i: u64) -> bool {
     match toks[i].kind {
         .Text | .Number | .Char => true,
         .Op => closes(s) || s == "?",
-        .Word => !is_reserved(s) || is_member(src, toks, i) || (s is "true" | "false" | "scope" | "with_timeout"),
+        .Word => !is_reserved(s) || is_member(src, toks, i) || (s is "true" | "false" | "scope" | "with_timeout" | "continue"),
         _ => false,
     }
 }
@@ -367,6 +391,7 @@ priv fn space_items(mut rows: Vec<Row>) {
     let previous: Option<u64> = .None
     for i in 0..rows.len() {
         if i > 0 && is_comment(rows[i]) && rows[i - 1].col > 1 { rows[i].blank = true }
+        if i > 0 && rows[i - 1].leads { rows[i].blank = false }
         if !rows[i].top { continue }
         let head = i
         while head > 0 && is_comment(rows[head - 1]) && !rows[head].blank {
@@ -382,9 +407,9 @@ priv fn space_items(mut rows: Vec<Row>) {
     }
 }
 
-/// Whether `r` is a comment outside every definition.
+/// Whether `r` is a comment outside every definition, or marks for one.
 priv fn is_comment(r: Row) -> bool {
-    r.text.is_empty() && r.col == 1
+    r.col == 1 && (r.text.is_empty() || r.leads)
 }
 
 priv fn first_word(s: str) -> str {
@@ -394,7 +419,7 @@ priv fn first_word(s: str) -> str {
 /// Whether the definition at row `i` goes on in the next line of code.
 priv fn takes_more(rows: Vec<Row>, i: u64) -> bool {
     for k in (i + 1)..rows.len() {
-        if !rows[k].text.is_empty() { return !rows[k].top }
+        if !rows[k].text.is_empty() { return !(rows[k].top || rows[k].leads) }
     }
     false
 }

@@ -87,7 +87,7 @@ An app *inside* the fork can use the real parser: a probe that called `blood.par
 | Function types | `(a, b) -> c`, including GADT constructors | One convention, matching how functions are defined |
 | Blocks | `=` followed by an indented block. **No `do`.** After lines such as `needs` and `fails`, the last of them ends with the `=`, and the body starts in their column. | Blood is strict, so `do` carries no meaning. A lone `=` line was the least readable part of real programs, and with no `=` nothing shows where the code begins. |
 | Lambdas | `\x -> ..`, in the brackets or after them: `v.col("root", box) \(mut v) -> ..`. A lambda after the call is its last argument. | Nested blocks end without `)))`. Haskell's `BlockArguments` |
-| Type variables | A **single** lowercase letter is a type variable. There are no longer ones. | Otherwise the typo `u46` silently becomes a generic. `pub struct point` is legal Blood. **[tested]** |
+| Type variables | A **single** lowercase letter is a type variable. Longer ones are declared: `forall key val`, or in the head of a type. | Otherwise the typo `u46` silently becomes a generic. `pub struct point` is legal Blood. **[tested]** |
 | Constraints | `given Ord a` | Frees `where`, which would clash with GADT bodies |
 | Linear values | `allows linear a` (Blood's `?Discard`) | Reads as English |
 | `where` | Only two jobs: refinements (`u64 where self <= 100`) and local helpers | It had four |
@@ -96,7 +96,7 @@ An app *inside* the fork can use the real parser: a probe that called `blood.par
 | Pipes | `x \|> f(a)` means `f(x, a)`. Binds tighter than `??`. One that starts a line takes everything above it in that value, however far in it sits. | Blood's library takes the subject **first**, unlike OCaml and F# |
 | Logic | `and`, `or`, `not`. `not x == y` means `not (x == y)`. | Blood's `!x == y` means `(!x) == y` |
 | Records | `:` for types, `=` for values: `Line { sku = "tea", price = 200 }` | One colon, one meaning |
-| Loops | `loop go(i = 0, acc = 0) = ...`; a non-tail `go` is an error | See below |
+| Loops | `loop go(i = 0, acc = 0) = ...`; a non-tail `go` is an error. `loop` with no name runs until a `break`. | See below |
 | Unit | Functions get no argument; constructors get unit: `.Ok ()` emits `.Ok(())` | Blood refuses `.Ok()`. **[tested]** |
 | Layers | `layer Fixed(value : u64) provides Rates` | Keeps `:` for types |
 | Keywords | Contextual wherever possible, except in expressions: `all`, `race`, `race_ok`, `scope`, `fork` and `with_timeout` are reserved | `data` is used as a name thousands of times in `std/` and `pkg/`. Blood can tell `all {` from a name `all`; indentation can't: `for x in all` followed by a block could mean either. |
@@ -135,6 +135,7 @@ Stages are in order, not dated. From v0.3 on, stages only **add** syntax; code f
 | **v0.4** Editor support | nothing | stock Blood | **Built** |
 | **v0.5** Formatter | nothing; goes last, once the syntax has settled | stock Blood | **Built** |
 | **v0.6** Itself | lists with `for`, types for a call, raw and `"""` strings; `convert` | stock Blood | **Built** |
+| **v0.7** Gaps | attributes, named arguments, free loops, `forall`, `do`, `extern service` | stock Blood | **Built** |
 | **v1** Native frontend | nothing — same source, native errors | fork | Dropped; see §2 |
 | **v2** Proofs | `proved` | fork of Blood, still through blood-ml | Design; opens the fork |
 | **v3** Associated types | `type Item` in traits | fork | Design |
@@ -308,6 +309,50 @@ let got = try
 * **Types for a call use `@`, as in Haskell.** They always follow the whole name, though Blood also allows `Option<u64>.None`.
 * **`"""` works as in Haskell and Blood**: the line that closes it says how far in the text is.
 * A `try` with a block and no `catch` keeps the failures of every step in it. `try f(g()?)` only keeps those of `f`.
+
+### v0.7 — Gaps (stock Blood)
+
+```haskell
+@inline @overflow(wrap)
+def mix(a, b : u64) -> u64 = (a ^ b) * 31
+
+pub def keys(m : Map key val) -> Vec key
+  forall key val =
+  ...
+
+let steps = loop
+  n /= 2
+  if n < 2 then break n
+
+loop (i = 0, sum : u64 = 0)
+  if i > n then break sum
+  continue(i + 1, sum + i)
+
+for x : u64 in xs
+  if x > 9 then return x
+else return 0
+
+open_window("Today", width = 460)
+flags |= 4
+let zeros = [0u8; 16]
+let magic = b"\x7fELF"
+xs.sort_by \(a, b : Line) : Ordering -> a.qty.cmp(b.qty)
+
+let n = max(3, do
+  let a = 2
+  a * a)
+
+extern service Sleep
+  @c_symbol("nanosleep")
+  def sleep(ns : u64) -> i32
+```
+
+* **What to add came from counting.** `convert` ran over the 3,251 files of Blood's library, packages and apps. After v0.6 it could write 461 of them, and what stopped it most went in. Now it is 2,691. What is left is in [LIMITS.md](LIMITS.md), and mostly belongs to the standard library itself.
+* **Attributes are Blood's**, except that a value inside uses `=`, as everywhere: `@json.Name("x", skip = true)`. `@derive` stays `deriving`.
+* **`forall`, as in Haskell**, so that the typo `u46` is still an error.
+* **`:` says what a lambda gives**, `\(x : u64) : str -> ..`, since `:` always means "has type".
+* **`do` only stands where steps couldn't otherwise**: inside a call, or as a scope of its own. After `=` it would say nothing, so there it is refused.
+* On the line of a `then`, an `else` belongs to the `if`, not to a `for`.
 
 ### v1 — Native frontend (fork)
 

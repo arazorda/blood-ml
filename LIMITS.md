@@ -58,6 +58,7 @@ These hold in hand-written `.blood` files too.
 | What happens | Do this |
 |---|---|
 | Every `fork` has to be joined on every path, and a `?` is a way out. | Join them all first: `let p = x.join()`, `let q = y.join()`, then `p? + q?`. |
+| A `try` that keeps a failure can only keep one type of them: `parse_u64(s)?` has two. | Add a `catch`, or give them one `data` type. |
 | A `fork` can fail with only one type of error. `fork parse_u64(s)?` has two. | Catch inside it, or wrap both in one `data` type. |
 
 ## blood-ml's limits
@@ -79,8 +80,9 @@ These hold in hand-written `.blood` files too.
 | `all`, `race`, `race_ok`, `scope`, `fork` and `with_timeout` are keywords, though Blood lets you use them as names. | Rename on import: `import a.b (all as every)`. After a dot they are fine: `xs.all(f)`, `P { scope = s }`. |
 | Types for a call go after the whole name: `Option.None @u64`, not `Option @u64.None`. | Blood takes them in either place. |
 | Several steps can't stand inside a line, as in Blood's `f({ let a = 1; a })`. | Name the value with `let`. |
-| Type variables are single letters. | `a`, not `elem`. |
-| There is no `extern`, `quote`, `open` or proof. | Write it in a `.blood` file beside; see [FUTURE.md](FUTURE.md). |
+| A type variable with a longer name has to be declared, or it counts as a type that doesn't exist. | `forall elem` under the signature or the `impl` line. In `record Pair left right` the head declares them. |
+| There is no `quote`, `open` or proof, and no way to say what a callback may keep (Blood's `from`), to spread a layer (`..`), to leave out a record's name (`.{ .. }`), or to give a test inputs. | Write it in a `.blood` file beside; see [FUTURE.md](FUTURE.md). |
+| `do` is only for steps where one value goes, as in `f(do ..)`, or for a scope of its own. After `=`, `then` and `->` it is refused. | Leave it out there. |
 
 ### Errors
 
@@ -99,10 +101,9 @@ These hold in hand-written `.blood` files too.
 ### `blood-ml convert`
 
 * One thing blood-ml can't write stops the whole file, and only the first is reported. Fix it in the Blood, or move that definition to a file of its own.
-* It refuses a function whose type variables aren't in the order its types name them, since a call could give them in that order.
 * In a type others can't see, fields lose their `pub`, which makes no difference.
 * Names that are keywords in blood-ml get a `_`, but not those of functions and types. Rename these first.
-* Files next to each other are converted one by one, so names of a sibling type stay as they were.
+* It reads older Blood too, such as `|x| x + 1` closures, but not a file with two namespaces.
 
 ### In the editor
 

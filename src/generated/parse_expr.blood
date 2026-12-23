@@ -3,7 +3,13 @@ namespace blood_ml
 
 /// What follows `=`, `->`, `then` and so on: an indented block, or one statement on this line.
 pub fn Parser.body(mut p: Parser) -> ExprId fails { Diag } {
+    p.no_do()?
     if p.at_block() { p.block()? } else { p.statement()? }
+}
+
+/// A `do` is for steps where none could stand otherwise, such as inside a call.
+priv fn Parser.no_do(p: Parser) fails { Diag } {
+    if p.at("do") && !p.here().line_start { fail bad(p.here().span, "I didn't expect `do` here", "drop the `do`: an indented block needs no word before it") }
 }
 
 pub fn Parser.block(mut p: Parser) -> ExprId fails { Diag } {
@@ -76,6 +82,7 @@ priv fn Parser.piped(mut p: Parser, lo: u64, above: ExprId, in_step: bool) -> Ex
 
 /// A body that is only part of a value, so a `|>` on a later line is for the whole of it.
 priv fn Parser.branch(mut p: Parser) -> ExprId fails { Diag } {
+    p.no_do()?
     if p.at_block() { return p.block()? }
     let outer = std.mem.replace(mut p.in_branch, true)
     let body = p.statement()?
@@ -106,7 +113,7 @@ pub fn Parser.statement(mut p: Parser) -> ExprId fails { Diag } {
         return p.ast.expr(span, .Assert { cond })
     }
     let left = p.expression()?
-    for op in ["=", "+=", "-=", "*=", "/=", "%="] {
+    for op in ["=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>="] {
         if p.at(op) {
             let _ = p.take()
             let value = p.body()?
@@ -130,28 +137,30 @@ priv fn Parser.let_(mut p: Parser) -> ExprId fails { Diag } {
 }
 
 priv fn Parser.for_(mut p: Parser, lo: u64) -> ExprId fails { Diag } {
-    let (pat, access, start, end, inclusive) = p.range()?
+    let over = p.range()?
     let body = p.block()?
+    let otherwise: Option<ExprId> = if !p.in_branch && p.eat("else") { .Some(p.body()?) } else { .None }
     let span = p.span_from(lo)
-    p.ast.expr(span, .For { access, pat, start, end, inclusive, body })
+    p.ast.expr(span, .For { over, body, otherwise })
 }
 
 /// The `for x in xs` of a list, whose items are `item`.
 priv fn Parser.source(mut p: Parser, lo: u64, item: ExprId) -> ExprId fails { Diag } {
-    let (pat, access, start, end, inclusive) = p.range()?
+    let over = p.range()?
     let span = p.span_from(lo)
-    p.ast.expr(span, .For { access, pat, start, end, inclusive, body: item })
+    p.ast.expr(span, .For { over, body: item, otherwise: .None })
 }
 
 /// `x in xs` or `i in a..b`.
-priv fn Parser.range(mut p: Parser) -> (PatId, Access, ExprId, Option<ExprId>, bool) fails { Diag } {
+priv fn Parser.range(mut p: Parser) -> Range fails { Diag } {
     let pat = p.pattern()?
+    let ty: Option<TypeId> = if p.eat(":") { .Some(p.full_type()?) } else { .None }
     let _ = p.expect("in")?
     let access = p.access()
     let start = p.expression()?
     let inclusive = p.at("..=")
-    let end: Option<ExprId> = if p.eat("..") || p.eat("..=") { .Some(p.expression()?) } else { .None };
-    (pat, access, start, end, inclusive)
+    let end: Option<ExprId> = if p.eat("..") || p.eat("..=") { .Some(p.expression()?) } else { .None }
+    Range { pat, ty, access, start, end, inclusive }
 }
 
 /// How tightly an infix operator binds; 0 for a token that isn't one.
@@ -395,7 +404,15 @@ priv fn Parser.names_type(p: Parser, id: ExprId) -> bool {
     }
 }
 
-priv fn Parser.argument(mut p: Parser) -> Arg fails { Diag } {
+pub fn Parser.argument(mut p: Parser) -> Arg fails { Diag } {
+    if p.at_kind(.Word) && p.next_is("=") {
+        let lo = p.here().span.lo
+        let name = p.foreign_name("a name")?
+        let _ = p.take()
+        let value = if p.at("\\") { p.lambda(false)? } else { p.expression()? }
+        let span = p.span_from(lo)
+        return Arg { access: .Read, value: p.ast.expr(span, .Labelled { name, value }) }
+    }
     let access = p.access()
     Arg { access, value: if p.at("\\") { p.lambda(false)? } else { p.expression()? } }
 }
@@ -473,8 +490,14 @@ priv fn Parser.primary(mut p: Parser) -> ExprId fails { Diag } {
     if p.eat("[") {
         let source: Option<ExprId> = .None
         let keep: Option<ExprId> = .None
+        let len = ""
         let items = p.listed("]", { mut p =>
             let item = p.expression()?
+            if p.eat(";") {
+                if !p.at_kind(.Number) { fail p.unexpected("how many, as a number") }
+                len = p.here_text()
+                let _ = p.take()
+            }
             if p.eat("for") {
                 source = .Some(p.source(lo, item)?)
                 if p.eat("if") { keep = .Some(p.expression()?) }
@@ -485,6 +508,10 @@ priv fn Parser.primary(mut p: Parser) -> ExprId fails { Diag } {
             item
         })?
         let span = p.span_from(lo)
+        if !len.is_empty() {
+            if items.len() > 1 { fail bad(span, "`[x; n]` holds nothing else", "") }
+            return p.ast.expr(span, .Repeat { value: items[0], len })
+        }
         if source is .Some(x) {
             if items.len() > 1 {
                 fail bad(span, "a list made with `for` holds nothing else", "make the lists one by one")
@@ -508,13 +535,19 @@ priv fn Parser.word(mut p: Parser) -> ExprId fails { Diag } {
         let _ = p.take()
         return p.ast.expr(t.span, .Lit { text: word })
     }
-    if word == "break" {
-        let _ = p.take()
-        return p.ast.expr(t.span, .Break)
+    if p.eat("break") {
+        let value: Option<ExprId> = if p.at_value() { .Some(p.expression()?) } else { .None }
+        let span = p.span_from(lo)
+        return p.ast.expr(span, .Break { value })
     }
-    if word == "continue" {
-        let _ = p.take()
-        return p.ast.expr(t.span, .Continue)
+    if p.eat("continue") {
+        let args: Vec<ExprId> = []
+        if p.at_tight("(") {
+            let _ = p.take()
+            args = p.listed(")", { mut p => p.expression()? })?
+        }
+        let span = p.span_from(lo)
+        return p.ast.expr(span, .Continue { args })
     }
     if word == "rethrow" {
         let _ = p.take()
@@ -551,10 +584,14 @@ priv fn Parser.word(mut p: Parser) -> ExprId fails { Diag } {
         let span = p.span_from(lo)
         return p.ast.expr(span, .Return { value })
     }
+    if p.eat("do") {
+        if !p.at_block() { fail bad(t.span, "`do` has nothing to run", "indent its steps on the next lines") }
+        return p.block()?
+    }
     if p.eat("provide") {
-        let layers: Vec<ExprId> = [p.expression()?]
+        let layers: Vec<ExprId> = [p.provided()?]
         while p.eat(",") {
-            layers.push(p.expression()?)
+            layers.push(p.provided()?)
         }
         let body = p.block()?
         let span = p.span_from(lo)
@@ -634,15 +671,42 @@ priv fn Parser.arms(mut p: Parser) -> Vec<Arm> fails { Diag } {
     })?
 }
 
-priv fn Parser.loop_(mut p: Parser, lo: u64) -> ExprId fails { Diag } {
-    let name = p.name("the loop's name, as in `loop go(i = 0) =`")?
-    let _ = p.expect("(")?
-    let state = p.listed(")", { mut p =>
+/// A layer, or `Service = layer` to have it stand in for another service.
+priv fn Parser.provided(mut p: Parser) -> ExprId fails { Diag } {
+    let lo = p.here().span.lo
+    let place = p.expression()?
+    if !p.eat("=") { return place }
+    let value = p.expression()?
+    let span = p.span_from(lo)
+    p.ast.expr(span, .Assign { place, op: "=", value })
+}
+
+/// `i = 0, acc : u64 = 1)`. The `(` is taken.
+priv fn Parser.loop_state(mut p: Parser) -> Vec<LoopVar> fails { Diag } {
+    p.listed(")", { mut p =>
         let name = p.name("a loop value")?
         let ty: Option<TypeId> = if p.eat(":") { .Some(p.full_type()?) } else { .None }
         let _ = p.expect("=")?
         LoopVar { name, ty, value: p.expression()? }
     })?
+}
+
+/// Whether a value comes next, after a word like `return` that can do without.
+priv fn Parser.at_value(p: Parser) -> bool {
+    p.visible() && !p.here().line_start && !(p.at(")") || p.at("else") || p.at(",") || p.at("]") || p.at("}"))
+}
+
+priv fn Parser.loop_(mut p: Parser, lo: u64) -> ExprId fails { Diag } {
+    if p.at_block() || p.at("(") {
+        let state = if p.eat("(") { p.loop_state()? } else { [] }
+        if p.at("=") { fail bad(p.here().span, "only a loop with a name has a `=`", "name it, as in `loop go(i = 0) =`, or delete this") }
+        let body = p.block()?
+        let span = p.span_from(lo)
+        return p.ast.expr(span, .Cycle { state, body })
+    }
+    let name = p.name("the loop's name, as in `loop go(i = 0) =`")?
+    let _ = p.expect("(")?
+    let state = p.loop_state()?
     let _ = p.expect("=")?
     let body = p.body()?
     let span = p.span_from(lo)
@@ -653,18 +717,19 @@ priv fn Parser.loop_(mut p: Parser, lo: u64) -> ExprId fails { Diag } {
 /// round it, leaves a `|>` on a later line to the call.
 priv fn Parser.lambda(mut p: Parser, bare: bool) -> ExprId fails { Diag } {
     let lo = p.expect("\\")?.span.lo
-    let params: Vec<LambdaParam> = {
-        if p.eat("(") {
-            p.listed(")", { mut p => p.lambda_param()? })?
-        } else { [p.lambda_param()?] }
-    }
+    let ret: Option<TypeId> = .None
+    let params: Vec<LambdaParam> = []
+    if p.eat("(") {
+        params = p.listed(")", { mut p => p.lambda_param()? })?
+        if p.eat(":") { ret = .Some(p.plain_type()?) }
+    } else { params.push(p.lambda_param()?) }
     if p.at_kind(.Word) {
         fail bad(p.here().span, "several lambda inputs go in brackets", "write `\\(a, b) -> ..`")
     }
     let _ = p.expect("->")?
     let body = if bare { p.branch()? } else { p.body()? }
     let span = p.span_from(lo)
-    p.ast.expr(span, .Lambda { params, body })
+    p.ast.expr(span, .Lambda { params, ret, body })
 }
 
 priv fn Parser.lambda_param(mut p: Parser) -> LambdaParam fails { Diag } {
@@ -677,7 +742,7 @@ priv fn Parser.lambda_param(mut p: Parser) -> LambdaParam fails { Diag } {
 /// A string: its `$name` and `${ .. }` holes are parsed in place, so errors point inside it.
 priv fn Parser.text_literal(mut p: Parser) -> ExprId fails { Diag } {
     let t = p.take()
-    if p.src.byte(t.span.lo) == 'r' { return p.ast.expr(t.span, .Lit { text: p.span_text(t.span) }) }
+    if p.src.byte(t.span.lo) != '"' { return p.ast.expr(t.span, .Lit { text: p.span_text(t.span) }) }
     let parts: Vec<StrPart> = []
     let block = p.span_text(t.span).starts_with("\"\"\"")
     let edge: u64 = if block { 3 } else { 1 }

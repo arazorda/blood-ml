@@ -48,6 +48,8 @@ record Row
   kind    : RowKind = .Other
   blank   : bool
   top     : bool = false
+  --- Only marks such as `@inline`, for the definition below.
+  leads   : bool = false
 
 --- `src` laid out afresh, or what is wrong with it.
 pub def format(src : str) -> Result str (Vec Diag) =
@@ -155,7 +157,8 @@ def rows_of(src : str, toks : Vec Token, lines : Vec Line) -> Vec Row =
     for w in 0..waiting.len()
       let (c, b) = waiting[w]
       rows.push(comment_row(c, comment_col(old, c.col, l.col, col), b and not (deeper and w == 0)))
-    let top = not inside and l.col == 1 and not goes_on_from_above(word)
+    let leads = not inside and l.col == 1 and only_marks(src, toks, l)
+    let top = not inside and l.col == 1 and not leads and not goes_on_from_above(word)
     if top then in_record = starts_record(src, toks, l)
     let (text, arrow, colon) = spaced(src, toks, l)
     -- The line goes with its neighbours when it says all there is to say about its case or field.
@@ -163,7 +166,7 @@ def rows_of(src : str, toks : Vec Token, lines : Vec Line) -> Vec Row =
       if level.cases and arrow > 0 and not text.ends_with("->") then (.Case, arrow)
       else if in_record and not top and not inside and colon > 0 then (.Field, colon)
       else (.Other, 0)
-    rows.push(Row { col, text, comment = l.comment.clone(), mark, kind, blank = blank and (not deeper or not waiting.is_empty()), top })
+    rows.push(Row { col, text, comment = l.comment.clone(), mark, kind, blank = blank and (not deeper or not waiting.is_empty()), top, leads })
     waiting = []
     blank = false
     for i in l.lo..l.hi
@@ -217,6 +220,22 @@ def closes(s : str) -> bool = s is (")" | "]" | "}")
 def goes_on_from_above(s : str) -> bool =
   closes(s) or s is ("=" | "|" | "then" | "else" | "catch" | "where")
 
+--- Whether `l` has nothing but `@inline @overflow(wrap)` and the like.
+def only_marks(src : str, toks : Vec Token, l : Line) -> bool =
+  let i = l.lo
+  while i + 1 < l.hi and toks[i].text(src) == "@"
+    i += 2
+    while i + 1 < l.hi and toks[i].text(src) == "."
+      i += 2
+    if i < l.hi and toks[i].text(src) == "(" then
+      let depth : u64 = 0
+      while i < l.hi
+        if opens(toks[i].text(src)) then depth += 1
+        if closes(toks[i].text(src)) then depth -= 1
+        i += 1
+        if depth == 0 then break
+  i == l.hi and l.lo < l.hi
+
 def starts_record(src : str, toks : Vec Token, l : Line) -> bool =
   for i in l.lo..l.hi
     case toks[i].text(src) of
@@ -267,7 +286,7 @@ def ends_value(src : str, toks : Vec Token, i : u64) -> bool =
   case toks[i].kind of
     .Text | .Number | .Char -> true
     .Op -> closes(s) or s == "?"
-    .Word -> not is_reserved(s) or is_member(src, toks, i) or s is ("true" | "false" | "scope" | "with_timeout")
+    .Word -> not is_reserved(s) or is_member(src, toks, i) or s is ("true" | "false" | "scope" | "with_timeout" | "continue")
     _ -> false
 
 --- Whether the word at `i` is a name after a dot, where any word can be one: `xs.all`.
@@ -328,6 +347,7 @@ def space_items(mut rows : Vec Row) =
   let previous : Option u64 = .None
   for i in 0..rows.len()
     if i > 0 and is_comment(rows[i]) and rows[i - 1].col > 1 then rows[i].blank = true
+    if i > 0 and rows[i - 1].leads then rows[i].blank = false
     if not rows[i].top then continue
     -- Comments right above belong to it.
     let head = i
@@ -340,13 +360,13 @@ def space_items(mut rows : Vec Row) =
       if apart or takes_more(rows, p) or takes_more(rows, i) then rows[head].blank = true
     previous = .Some(i)
 
---- Whether `r` is a comment outside every definition.
-def is_comment(r : Row) -> bool = r.text.is_empty() and r.col == 1
+--- Whether `r` is a comment outside every definition, or marks for one.
+def is_comment(r : Row) -> bool = r.col == 1 and (r.text.is_empty() or r.leads)
 
 def first_word(s : str) -> str = "${s.split(" ")[0]}"
 
 --- Whether the definition at row `i` goes on in the next line of code.
 def takes_more(rows : Vec Row, i : u64) -> bool =
   for k in i + 1..rows.len()
-    if not rows[k].text.is_empty() then return not rows[k].top
+    if not rows[k].text.is_empty() then return not (rows[k].top or rows[k].leads)
   false

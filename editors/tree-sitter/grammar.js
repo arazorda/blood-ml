@@ -33,7 +33,7 @@ module.exports = grammar({
 
     _token: $ => choice(
       $.keyword, $.call, $.member, $.variant, $.group, $.list, $.braces,
-      $.string, $.character, $.number, $.boolean, $.self,
+      $.string, $.text, $.raw, $.attribute, $.character, $.number, $.boolean, $.self,
       $.type, $._word, $.operator, $.punctuation, $.stray,
     ),
     group: $ => seq(choice('(', token.immediate('(')), repeat($._token), ')'),
@@ -50,9 +50,9 @@ module.exports = grammar({
     keyword: $ => choice(
       'let', 'if', 'then', 'else', 'case', 'of', 'for', 'in', 'while', 'loop', 'try', 'catch', 'provide', 'defer', 'errdefer',
       'assert', 'fail', 'return', 'break', 'continue', 'rethrow', 'mut', 'move', 'where', 'pub', 'and', 'or', 'not', 'is',
-      'all', 'race', 'race_ok', 'scope', 'fork', 'with_timeout',
-      'needs', 'fails', 'given', 'allows', 'linear', 'requires', 'ensures', 'deriving', 'provides', 'default', 'shareable',
-      'impl', 'view', 'as',
+      'do', 'all', 'race', 'race_ok', 'scope', 'fork', 'with_timeout',
+      'needs', 'fails', 'given', 'forall', 'allows', 'linear', 'requires', 'ensures', 'deriving', 'provides', 'default', 'shareable',
+      'impl', 'extern', 'view', 'as',
     ),
     boolean: $ => choice('true', 'false'),
     self: $ => choice('self', 'result'),
@@ -60,18 +60,25 @@ module.exports = grammar({
     type: $ => /[A-Z][A-Za-z0-9_]*/,
     identifier: $ => /[a-z_][A-Za-z0-9_]*/,
     number: $ => /[0-9][A-Za-z0-9_]*(\.[0-9][A-Za-z0-9_]*)?/,
-    character: $ => /'(\\.|[^'\\\n])'/,
+    character: $ => /'(\\u\{[0-9a-fA-F]+\}|\\x[0-9a-fA-F]{2}|\\.|[^'\\\n])'/,
 
+    // These win over a comment, which `"--all"` would otherwise start.
     string: $ => seq('"', repeat(choice($.escape, $.hole, $.variable, $._text)), choice(token.immediate('"'), token.immediate(/\n/))),
-    _text: $ => token.immediate(prec(1, /[^"\\$\n]+|\$/)),
-    escape: $ => token.immediate(prec(2, choice(/\\./, '$$'))),
-    variable: $ => token.immediate(prec(2, /\$[A-Za-z_][A-Za-z0-9_]*/)),
-    hole: $ => seq(token.immediate(prec(2, '${')), repeat($._token), '}'),
+    _text: $ => token.immediate(prec(3, /[^"\\$\n]+|\$/)),
+    // `"""` with holes, over several lines; and `r".."`, `r#".."#`, `b".."` and `c".."` without.
+    text: $ => seq('"""', repeat(choice($.escape, $.hole, $.variable, $._lines)), token.immediate(prec(5, '"""'))),
+    _lines: $ => token.immediate(prec(3, /[^"\\$]+|\$|"/)),
+    raw: $ => token(choice(/r"[^"]*"/, /r#"([^"]|"[^#])*"#/, /[bc]"([^"\\\n]|\\.)*"/)),
+    // `@inline`, and the type in `f @u64(x)`: the queries tell them apart.
+    attribute: $ => /@[a-z_][A-Za-z0-9_.]*/,
+    escape: $ => token.immediate(prec(4, choice(/\\./, '$$'))),
+    variable: $ => token.immediate(prec(4, /\$[A-Za-z_][A-Za-z0-9_]*/)),
+    hole: $ => seq(token.immediate(prec(4, '${')), repeat($._token), '}'),
 
-    operator: $ => choice('->', '|>', '??', '==', '!=', '<=', '>=', '+=', '-=', '*=', '/=', '%=', '..=', '..', '<<', '>>',
+    operator: $ => choice('->', '|>', '??', '==', '!=', '<=', '>=', '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=', '<<=', '>>=', '@', '..=', '..', '<<', '>>',
       '=', '|', '+', '-', '*', '/', '%', '<', '>', '&', '^', '~', '\\', '?'),
     punctuation: $ => choice(',', ':', ';', '.'),
-    stray: $ => choice('&&', '||', '!', '@', '#', '`'),
+    stray: $ => choice('&&', '||', '!', '#', '`'),
 
     doc: $ => token(prec(2, /---([^-\n][^\n]*)?/)),
     comment: $ => token(prec(1, /--[^\n]*/)),

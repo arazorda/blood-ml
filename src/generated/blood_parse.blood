@@ -17,8 +17,14 @@ pub struct BloodReader {
     priv answer: str = ""
     /// How many `f() catch { .. }` were read.
     priv caught: u64 = 0
+    /// Where the bars of `|x| f(x)` and `|A| -> B` are, and what stands there in newer Blood.
+    priv bars: Vec<(u64, str)> = []
+    /// In an `extern service`, where `fn f() = "name"` gives a symbol and not a value.
+    priv symbols: bool = false
     /// How many `f() { .. }` were read whose lambda has no `=>`.
     priv bare: u64 = 0
+    /// How many `|A|` were read without what they give.
+    priv units: u64 = 0
     /// Names that are keywords here, and what they are called instead.
     priv words: Vec<(str, str)> = []
 }
@@ -27,7 +33,88 @@ pub struct BloodReader {
 /// Both mean the same to Blood, and blood-ml has only the second.
 priv fn reader(src: str) -> BloodReader fails { Diag } {
     let BloodLexed { tokens, notes } = lex_blood(src)?
-    BloodReader { src: src.clone(), toks: types_last(src, tokens), notes: move notes }
+    BloodReader { src: src.clone(), toks: discard_first(src, derive_last(src, types_last(src, tokens))), notes: move notes }
+}
+
+/// `@derive(..)` after the other attributes, where blood-ml's `deriving` puts it.
+priv fn derive_last(src: str, toks: Vec<Token>) -> Vec<Token> {
+    let out: Vec<Token> = []
+    let held: Vec<Token> = []
+    let i: u64 = 0
+    while i < toks.len() {
+        if toks[i].text(src) == "@" && toks[i + 1].text(src) == "derive" {
+            let end = i
+            while toks[end].text(src) != ")" && toks[end].kind != .End {
+                end += 1
+            }
+            let depth: u64 = 0
+            end = i + 2
+            while end < toks.len() {
+                if opens(toks[end].text(src)) { depth += 1 }
+                if closes(toks[end].text(src)) { depth -= 1 }
+                end += 1
+                if depth == 0 { break }
+            }
+            for k in i..end {
+                held.push(toks[k])
+            }
+            i = end
+            continue
+        }
+        if toks[i].text(src) == "@" {
+            out.push(toks[i])
+            i += 1
+            while toks[i].kind == .Word || toks[i].text(src) == "." && toks[i - 1].kind == .Word {
+                if toks[i].kind == .Word && toks[i - 1].kind == .Word { break }
+                out.push(toks[i])
+                i += 1
+            }
+            if toks[i].text(src) == "(" && !toks[i].space_before {
+                let depth: u64 = 0
+                while i < toks.len() {
+                    if opens(toks[i].text(src)) { depth += 1 }
+                    if closes(toks[i].text(src)) { depth -= 1 }
+                    out.push(toks[i])
+                    i += 1
+                    if depth == 0 { break }
+                }
+            }
+            continue
+        }
+        for t in held {
+            out.push(t)
+        }
+        held.clear()
+        out.push(toks[i])
+        i += 1
+    }
+    out
+}
+
+/// `T: ?Discard + Copy` for `T: Copy + ?Discard`, which is the same.
+priv fn discard_first(src: str, toks: Vec<Token>) -> Vec<Token> {
+    let out: Vec<Token> = []
+    let colon: u64 = 0
+    let i: u64 = 0
+    while i < toks.len() {
+        let s = toks[i].text(src)
+        if s == ":" { colon = out.len() }
+        if s != "+" || i + 2 >= toks.len() || toks[i + 1].text(src) != "?" || toks[i + 2].text(src) != "Discard" {
+            out.push(toks[i])
+            i += 1
+            continue
+        }
+        let rest = out[(colon + 1)..out.len()].to_vec()
+        out.truncate(colon + 1)
+        for k in [i + 1, i + 2, i] {
+            out.push(toks[k])
+        }
+        for t in rest {
+            out.push(t)
+        }
+        i += 3
+    }
+    out
 }
 
 priv fn types_last(src: str, toks: Vec<Token>) -> Vec<Token> {
@@ -227,6 +314,10 @@ pub fn BloodReader.access(mut p: BloodReader) -> Access {
 pub fn BloodReader.type_one(mut p: BloodReader) -> TypeId fails { Diag } {
     let lo = p.here().span.lo
     if p.at("(") { return p.type_group()? }
+    if p.here().kind == .Number {
+        let name = p.take()
+        return p.ast.ty(p.span_from(lo), .Path { name, args: [] })
+    }
     if p.eat("[") {
         let elem = p.ty()?
         if p.eat(";") {
@@ -238,8 +329,8 @@ pub fn BloodReader.type_one(mut p: BloodReader) -> TypeId fails { Diag } {
         p.expect("]")?
         return p.ast.ty(p.span_from(lo), .Slice { elem })
     }
-    if p.at("|") || p.at("||") { fail p.beyond("this kind of function type", "write `(A, B) -> C` first") }
-    if p.at("dyn") || p.at("fn") || p.at("simd") { fail p.beyond("a `${p.word(p.pos)}` type", "") }
+    if p.at("|") || p.at("||") { return p.barred_type()? }
+    if p.at("dyn") || p.at("fn") { fail p.beyond("a `${p.word(p.pos)}` type", "") }
     let name = p.path()?
     let args: Vec<TypeId> = []
     if p.at("<") && !p.here().space_before { args = p.type_args()? }
@@ -247,9 +338,68 @@ pub fn BloodReader.type_one(mut p: BloodReader) -> TypeId fails { Diag } {
     p.ast.ty(p.span_from(lo), .Path { name: p.letter(name.text), args })
 }
 
+/// `|A, mut B| -> C`, the older way to write `(A, mut B) -> C`. Without an arrow it gives nothing.
+priv fn BloodReader.barred_type(mut p: BloodReader) -> TypeId fails { Diag } {
+    let lo = p.here().span.lo
+    let inputs: Vec<FnInput> = []
+    p.bars.push((lo, ""))
+    if !p.eat("||") {
+        p.take()
+        while !p.at("|") {
+            let access = p.access()
+            if p.here().kind == .Word && p.next_is(":") { p.pos += 2 }
+            inputs.push(FnInput { access, ty: p.ty()? })
+            if !p.eat(",") { break }
+        }
+        p.bars.push((p.here().span.lo, ""))
+        p.expect("|")?
+    }
+    if p.at("->") { return p.fn_rest(lo, move inputs)? }
+    if p.at("from") { fail p.beyond("what a callback may keep", "") }
+    p.units += 1
+    let ret = p.ast.ty(p.span_from(lo), .Unit)
+    let errors = if p.at("fails") { p.errors()? } else { [] }
+    p.ast.ty(p.span_from(lo), .Fn { params: inputs, ret, fails: errors })
+}
+
 pub fn BloodReader.type_args(mut p: BloodReader) -> Vec<TypeId> fails { Diag } {
     p.expect("<")?
     p.listed(">", { mut p => p.ty()? })?
+}
+
+/// What is in the brackets of an attribute, where Blood takes `os = "linux"` for `os: "linux"`.
+priv fn BloodReader.setting(mut p: BloodReader) -> Arg fails { Diag } {
+    if !(p.here().kind == .Word && p.next_is("=")) { return p.argument()? }
+    let lo = p.here().span.lo
+    let name = p.plain()?
+    p.bars.push((p.here().span.lo, ":"))
+    p.take()
+    let value = p.expression()?
+    Arg { access: .Read, value: p.ast.expr(p.span_from(lo), .Labelled { name, value }) }
+}
+
+/// `@inline @overflow(wrap)`, and what is in any `@derive(..)` among them.
+pub fn BloodReader.attrs(mut p: BloodReader, mut deriving_: Vec<TypeId>) -> Vec<Attr> fails { Diag } {
+    let out: Vec<Attr> = []
+    while p.at("@") {
+        p.take()
+        let name = p.path()?
+        let args: Vec<ExprId> = []
+        if p.at_same("(") && !p.here().space_before {
+            p.take()
+            if name.text == "derive" {
+                for t in (p.listed(")", { mut p => p.ty()? })?) {
+                    deriving_.push(t)
+                }
+                continue
+            }
+            for x in move (p.listed(")", { mut p => p.setting()? })?) {
+                args.push(x.value)
+            }
+        }
+        out.push(Attr { name, args })
+    }
+    out
 }
 
 /// What the type `name` is called here.
@@ -395,7 +545,7 @@ pub fn BloodReader.steps(mut p: BloodReader, lo: u64) -> ExprId fails { Diag } {
     p.header = header
     let span = p.span_from(lo)
     let tall = p.toks[first].line_start || p.has_note(span)
-    if (stmts.len() == 1 && !tall && !(p.ast.exprs[stmts[0].raw].kind is .Let { .. })) { return stmts[0] }
+    if (stmts.len() == 1 && !tall && !(p.ast.exprs[stmts[0].raw].kind is .Let { .. } | .Defer { .. })) { return stmts[0] }
     if stmts.is_empty() && !p.has_note(span) { return p.ast.expr(span, .Unit) }
     p.ast.expr(span, .Block { stmts })
 }
@@ -431,8 +581,7 @@ pub fn BloodReader.expression(mut p: BloodReader) -> ExprId fails { Diag } {
     let lo = p.here().span.lo
     let left = p.with_default()?
     let op = p.word(p.pos)
-    if op is "&=" | "|=" | "^=" { fail p.beyond("`${op}`", "write it as `x = x ..` first") }
-    if !(op is "=" | "+=" | "-=" | "*=" | "/=" | "%=") { return left }
+    if !(op is "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>=") { return left }
     p.take()
     let value = p.expression()?
     p.ast.expr(p.span_from(lo), .Assign { place: left, op, value })
@@ -531,9 +680,9 @@ pub fn BloodReader.postfix(mut p: BloodReader) -> ExprId fails { Diag } {
         } else if p.at_same("(") {
             p.take()
             let args = p.listed(")", { mut p => p.argument()? })?
-            if p.trailing() { args.push(Arg { access: .Read, value: p.trailing_lambda()? }) }
+            if p.trailing() { args.push(Arg { access: .Read, value: p.trailing_lambda()? }) } else if p.bar_follows() { args.push(Arg { access: .Read, value: p.barred_lambda()? }) }
             left = p.ast.expr(p.span_from(lo), .Call { callee: left, args })
-        } else if p.at_same("[") { left = p.index(lo, left)? } else if p.at_same("?") {
+        } else if p.here().kind == .Text && !p.here().space_before { fail p.beyond("a string with a tag before it", "leave this definition in a `.blood` file") } else if p.at_same("[") { left = p.index(lo, left)? } else if p.at_same("?") {
             p.take()
             left = p.ast.expr(p.span_from(lo), .Propagate { operand: left })
         } else if p.trailing() && p.lambda_follows() && p.names(left) {
@@ -560,7 +709,13 @@ pub fn BloodReader.names(p: BloodReader, id: ExprId) -> bool {
 }
 
 pub fn BloodReader.argument(mut p: BloodReader) -> Arg fails { Diag } {
-    if p.here().kind == .Word && p.next_is(":") { fail p.beyond("a named argument", "give the arguments in order first") }
+    if p.here().kind == .Word && p.next_is(":") {
+        let lo = p.here().span.lo
+        let name = p.plain()?
+        p.expect(":")?
+        let value = p.expression()?
+        return Arg { access: .Read, value: p.ast.expr(p.span_from(lo), .Labelled { name, value }) }
+    }
     let access = p.access()
     Arg { access, value: p.expression()? }
 }
@@ -614,7 +769,7 @@ pub fn BloodReader.primary(mut p: BloodReader) -> ExprId fails { Diag } {
         _ => (),
     }
     if (p.at("{")) { return if p.lambda_follows() { p.lambda()? } else { p.braces()? } }
-    if p.at("|") || p.at("||") { fail p.beyond("a `|x|` closure", "write `{ x => .. }` first") }
+    if p.at("|") || p.at("||") { return p.barred_lambda()? }
     if (p.at(".") && p.next_is("{")) { fail p.beyond("a record without its name", "write the name before the `{` first") }
     if p.eat(".") {
         let name = p.plain()?
@@ -634,9 +789,13 @@ pub fn BloodReader.primary(mut p: BloodReader) -> ExprId fails { Diag } {
 pub fn BloodReader.list(mut p: BloodReader, lo: u64) -> ExprId fails { Diag } {
     let source: Option<ExprId> = .None
     let keep: Option<ExprId> = .None
+    let len = ""
     let items = p.listed("]", { mut p =>
         let item = p.expression()?
-        if p.at(";") { fail p.beyond("`[x; n]`", "") }
+        if p.eat(";") {
+            if p.here().kind != .Number { fail p.unexpected("a number") }
+            len = p.take()
+        }
         if p.at("for") {
             source = .Some(p.for_(.Some(item))?)
             if p.eat("if") { keep = .Some(p.expression()?) }
@@ -644,6 +803,7 @@ pub fn BloodReader.list(mut p: BloodReader, lo: u64) -> ExprId fails { Diag } {
         item
     })?
     let span = p.span_from(lo)
+    if !len.is_empty() { return p.ast.expr(span, .Repeat { value: items[0], len }) }
     if source is .Some(x) { p.ast.expr(span, .Each { source: x, keep }) } else { p.ast.expr(span, .List { items }) }
 }
 
@@ -653,7 +813,7 @@ pub fn BloodReader.for_(mut p: BloodReader, item: Option<ExprId>) -> ExprId fail
     p.take()
     let pat = p.inner_pattern()?
     let header = std.mem.replace(mut p.header, item is .None)
-    if p.at(":") { fail p.beyond("a type in a `for`", "") }
+    let ty: Option<TypeId> = if p.eat(":") { .Some(p.ty()?) } else { .None }
     p.expect("in")?
     let access = p.access()
     let start = p.with_default()?
@@ -661,8 +821,8 @@ pub fn BloodReader.for_(mut p: BloodReader, item: Option<ExprId>) -> ExprId fail
     let end: Option<ExprId> = if p.eat("..") || p.eat("..=") { .Some(p.with_default()?) } else { .None }
     p.header = header
     let body = item ?? p.braces()?
-    if (item is .None) && p.at("else") { fail p.beyond("a `for` with an `else`", "") }
-    p.ast.expr(p.span_from(lo), .For { access, pat, start, end, inclusive, body })
+    let otherwise: Option<ExprId> = if (item is .None) && p.eat("else") { .Some(p.braces()?) } else { .None }
+    p.ast.expr(p.span_from(lo), .For { over: Range { pat, ty, access, start, end, inclusive }, body, otherwise })
 }
 
 /// Whether the next token opens the operand of the word here, rather than the word being a name.
@@ -710,15 +870,21 @@ pub fn BloodReader.worded(mut p: BloodReader) -> ExprId fails { Diag } {
             let body = p.braces()?
             return p.ast.expr(p.span_from(lo), .While { cond, body })
         }
-        "loop" => fail p.beyond("a `loop` without a name", "write it as a `while` or `for` first"),
+        "loop" => {
+            p.take()
+            let state = if p.eat("(") { p.loop_state()? } else { [] }
+            let body = p.braces()?
+            return p.ast.expr(p.span_from(lo), .Cycle { state, body })
+        }
         "continue" => {
             p.take()
-            return p.ast.expr(t.span, .Continue)
+            let args: Vec<ExprId> = if p.at_same("(") { p.values()? } else { [] }
+            return p.ast.expr(p.span_from(lo), .Continue { args })
         }
         "break" => {
             p.take()
-            if p.value_follows() { fail p.beyond("a `break` with a value", "") }
-            return p.ast.expr(t.span, .Break)
+            let value: Option<ExprId> = if p.value_follows() { .Some(p.expression()?) } else { .None }
+            return p.ast.expr(p.span_from(lo), .Break { value })
         }
         "return" => {
             p.take()
@@ -739,11 +905,35 @@ pub fn BloodReader.worded(mut p: BloodReader) -> ExprId fails { Diag } {
     p.ast.expr(name.span, .Name { name: used })
 }
 
+/// `(a, b)`, as values.
+priv fn BloodReader.values(mut p: BloodReader) -> Vec<ExprId> fails { Diag } {
+    p.expect("(")?
+    p.listed(")", { mut p => p.expression()? })?
+}
+
+/// `i: u64 = 0, n = 1)`. The `(` is taken.
+priv fn BloodReader.loop_state(mut p: BloodReader) -> Vec<LoopVar> fails { Diag } {
+    p.listed(")", { mut p =>
+        let name = p.own()?
+        let ty: Option<TypeId> = if p.eat(":") { .Some(p.ty()?) } else { .None }
+        p.expect("=")?
+        LoopVar { name, ty, value: p.expression()? }
+    })?
+}
+
+/// A layer, where `Fs.Live()` is `Fs.Live`.
+priv fn BloodReader.layer_name(mut p: BloodReader) -> ExprId fails { Diag } {
+    let e = p.with_default()?
+    if ((p.ast.exprs[e.raw].kind is .Call { callee, args }) && args.is_empty()) { callee } else { e }
+}
+
 /// One layer of a `provide`.
 pub fn BloodReader.layer_value(mut p: BloodReader) -> ExprId fails { Diag } {
-    let value = p.with_default()?
-    if p.at("=") { fail p.beyond("`Service = layer` in a `provide`", "make a layer that provides that service first") }
-    value
+    let lo = p.here().span.lo
+    let place = p.layer_name()?
+    if !p.eat("=") { return place }
+    let value = p.layer_name()?
+    p.ast.expr(p.span_from(lo), .Assign { place, op: "=", value })
 }
 
 pub fn BloodReader.value_follows(p: BloodReader) -> bool {
@@ -826,28 +1016,66 @@ pub fn BloodReader.trailing_lambda(mut p: BloodReader) -> ExprId fails { Diag } 
     let lo = p.here().span.lo
     p.bare += 1
     let body = p.braces()?
-    p.ast.expr(p.span_from(lo), .Lambda { params: [], body })
+    p.ast.expr(p.span_from(lo), .Lambda { params: [], ret: .None, body })
+}
+
+/// `|x, mut y: T| f(x, y)`, the older way to write `{ x, mut y: T => f(x, y) }`.
+priv fn BloodReader.barred_lambda(mut p: BloodReader) -> ExprId fails { Diag } {
+    let lo = p.here().span.lo
+    let params: Vec<LambdaParam> = []
+    let both = p.at("||")
+    p.bars.push((lo, if both { "=>" } else { "" }))
+    p.take()
+    if !both {
+        while !p.at("|") {
+            params.push(p.lambda_param()?)
+            if !p.eat(",") { break }
+        }
+        p.bars.push((p.here().span.lo, "=>"))
+        p.expect("|")?
+    }
+    let ret: Option<TypeId> = .None
+    if p.eat("->") {
+        ret = .Some(p.ty()?)
+        p.bare += 1
+        p.bars[p.bars.len() - 1].1 = ""
+    }
+    let body = p.expression()?
+    p.ast.expr(p.span_from(lo), .Lambda { params, ret, body })
+}
+
+/// Whether a `|x: T|` here is a lambda that belongs to the call before it.
+priv fn BloodReader.bar_follows(p: BloodReader) -> bool {
+    p.at_same("|") && !p.header && ((p.word(p.pos + 1) is "mut" | "move") || p.word(p.pos + 2) == ":")
 }
 
 pub fn BloodReader.lambda(mut p: BloodReader) -> ExprId fails { Diag } {
     let lo = p.here().span.lo
+    let ret: Option<TypeId> = .None
     p.expect("{")?
-    if p.at("(") { fail p.beyond("what a lambda gives back", "leave its result type out first") }
-    let params = p.listed("=>", { mut p =>
-        let access = p.access()
-        let name = p.own()?
-        let ty: Option<TypeId> = if p.eat(":") { .Some(p.ty()?) } else { .None }
-        LambdaParam { name, access, ty }
-    })?
+    let params: Vec<LambdaParam> = []
+    if p.eat("(") {
+        params = p.listed(")", { mut p => p.lambda_param()? })?
+        p.expect("->")?
+        ret = .Some(p.ty()?)
+        p.expect("=>")?
+    } else { params = p.listed("=>", { mut p => p.lambda_param()? })? }
     let body = p.steps(p.toks[p.pos - 1].span.lo)?
-    p.ast.expr(p.span_from(lo), .Lambda { params, body })
+    p.ast.expr(p.span_from(lo), .Lambda { params, ret, body })
+}
+
+priv fn BloodReader.lambda_param(mut p: BloodReader) -> LambdaParam fails { Diag } {
+    let access = p.access()
+    let name = p.own()?
+    let ty: Option<TypeId> = if p.eat(":") { .Some(p.ty()?) } else { .None }
+    LambdaParam { name, access, ty }
 }
 
 /// A string and what is in its `$${..}` holes. They are written the same way in blood-ml.
 pub fn BloodReader.string(mut p: BloodReader) -> ExprId fails { Diag } {
     let t = p.here()
     let whole = p.take()
-    if whole.starts_with("r") { return p.ast.expr(t.span, .Lit { text: whole }) }
+    if !whole.starts_with("\"") { return p.ast.expr(t.span, .Lit { text: whole }) }
     let parts: Vec<StrPart> = []
     let block = whole.starts_with("\"\"\"")
     let edge: u64 = if block { 3 } else { 1 }

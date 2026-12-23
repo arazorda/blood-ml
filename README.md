@@ -51,7 +51,7 @@ pub def total(prices : Vec u64, off : Percent) -> u64 =
     def cut(price : u64) -> u64 = discount(price, off)
 ```
 
-This is v0.6, and blood-ml is written in itself: see [src](src). The syntax, what comes later and why are in [FUTURE.md](FUTURE.md); what to watch out for is in [LIMITS.md](LIMITS.md).
+This is v0.7, and blood-ml is written in itself: see [src](src). The syntax, what comes later and why are in [FUTURE.md](FUTURE.md); what to watch out for is in [LIMITS.md](LIMITS.md).
 
 ## Use it
 
@@ -73,7 +73,7 @@ blood-ml convert a.blood     # writes a.mbl; --replace also deletes a.blood
 
 The Blood goes to `src/generated/`, or to `generated/` when the package has no `src`. blood-ml only replaces or deletes files there that it wrote itself. `.mbl` and `.blood` files can share a package and a module, so anything blood-ml lacks can go in a `.blood` file beside it.
 
-`convert` turns Blood you already have into blood-ml, comments and line breaks included. It translates its result back, and only writes a file that means exactly the same. What blood-ml has no words for yet it refuses, and says where.
+`convert` turns Blood you already have into blood-ml, comments and line breaks included. It translates its result back, and only writes a file that means exactly the same. What blood-ml has no words for yet it refuses, and says where. It can take four in five files of Blood's own library and apps.
 
 ## In your editor
 

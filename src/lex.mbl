@@ -23,10 +23,11 @@ pub record Lexed
   pub docs   : Vec DocLine
   pub errors : Vec Diag
 
-const OPS3 : [str; 1] = ["..="]
+const OPS3 : [str; 3] = ["..=", "<<=", ">>="]
 
-const OPS2 : [str; 17] = [
-  "->", "|>", "??", "==", "!=", "<=", ">=", "+=", "-=", "*=", "/=", "%=", "..", "<<", ">>", "&&", "||"
+const OPS2 : [str; 20] = [
+  "->", "|>", "??", "==", "!=", "<=", ">=", "+=", "-=", "*=", "/=", "%=", "..", "<<", ">>", "&&", "||",
+  "&=", "|=", "^="
 ]
 
 const OPS1 : str = "()[]{},:=.?+-*/%<>|&^~\\!;@"
@@ -90,6 +91,17 @@ pub def raw_text_end(src : str, at, end : u64) -> u64
     src[i + 1..end].find(close) ?? fail oops(at, i + 1, "this string never ends", "close it with `$close`")
   i + 1 + found + close.len()
 
+--- Where the string of bytes at `at` ends, such as `b"\\x00"`, or the C string `c".."`, or 0 when none
+--- starts there. A `$` means nothing in one.
+pub def bytes_end(src : str, at, end : u64) -> u64
+  fails Diag =
+  if not (src.byte(at) is ('b' | 'c')) or at + 1 >= end or src.byte(at + 1) != '"' then return 0
+  let i = at + 2
+  while i < end and src.byte(i) != '\n'
+    if src.byte(i) == '"' then return i + 1
+    i += if src.byte(i) == '\\' then 2 else 1
+  fail oops(at, at + 2, "this string never ends", "add a closing `\"`")
+
 --- The offset of the `}` closing a `${` hole whose expression starts at `at`.
 pub def hole_end(src : str, at, end : u64) -> u64
   fails Diag =
@@ -97,7 +109,7 @@ pub def hole_end(src : str, at, end : u64) -> u64
   let depth : u64 = 0
   while i < end
     let b = src.byte(i)
-    let raw = if b == 'r' and (i == at or not is_word_byte(src.byte(i - 1))) then raw_text_end(src, i, end)? else 0
+    let raw = if i > at and is_word_byte(src.byte(i - 1)) then 0 else std.num.max(raw_text_end(src, i, end)?, bytes_end(src, i, end)?)
     if raw > 0 then
       i = raw
       continue
@@ -233,8 +245,8 @@ pub def lex_range(src : str, lo, hi : u64, layout : bool) -> Lexed =
 def token_at(src : str, i, hi : u64, after_dot : bool) -> (Tok, u64)
   fails Diag =
   let b = src.byte(i)
-  if b == 'r' and not after_dot then
-    let e = raw_text_end(src, i, hi)?
+  if not after_dot then
+    let e = std.num.max(raw_text_end(src, i, hi)?, bytes_end(src, i, hi)?)
     if e > 0 then return (Tok.Text, e)
   if is_word_start(b) then
     let e = i

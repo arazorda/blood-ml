@@ -11,6 +11,8 @@ pub record Around
   pub given_      : Vec Given = []
   pub linear_vars : Vec str = []
   pub self_ty     : Option TypeId = .None
+  --- In an `extern service`, a body is the name of a symbol.
+  pub extern_     : bool = false
 
 pub record Helper
   pub name    : str
@@ -39,7 +41,10 @@ pub def Emitter.define(
   let hidden = if helpers.is_empty() then [] else o.plan_helpers(a, sig, body, helpers, owner)
   o.put("fn ")
   o.signature(a, sig, around, sig.params.len())
-  if body is .Some(b) then
+  if body is .Some(b) and around.extern_ then
+    o.put(" = ")
+    o.expr(a, b)
+  else if body is .Some(b) then
     o.put(" ")
     o.body(a, b, .None, true)
   o.scope.truncate(mark)
@@ -166,6 +171,7 @@ def Emitter.write_helpers(
     o.scope = hidden.clone()
     o.put("\n")
     o.docs(h.docs)
+    o.attrs(a, h.attrs)
     let lo = o.text.len()
     o.put("priv fn ")
     o.signature(a, o.whole_signature(outer, h.sig, k, around), Around {}, reads)
@@ -201,6 +207,10 @@ def Emitter.whole_signature(o : Emitter, outer, own : Signature, k : u64, around
     s.inherited.push(g.clone())
   for g in around.given_
     s.inherited.push(g.clone())
+  for v in outer.forall_
+    s.lent.push(v.clone())
+  for v in around.vars
+    s.lent.push(v.clone())
   for v in outer.linear_vars
     s.linear_vars.push(v.clone())
   for v in around.linear_vars
@@ -279,14 +289,14 @@ pub def Emitter.generics(mut o : Emitter, a : Ast, vars : Vec str, given_ : Vec 
     if i > 0 then o.put(", ")
     o.put(vars[i])
     let sep = ": "
+    if linear_vars.contains(vars[i]) then
+      o.put(": ?Discard")
+      sep = " + "
     for g in given_
       if g.var_ == vars[i] then
         o.put(sep)
         o.ty(a, g.bound)
         sep = " + "
-    if linear_vars.contains(vars[i]) then
-      o.put(sep)
-      o.put("?Discard")
   o.put(">")
 
 pub def Emitter.check_given(mut o : Emitter, a : Ast, vars : Vec str, given_ : Vec Given) =
@@ -300,11 +310,31 @@ pub def Emitter.types(mut o : Emitter, a : Ast, ids : Vec TypeId) =
     if i > 0 then o.put(", ")
     o.ty(a, ids[i])
 
+--- `@inline @overflow(wrap)`, on a line above what they are about.
+pub def Emitter.attrs(mut o : Emitter, a : Ast, attrs : Vec Attr) =
+  if attrs.is_empty() then return
+  o.attrs_beside(a, attrs)
+  o.text = "${o.text.trim_end()}"
+  o.line()
+
+--- The same on its line, with a space after each.
+pub def Emitter.attrs_beside(mut o : Emitter, a : Ast, attrs : Vec Attr) =
+  for m in attrs
+    o.put("@${o.type_path(m.name.text)}")
+    if not m.args.is_empty() then
+      o.put("(")
+      for i in 0..m.args.len()
+        if i > 0 then o.put(", ")
+        o.expr(a, m.args[i])
+      o.put(")")
+    o.put(" ")
+
 pub def Emitter.params(mut o : Emitter, a : Ast, params : Vec Param) =
   o.put("(")
   for i in 0..params.len()
     let p = params[i]
     if i > 0 then o.put(", ")
+    o.attrs_beside(a, p.attrs)
     o.put(access_word(p.access))
     o.named(p.name)
     o.put(": ")
@@ -334,11 +364,20 @@ pub def Emitter.signature(mut o : Emitter, a : Ast, sig : Signature, around : Ar
   let lo = o.text.len()
   o.put(o.def_name(sig.name.text))
   o.mark(lo, sig.name.span)
-  let vars : Vec str = []
+  let named = sig.forall_.clone()
+  for v in sig.lent
+    named.push(v.clone())
+  for v in around.vars
+    named.push(v.clone())
+  let found : Vec str = []
   let self_ty = o.self_ty
   for p in sig.params
-    type_vars(a, p.ty, self_ty, mut vars)
-  if sig.ret is .Some(r) then type_vars(a, r, self_ty, mut vars)
+    type_vars(a, p.ty, named, self_ty, mut found)
+  if sig.ret is .Some(r) then type_vars(a, r, named, self_ty, mut found)
+  -- A `forall` says the order that a call gives them in. It may name some that only the body uses.
+  let vars = sig.forall_.clone()
+  for v in found
+    if not vars.contains(v) then vars.push(v.clone())
   o.check_own(a, sig, around)
   o.check_rows(a, sig, vars)
   let own = [v.clone() for v in vars if not around.vars.contains(v)]
@@ -357,13 +396,13 @@ pub def Emitter.signature(mut o : Emitter, a : Ast, sig : Signature, around : Ar
     o.put(" -> ")
     o.ty(a, r)
   o.effects(a, sig.needs_, sig.fails_)
-  if sig.requires_.len() > 0 then
+  for x in sig.requires_
     o.put(" requires ")
-    o.all_of(a, sig.requires_)
-  if sig.ensures_.len() > 0 then
+    o.header(a, x)
+  for x in sig.ensures_
     o.put(" ensures { result => ")
     o.bind("result")
-    o.all_of(a, sig.ensures_)
+    o.header(a, x)
     o.unbind(1)
     o.put(" }")
 
@@ -420,31 +459,22 @@ def same_bound(a : Ast, have : Vec Given, g : Given) -> bool =
 pub def Emitter.def_name(o : Emitter, name : str) -> str =
   if name.contains(".") then o.type_path(name) else escape_name(name)
 
-def Emitter.all_of(mut o : Emitter, a : Ast, rules : Vec ExprId) =
-  if rules.len() == 1 then
-    o.header(a, rules[0])
-    return
-  for i in 0..rules.len()
-    if i > 0 then o.put(" && ")
-    o.put("(")
-    o.expr(a, rules[i])
-    o.put(")")
-
 --- Adds the type variables in `id` to `out`, in reading order. A callback's `fails e` isn't one.
---- `self_ty` is what `Self` stands for, where it stands for anything.
-pub def type_vars(a : Ast, id : TypeId, self_ty : Option TypeId, mut out : Vec str) =
+--- `named` are those with longer names, and `self_ty` is what `Self` stands for, where it stands for
+--- anything.
+pub def type_vars(a : Ast, id : TypeId, named : Vec str, self_ty : Option TypeId, mut out : Vec str) =
   case a.types[id.raw].kind of
     .Path { name, args } ->
-      if is_type_var(name) and not out.contains(name) then out.push(name.clone())
-      if name == "Self" and self_ty is .Some(t) then type_vars(a, t, .None, mut out)
+      if (is_type_var(name) or named.contains(name)) and not out.contains(name) then out.push(name.clone())
+      if name == "Self" and self_ty is .Some(t) then type_vars(a, t, named, .None, mut out)
       for x in args
-        type_vars(a, x, self_ty, mut out)
+        type_vars(a, x, named, self_ty, mut out)
     .Unit -> ()
     .Tuple { items } ->
       for x in items
-        type_vars(a, x, self_ty, mut out)
-    .Slice { elem } | .Array { elem, .. } | .View { elem } -> type_vars(a, elem, self_ty, mut out)
+        type_vars(a, x, named, self_ty, mut out)
+    .Slice { elem } | .Array { elem, .. } | .View { elem } -> type_vars(a, elem, named, self_ty, mut out)
     .Fn { params, ret, .. } ->
       for x in params
-        type_vars(a, x.ty, self_ty, mut out)
-      type_vars(a, ret, self_ty, mut out)
+        type_vars(a, x.ty, named, self_ty, mut out)
+      type_vars(a, ret, named, self_ty, mut out)

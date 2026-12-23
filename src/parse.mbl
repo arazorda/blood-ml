@@ -23,10 +23,10 @@ pub record Parser
   --- The names of definitions that couldn't be read at all.
   pub lost      : Vec str = []
 
-const RESERVED : [str; 38] = [
+const RESERVED : [str; 39] = [
   "let", "if", "then", "else", "case", "of", "for", "in", "while", "loop", "try", "catch", "provide",
   "defer", "errdefer", "assert", "fail", "return", "break", "continue", "and", "or", "not", "is", "mut",
-  "move", "where", "def", "rethrow", "true", "false", "pub", "all", "race", "race_ok", "scope", "fork",
+  "move", "where", "def", "rethrow", "true", "false", "pub", "do", "all", "race", "race_ok", "scope", "fork",
   "with_timeout"
 ]
 

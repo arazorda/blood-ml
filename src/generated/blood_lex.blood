@@ -13,7 +13,7 @@ priv struct BloodLexed {
     priv notes: Vec<Note>
 }
 
-priv const BLOOD_OPS: [str; 24] = ["..=", "=>", "->", "??", "==", "!=", "<=", ">=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "..", "<<", "&&", "||", "::", "@#", "#!", "/*"]
+priv const BLOOD_OPS: [str; 26] = ["..=", "<<=", ">>=", "=>", "->", "??", "==", "!=", "<=", ">=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "..", "<<", "&&", "||", "::", "@#", "#!", "/*"]
 
 priv const BLOOD_SIGNS: str = "()[]{},:=.?+-*/%<>|&^~!;@$$"
 
@@ -62,10 +62,7 @@ priv fn blood_token(src: str, i: u64, hi: u64) -> (Tok, u64) fails { Diag } {
     let b = src.byte(i)
     let next = if i + 1 < hi { src.byte(i + 1) } else { ' ' }
     if b == 'r' && next == '#' && i + 2 < hi && is_word_start(src.byte(i + 2)) { return (.Word, word_end(src, i + 2, hi)) }
-    if (b is 'b' | 'c') && next == '"' {
-        fail bad(Span { lo: i, hi: i + 2 }, "blood-ml has no strings of bytes", "leave this definition in a `.blood` file")
-    }
-    let raw = raw_text_end(src, i, hi)?
+    let raw = std.num.max(raw_text_end(src, i, hi)?, bytes_end(src, i, hi)?)
     if raw > 0 { return (.Text, raw) }
     if is_word_start(b) { return (.Word, word_end(src, i, hi)) }
     if is_digit(b) { return (.Number, blood_number_end(src, i, hi)) }

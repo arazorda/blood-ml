@@ -2,7 +2,8 @@
 module blood_ml
 
 --- Words that end a type written on one line, because they start the next clause.
-const CLAUSES : [str; 10] = [
+const CLAUSES : [str; 11] = [
+  "forall",
   "provides", "needs", "fails", "given", "allows", "requires", "ensures", "deriving", "where", "as"
 ]
 
@@ -12,6 +13,17 @@ pub def is_clause(word : str) -> bool =
   false
 
 --- A single lowercase letter: `a` in `Vec a`.
+--- The types whose names start with a small letter, which can't be variables.
+const SCALARS : [str; 13] = [
+  "u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64", "f16", "f32", "f64", "bool", "str"
+]
+
+--- A word that can be a type variable where one is declared: `key` in `forall key val`.
+pub def is_var_name(name : str) -> bool =
+  for s in SCALARS
+    if s == name then return false
+  is_word_start(name.byte(0)) and not starts_upper(name) and not name.contains(".") and not is_reserved(name) and not is_clause(name)
+
 pub def is_type_var(name : str) -> bool = name.len() == 1 and name.byte(0) >= 'a' and name.byte(0) <= 'z'
 
 --- A type where a function type may stand bare: `f : a -> b fails e`.
@@ -75,7 +87,7 @@ pub def Parser.plain_type(mut p : Parser) -> TypeId
 def Parser.at_type_atom(p : Parser) -> bool =
   if not p.visible() or p.here().line_start then return false
   if p.here().kind == .Word then return not is_clause(p.here_text()) and not is_reserved(p.here_text())
-  p.at("(") or p.at("[")
+  p.at("(") or p.at("[") or p.at_kind(.Number)
 
 pub def Parser.type_atom(mut p : Parser) -> TypeId
   fails Diag =
@@ -83,6 +95,10 @@ pub def Parser.type_atom(mut p : Parser) -> TypeId
   if p.at_kind(.Word) then
     let name = p.path("a type")?
     return p.ast.ty(name.span, .Path { name = name.text.clone(), args = [] })
+  if p.at_kind(.Number) then
+    -- `simd f32 4`
+    let n = p.take()
+    return p.ast.ty(n.span, .Path { name = p.span_text(n.span), args = [] })
   if p.eat("(") then
     let items = p.listed(")", \(mut p) -> p.full_type()?)?
     let span = p.span_from(lo)

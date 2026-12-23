@@ -2,7 +2,7 @@
 namespace blood_ml
 
 /// Words that end a type written on one line, because they start the next clause.
-priv const CLAUSES: [str; 10] = ["provides", "needs", "fails", "given", "allows", "requires", "ensures", "deriving", "where", "as"]
+priv const CLAUSES: [str; 11] = ["forall", "provides", "needs", "fails", "given", "allows", "requires", "ensures", "deriving", "where", "as"]
 
 pub fn is_clause(word: str) -> bool {
     for c in CLAUSES {
@@ -12,6 +12,17 @@ pub fn is_clause(word: str) -> bool {
 }
 
 /// A single lowercase letter: `a` in `Vec a`.
+/// The types whose names start with a small letter, which can't be variables.
+priv const SCALARS: [str; 13] = ["u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64", "f16", "f32", "f64", "bool", "str"]
+
+/// A word that can be a type variable where one is declared: `key` in `forall key val`.
+pub fn is_var_name(name: str) -> bool {
+    for s in SCALARS {
+        if s == name { return false }
+    }
+    is_word_start(name.byte(0)) && !starts_upper(name) && !name.contains(".") && !is_reserved(name) && !is_clause(name)
+}
+
 pub fn is_type_var(name: str) -> bool {
     name.len() == 1 && name.byte(0) >= 'a' && name.byte(0) <= 'z'
 }
@@ -85,7 +96,7 @@ pub fn Parser.plain_type(mut p: Parser) -> TypeId fails { Diag } {
 priv fn Parser.at_type_atom(p: Parser) -> bool {
     if !p.visible() || p.here().line_start { return false }
     if p.here().kind == .Word { return !is_clause(p.here_text()) && !is_reserved(p.here_text()) }
-    p.at("(") || p.at("[")
+    p.at("(") || p.at("[") || p.at_kind(.Number)
 }
 
 pub fn Parser.type_atom(mut p: Parser) -> TypeId fails { Diag } {
@@ -93,6 +104,10 @@ pub fn Parser.type_atom(mut p: Parser) -> TypeId fails { Diag } {
     if p.at_kind(.Word) {
         let name = p.path("a type")?
         return p.ast.ty(name.span, .Path { name: name.text.clone(), args: [] })
+    }
+    if p.at_kind(.Number) {
+        let n = p.take()
+        return p.ast.ty(n.span, .Path { name: p.span_text(n.span), args: [] })
     }
     if p.eat("(") {
         let items = p.listed(")", { mut p => p.full_type()? })?

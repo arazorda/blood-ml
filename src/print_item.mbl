@@ -24,6 +24,7 @@ pub def Printer.module(mut p : Printer, m : Module) =
   p.put("\n")
 
 def Printer.item(mut p : Printer, a : Ast, it : Item) =
+  p.attrs_above(a, it.attrs)
   if it.public and not it.kind is (.Impl { .. } | .Test { .. }) then p.put("pub ")
   case it.kind of
     .Refined { name, base, rule } ->
@@ -37,6 +38,7 @@ def Printer.item(mut p : Printer, a : Ast, it : Item) =
       p.opening = true
       for f in fields
         p.begin(f.name.span.lo)
+        p.attrs(a, f.attrs)
         if f.public then p.put("pub ")
         p.field(a, f)
         p.trailing(f.name.span.hi + field_rest(p.src, f.name.span.hi))
@@ -61,17 +63,18 @@ def Printer.item(mut p : Printer, a : Ast, it : Item) =
     .Trait { name, params, members } ->
       p.head("trait", name, params)
       p.members(a, members, it.span.hi)
-    .Impl { trait_, for_, given_, linear_vars, members } ->
+    .Impl { trait_, for_, forall_, given_, linear_vars, members } ->
       p.put("impl ")
       p.plain(a, trait_)
       p.put(" for ")
       p.plain(a, for_)
       p.depth += 1
+      p.forall(forall_)
       p.given_lines(a, given_, linear_vars)
       p.depth -= 1
       p.members(a, members, it.span.hi)
-    .Service { name, shareable, fallback, members } ->
-      p.put("${if shareable then "shareable " else ""}service ${name.text}")
+    .Service { name, shareable, extern_, fallback, members } ->
+      p.put("${if shareable then "shareable " else ""}${if extern_ then "extern " else ""}service ${name.text}")
       if fallback is .Some(t) then
         p.put(" default ")
         p.plain(a, t)
@@ -118,7 +121,7 @@ def Printer.field(mut p : Printer, a : Ast, f : FieldDecl) =
 --- The variants, on one line when they are only names.
 def Printer.data(mut p : Printer, a : Ast, it : Item, variants : Vec VariantDecl, deriving_ : Vec TypeId) =
   let names = [v.name.text.clone() for v in variants]
-  let bare = variants.all \v -> v.shape is .Bare
+  let bare = variants.all \v -> v.shape is .Bare and v.attrs.is_empty()
   let before = p.text.len()
   if bare and not p.has_note(it.span) then
     p.put(" = ${std.text.join(names, " | ")}")
@@ -131,6 +134,7 @@ def Printer.data(mut p : Printer, a : Ast, it : Item, variants : Vec VariantDecl
     let v = variants[i]
     p.begin(v.name.span.lo)
     p.put(if i == 0 then "= " else "| ")
+    p.attrs(a, v.attrs)
     p.put(v.name.text)
     case v.shape of
       .Bare -> ()
@@ -139,6 +143,7 @@ def Printer.data(mut p : Printer, a : Ast, it : Item, variants : Vec VariantDecl
         p.put(" { ")
         for k in 0..fields.len()
           if k > 0 then p.put(", ")
+          p.attrs(a, fields[k].attrs)
           p.field(a, fields[k])
         p.put(" }")
     p.trailing(v.name.span.hi + field_rest(p.src, v.name.span.hi))
@@ -158,6 +163,7 @@ def Printer.functions(mut p : Printer, a : Ast, members : Vec Member, first : bo
   p.opening = first
   for m in members
     p.begin(line_start(p.src, m.sig.name.span.lo))
+    p.attrs_above(a, m.attrs)
     p.def_(a, m.sig, m.body)
     if m.body is .Some(b) then p.trailing(a.exprs[b.raw].span.hi)
   p.flush(hi)
@@ -171,6 +177,7 @@ def Printer.def_(mut p : Printer, a : Ast, sig : Signature, body : Option ExprId
     p.plain(a, t)
   p.depth += 1
   let before = p.text.len()
+  p.forall(sig.forall_)
   p.given_lines(a, sig.given_, sig.linear_vars)
   p.clauses(a, "needs", sig.needs_)
   p.clauses(a, "fails", sig.fails_)
@@ -188,6 +195,11 @@ def Printer.def_(mut p : Printer, a : Ast, sig : Signature, body : Option ExprId
   p.put(" =")
   -- After those lines the body starts in their column.
   if clauses then p.nest(a, b) else p.body(a, b, true)
+
+def Printer.forall(mut p : Printer, vars : Vec str) =
+  if vars.is_empty() then return
+  p.line()
+  p.put("forall ${std.text.join(vars, " ")}")
 
 def Printer.given_lines(mut p : Printer, a : Ast, given_ : Vec Given, linear_vars : Vec str) =
   if not given_.is_empty() then
@@ -226,10 +238,11 @@ def Printer.params_with(mut p : Printer, a : Ast, params : Vec Param, gap : str)
     if i > 0 then p.put(if gap.is_empty() then ", " else ",")
     p.put(gap)
     let end = i + 1
-    while end < params.len() and params[i].default is .None and params[end].default is .None and p.type_text(a, params[end].ty) == ty
+    while end < params.len() and params[i].default is .None and params[end].default is .None and params[i].attrs.is_empty() and params[end].attrs.is_empty() and p.type_text(a, params[end].ty) == ty
       end += 1
     for k in i..end
       if k > i then p.put(", ")
+      p.attrs(a, params[k].attrs)
       p.put("${access_word(params[k].access)}${params[k].name.text}")
     p.put(" : $ty")
     if params[i].default is .Some(d) then
@@ -240,6 +253,7 @@ def Printer.params_with(mut p : Printer, a : Ast, params : Vec Param, gap : str)
   p.put(")")
 
 def Printer.param(mut p : Printer, a : Ast, x : Param) =
+  p.attrs(a, x.attrs)
   p.put("${access_word(x.access)}${x.name.text} : ")
   p.ty(a, x.ty)
   if x.default is .Some(d) then

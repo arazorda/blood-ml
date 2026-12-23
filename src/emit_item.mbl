@@ -5,6 +5,7 @@ pub def Emitter.item(mut o : Emitter, a : Ast, it : Item) =
   o.put("\n")
   let lo = o.text.len()
   o.docs(it.docs)
+  o.attrs(a, it.attrs)
   case it.kind of
     .Refined { name, base, rule } ->
       o.put("${vis(it.public)}type ")
@@ -25,6 +26,7 @@ pub def Emitter.item(mut o : Emitter, a : Ast, it : Item) =
           o.put("\n    ")
           for d in f.docs
             o.put("/// $d\n    ")
+          o.attrs_beside(a, f.attrs)
           o.put(if f.public then "pub " else "priv ")
           o.field(a, f)
         o.put("\n}")
@@ -36,6 +38,7 @@ pub def Emitter.item(mut o : Emitter, a : Ast, it : Item) =
         o.put("\n    ")
         for d in v.docs
           o.put("/// $d\n    ")
+        o.attrs_beside(a, v.attrs)
         o.named(v.name)
         case v.shape of
           .Bare -> ()
@@ -49,6 +52,7 @@ pub def Emitter.item(mut o : Emitter, a : Ast, it : Item) =
             o.put(" { ")
             for i in 0..fields.len()
               if i > 0 then o.put(", ")
+              o.attrs_beside(a, fields[i].attrs)
               o.field(a, fields[i])
             o.put(" }")
       o.put("\n}")
@@ -59,7 +63,9 @@ pub def Emitter.item(mut o : Emitter, a : Ast, it : Item) =
       o.put(": ")
       o.ty(a, ty)
       o.put(" = ")
-      o.expr(a, value)
+      -- A value on the next line is still just a value.
+      let alone = if a.exprs[value.raw].kind is .Block { stmts } and stmts.len() == 1 then stmts[0] else value
+      o.expr(a, alone)
       o.mark(lo, name.span)
     .Def { sig, body, helpers } ->
       o.put(vis(it.public))
@@ -79,7 +85,7 @@ pub def Emitter.item(mut o : Emitter, a : Ast, it : Item) =
   o.put("\n")
   o.flush_side()
 
---- Blood treats an unmarked definition as public, so blood-ml marks both kinds.
+--- Blood treats an unmarked definition as public, so blood-ml attrs both kinds.
 pub def vis(public : bool) -> str = if public then "pub " else "priv "
 
 def Emitter.head(
@@ -99,6 +105,7 @@ def Emitter.head(
   o.named(name)
   if params.len() > 0 then o.put("<${std.text.join(params, ", ")}>")
 
+--- A field after its attrs and `pub`. In a variant it has no `pub`, and its attrs are written by the caller.
 def Emitter.field(mut o : Emitter, a : Ast, f : FieldDecl) =
   o.named(f.name)
   o.put(": ")
