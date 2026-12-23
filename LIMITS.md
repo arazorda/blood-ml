@@ -25,7 +25,7 @@ These hold in hand-written `.blood` files too.
 | Some numbers need a type: `let n = 0` is fine if later lines settle it, but not on its own. | `let n : u64 = 0`. |
 | `Overflow` isn't in scope everywhere, though `Malformed` is. | Write `std.Overflow`. |
 | Blood gives up on about 190 things in each other: "nesting exceeds maximum resolve depth". A sum of 191 numbers is that deep, and so are 189 `else if`s. blood-ml itself stops at 1,000. | Use a `case`, a list with a `fold`, or a few `let`s. |
-| Comparing what a function without a result gives with `()` can come out false: `assert s.clear() == ()` fails in `blood test`, but passes with `--release` and with `--engine vm`. Blood's own `ui` has a test that fails this way. | Call it on a line of its own; there is nothing to compare. |
+| Comparing what a function without a result gives with `()` can come out false: `assert s.clear() == ()` fails in `blood test`, but passes with `--release` and with `--engine vm`. Blood's own `ui` has a test that fails this way. Reported as [anomalyco/blood#1658](https://github.com/anomalyco/blood/issues/1658). | Call it on a line of its own; there is nothing to compare. |
 | A module's name can't hold a hyphen, though a package's can. | `module my_app` in the package `my-app`. |
 | Names from `is` end with their line: `let ok = o is .Some(n)`, then `n`, is refused. Those in the `if` of a `case` branch don't reach its body either. | Use `case`, or use `n` in the same condition. |
 
