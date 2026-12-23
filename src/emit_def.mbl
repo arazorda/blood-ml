@@ -83,7 +83,8 @@ def Emitter.plan_helpers(
     if o.helper_named(h.sig.name.text) is .Some(_) then
       o.errors.push(bad(h.sig.name.span, "there are two helpers called `${h.sig.name.text}`", ""))
     let full = "${prefix}_${h.sig.name.text}"
-    while o.defines(full)
+    -- No name in any file can be this one, so nothing hides it and nobody else calls it.
+    while o.defines(full) or o.names.words.contains(full)
       full.push("_")
     o.names.defs.push("${o.home}.$full")
     o.helpers.push(Helper {

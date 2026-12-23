@@ -216,7 +216,7 @@
       "patterns": [
         {
           "name": "constant.numeric.mbl",
-          "match": "\\b[0-9][A-Za-z0-9_]*(\\.[0-9][A-Za-z0-9_]*)?"
+          "match": "\\b(?:0x[A-Za-z0-9_]*|[0-9][A-Za-z0-9_]*(?:\\.[0-9][A-Za-z0-9_]*)?(?:(?<=[eE])[+-][0-9][A-Za-z0-9_]*)?)"
         },
         {
           "name": "variable.other.constant.mbl",

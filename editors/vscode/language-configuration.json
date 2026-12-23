@@ -11,7 +11,7 @@
   "folding": { "offSide": true },
   "wordPattern": "[A-Za-z_][A-Za-z0-9_]*",
   "indentationRules": {
-    "increaseIndentPattern": "^(?!\\s*(--|needs\\b|fails\\b|from\\b|deriving\\b|given\\b|forall\\b|allows\\b|requires\\b|ensures\\b)).*((^|[^=<>!])=|->|\\?\\?|\\b(do|quote|loop|of|then|else|try|catch|where|all|race|race_ok|scope|fork|defer)|\\b(with_timeout|scope|loop ?)\\(.*\\))\\s*(--.*)?$|^\\s*(for|while|provide)\\b.*$|^((pub|priv) )?(trait|impl|(shareable )?(extern )?service|layer|(linear )?record)\\b[^=]*$|^\\s*((pub|priv) )?def\\b[^=]*\\)( ->[^=]*)?$",
+    "increaseIndentPattern": "^(?!\\s*(--|needs\\b|fails\\b|from\\b|deriving\\b|given\\b|forall\\b|allows\\b|requires\\b|ensures\\b)).*((^|[^=<>!])=|->|\\?\\?|\\b(do|quote|loop|of|then|else|try|catch|where|all|race|race_ok|scope|fork|defer|errdefer)|\\b(with_timeout|scope|loop ?)\\(.*\\))\\s*(--.*)?$|^\\s*(for|while|provide)\\b.*$|^((pub|priv) )?(trait|impl|(shareable )?(extern )?service|layer|(linear )?record)\\b[^=]*$|^\\s*((pub|priv) )?def\\b[^=]*\\)( ->[^=]*)?$",
     "decreaseIndentPattern": "^\\s*(else|catch)\\b.*$"
   },
   "onEnterRules": [

@@ -29,33 +29,46 @@ pub fn is_type_var(name: str) -> bool {
 
 /// A type where a function type may stand bare: `f : a -> b fails e`.
 pub fn Parser.full_type(mut p: Parser) -> TypeId fails { Diag } {
-    let lo = p.here().span.lo
-    if p.at("fn") {
-        let word = p.take()
-        let ty = p.full_type()?
-        if (!(p.ast.types[ty.raw].kind is .Fn { plain: false, .. }) || p.ast.types[ty.raw].span.hi != p.last_end()) {
-            fail bad(word.span, "`fn` begins the type of a function", "write `fn u64 -> str`, or `fn (a, b) -> c`")
+    p.deeper()?
+    let ty = if p.at("fn") { p.kept_fn()? } else { p.arrow_type(p.here().span.lo, false)? }
+    if (p.ast.types[ty.raw].kind is .Fn { plain: true, .. }) {
+        if p.at("fails") {
+            fail bad(p.here().span, "a function that is kept can't fail", "let it give a `Result`")
         }
-        let kind = p.ast.types[ty.raw].kind.clone()
-        if ((move kind) is .Fn { params, ret, from_, fails: errors, .. }) {
-            if !errors.is_empty() {
-                fail bad(p.ast.types[errors[0].raw].span, "a function that is kept can't fail", "let it give a `Result`")
-            }
-            if from_ is .Some(_) {
-                fail bad(word.span, "a function that is kept can't say what its result borrows from", "let it give a value of its own, such as a `str`")
-            }
-            return p.ast.ty(p.span_from(lo), .Fn { plain: true, params, ret, from_, fails: errors })
+        if p.at("from") {
+            fail bad(p.here().span, "a function that is kept can't say what its result borrows from", "let it give a value of its own, such as a `str`")
         }
     }
+    p.nest -= 1
+    ty
+}
+
+/// What a `def` gives. After a bare `fn a -> b` the `fails` and the like are the `def`'s own.
+pub fn Parser.result_type(mut p: Parser) -> TypeId fails { Diag } {
+    if p.at("fn") { p.kept_fn()? } else { p.plain_type()? }
+}
+
+/// `fn a -> b`
+priv fn Parser.kept_fn(mut p: Parser) -> TypeId fails { Diag } {
+    let word = p.take()
+    let ty = p.arrow_type(word.span.lo, true)?
+    if (!(p.ast.types[ty.raw].kind is .Fn { plain: true, .. }) || p.ast.types[ty.raw].span.hi != p.last_end()) {
+        fail bad(word.span, "`fn` begins the type of a function", "write `fn u64 -> str`, or `fn (a, b) -> c`")
+    }
+    ty
+}
+
+/// `a -> b`, `(a, mut b) -> c`, or a type without an arrow. A `plain` one comes after `fn`.
+priv fn Parser.arrow_type(mut p: Parser, lo: u64, plain: bool) -> TypeId fails { Diag } {
     if p.at("mut") || p.at("move") {
         let access = p.access()
         let ty = p.plain_type()?
         if !p.at("->") { fail p.unexpected("`->`: only what a function takes can be `mut` or `move`") }
-        return p.fn_rest(lo, [FnInput { access, ty }])?
+        return p.fn_rest(lo, [FnInput { access, ty }], plain)?
     }
     if p.eat("(") {
         let inputs = p.listed(")", { mut p => p.fn_input()? })?
-        if p.at("->") { return p.fn_rest(lo, move inputs)? }
+        if p.at("->") { return p.fn_rest(lo, move inputs, plain)? }
         for x in inputs {
             if !(x.access is .Read) {
                 fail p.unexpected("`->`: only what a function takes can be `mut` or `move`")
@@ -64,7 +77,7 @@ pub fn Parser.full_type(mut p: Parser) -> TypeId fails { Diag } {
         return p.grouped(lo, [ x.ty for x in inputs ])
     }
     let first = p.plain_type()?
-    if p.at("->") { p.fn_rest(lo, [FnInput { access: .Read, ty: first }])? } else { first }
+    if p.at("->") { p.fn_rest(lo, [FnInput { access: .Read, ty: first }], plain)? } else { first }
 }
 
 /// `()`, `(a)` or `(a, b)`, which end here.
@@ -78,12 +91,13 @@ priv fn Parser.fn_input(mut p: Parser) -> FnInput fails { Diag } {
     FnInput { access, ty: p.full_type()? }
 }
 
-priv fn Parser.fn_rest(mut p: Parser, lo: u64, move params: Vec<FnInput>) -> TypeId fails { Diag } {
+priv fn Parser.fn_rest(mut p: Parser, lo: u64, move params: Vec<FnInput>, plain: bool) -> TypeId fails { Diag } {
     let _ = p.expect("->")?
     let ret = p.plain_type()?
     if p.at("->") {
         fail bad(p.here().span, "Blood functions aren't curried", "group the inputs: `(a, b) -> c`")
     }
+    if plain { return p.ast.ty(p.span_from(lo), .Fn { plain, params, ret, from_: .None, fails: [] }) }
     let from_ = p.from_()?
     let fails_: Vec<TypeId> = []
     if p.at("needs") {
@@ -91,7 +105,7 @@ priv fn Parser.fn_rest(mut p: Parser, lo: u64, move params: Vec<FnInput>) -> Typ
     }
     if p.eat("fails") { fails_.push(p.plain_type()?) }
     let span = p.span_from(lo)
-    p.ast.ty(span, .Fn { plain: false, params, ret, from_, fails: fails_ })
+    p.ast.ty(span, .Fn { plain, params, ret, from_, fails: fails_ })
 }
 
 /// `from xs`, `from (a, b)` or `from nothing`, after a result type.
@@ -118,7 +132,9 @@ pub fn Parser.plain_type(mut p: Parser) -> TypeId fails { Diag } {
     let lo = p.here().span.lo
     if p.at("view") {
         let _ = p.take()
+        p.deeper()?
         let elem = p.plain_type()?
+        p.nest -= 1
         let span = p.span_from(lo)
         return p.ast.ty(span, .View { elem })
     }
@@ -210,6 +226,13 @@ pub fn starts_upper(name: str) -> bool {
 }
 
 pub fn Parser.pattern_one(mut p: Parser) -> PatId fails { Diag } {
+    p.deeper()?
+    let pat = p.pattern_here()?
+    p.nest -= 1
+    pat
+}
+
+priv fn Parser.pattern_here(mut p: Parser) -> PatId fails { Diag } {
     let t = p.here()
     let lo = t.span.lo
     if p.at("$$") { return p.pattern_splice(lo)? }
@@ -224,6 +247,7 @@ pub fn Parser.pattern_one(mut p: Parser) -> PatId fails { Diag } {
     }
     if p.at("-") && p.toks[p.pos + 1].kind == .Number {
         let _ = p.take()
+        if p.here().space_before { fail bad(Span { lo, hi: p.here().span.hi }, "a negative number has no space in it", "write `-${p.here_text()}`") }
         let _ = p.take()
         let span = p.span_from(lo)
         let text = p.span_text(span)
@@ -242,7 +266,7 @@ pub fn Parser.pattern_one(mut p: Parser) -> PatId fails { Diag } {
             ".${name.text}"
         } else {
             let name = p.path("a pattern")?
-            if !starts_upper(name.text) && !name.text.contains(".") {
+            if (!starts_upper(name.text) && !name.text.contains(".") && (!p.at("{") || p.here().line_start)) {
                 return p.ast.pat(name.span, .Name { name: name.text.clone() })
             }
             name.text.clone()
@@ -256,7 +280,12 @@ pub fn Parser.pattern_one(mut p: Parser) -> PatId fails { Diag } {
     let items: Vec<PatId> = {
         if p.at_tight("(") {
             let _ = p.take()
-            p.listed(")", { mut p => p.pattern()? })?
+            let items = p.listed(")", { mut p => p.pattern()? })?
+            if items.is_empty() { fail bad(p.span_from(lo), "`${path}()` holds nothing", "write `${path} ()` for one with the value `()` in it, or `${path}` for one that is empty") }
+            items
+        } else if p.at("(") && p.next_is(")") && !p.here().line_start {
+            let unit = Span { lo: p.take().span.lo, hi: p.take().span.hi };
+            [p.ast.pat(unit, .Lit { text: "()" })]
         } else if p.at_pattern_atom() {
             [p.pattern_one()?]
         } else { [] }

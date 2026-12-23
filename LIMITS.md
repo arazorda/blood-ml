@@ -24,6 +24,7 @@ These hold in hand-written `.blood` files too.
 | Another module can't write `Tasks {}` when any field is private, even if every field has a default. | Offer a `Tasks.new()`. |
 | Some numbers need a type: `let n = 0` is fine if later lines settle it, but not on its own. | `let n : u64 = 0`. |
 | `Overflow` isn't in scope everywhere, though `Malformed` is. | Write `std.Overflow`. |
+| Blood gives up on about 190 things in each other: "nesting exceeds maximum resolve depth". A sum of 191 numbers is that deep, and so are 189 `else if`s. blood-ml itself stops at 1,000. | Use a `case`, a list with a `fold`, or a few `let`s. |
 | A module's name can't hold a hyphen, though a package's can. | `module my_app` in the package `my-app`. |
 | Names from `is` end with their line: `let ok = o is .Some(n)`, then `n`, is refused. Those in the `if` of a `case` branch don't reach its body either. | Use `case`, or use `n` in the same condition. |
 
@@ -78,16 +79,16 @@ These hold in hand-written `.blood` files too.
 
 | What happens | Do this |
 |---|---|
-| `f(a, b)` has no space. `f a` works for one simple argument only. | Use brackets when in doubt. |
+| `f(a, b)` has no space. `f a` works for one simple argument only. | Use brackets when in doubt. `f()` hands over nothing, and `f(())` or `.Ok ()` the value `()`. |
 | After lines such as `needs` and `fails`, the body must start in their column, and the `=` can't have a line of its own. | End the last of them with it: `fails SoldOut =`. |
 | A lambda after a call takes everything to its right, so a `?` or `\|>` on its line is inside it. | Put the lambda in the brackets, `f(xs, \x -> ..)?`, or start the next line with `\|>`. |
 | A line can't start with `.`, because `.Some(x)` is also a value. | End the line above with the dot, or name the step with `let`. |
-| A `\|>` that starts a line takes everything above it in that value, so under `if a then b else c` it pipes either result. On the same line it takes only `c`. | Under a `let`, indent it, or it would pipe the `let` itself. |
+| A `\|>` that starts a line takes everything above it in that value, so under `if a then b else c` it pipes either result. On the same line it takes only `c`. Further in than the `if`, it is refused, since it looks like the second and would be the first. | Start it in the column of the `if`. Under a `let`, indent it, or it would pipe the `let` itself. |
 | A named loop's call must be the last thing a step does: `1 + go(i)` is refused. | Carry the work in the loop's values. |
 | A `where` helper sees its function's parameters, not its `let`s. It may change the `mut` and `move` ones, but not give them away. One it calls an unfamiliar method on counts as changed, so that helper can't run inside `all` or `fork`. It can't have helpers, and a trait's functions can't have any. | Pass the value in. |
 | Newtypes are only built and matched like functions when they come from `.mbl` files of the same package or workspace. | Elsewhere: `OrderId { raw = 5 }`. |
 | `xs.map(OrderId)` only works where the input is lent and is a simple value. | `\(move x) -> OrderId(move x)`, or `\x -> OrderId(x.clone())`. |
-| `id is OrderId(n)` is refused because it always matches; `is (OrderId(1) \| OrderId(2))` is refused too. | `.raw` or `case`; `is OrderId(1 \| 2)`. |
+| `id is OrderId(n)` is refused because it always matches; `is (OrderId(1) \| OrderId(2))` is refused too, and so is a name taken out of something without one: `f() is Limit(.Some(n))`. | `.raw` or `case`; `is OrderId(1 \| 2)`; `let x = f()` first. |
 | `all`, `race`, `race_ok`, `scope`, `fork`, `with_timeout` and `quote` are keywords, though Blood lets you use them as names. | Rename on import: `import a.b (all as every)`. After a dot they are fine: `xs.all(f)`, `P { scope = s }`. |
 | Types for a call go after the whole name: `Option.None @u64`, not `Option @u64.None`. | Blood takes them in either place. |
 | Several steps can't stand inside a line, as in Blood's `f({ let a = 1; a })`. | Name the value with `let`. |
@@ -112,6 +113,8 @@ These hold in hand-written `.blood` files too.
 
 ### Tools
 
+* A `where` helper's name in the Blood gets a `_` at its end when anything in the package already has it, as in `cost_tax_`. Nothing in a `.mbl` file can call it by that name.
+* If the generated folder, or one in it, is a link to another place, nothing there is written or deleted. Delete the link.
 * `blood-ml fmt` doesn't break or join lines, so a long line stays long.
 * `blood-ml fmt` won't touch a file with a mistake in it. Neither will formatting on save.
 * `blood lint` reports on the generated files, and on downloaded packages.
@@ -123,6 +126,7 @@ These hold in hand-written `.blood` files too.
 * One thing blood-ml can't write stops the whole file, and only the first is reported. Fix it in the Blood, or move that definition to a file of its own.
 * In a type others can't see, fields lose their `pub`, which makes no difference.
 * Names that are keywords in blood-ml get a `_`. A `def` or a type of its own with such a name is refused, so rename it first. In a trait, service or layer any word can name a function.
+* A file under `generated/` or a hidden folder is left alone, because a `.mbl` file there would never be read.
 * It reads older Blood too, such as `|x| x + 1` closures, but not a file without a `namespace`.
 * A `match` or a block inside a string is refused. Give it a name in the Blood first.
 * When `package.blood` lists its files in `batches`, those paths have to follow: a converted `pkg/tea/core/*.blood` is now `pkg/tea/generated/core/*.blood`. Until then Blood says that they "matched no files".

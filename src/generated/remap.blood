@@ -129,6 +129,12 @@ pub fn explain(m: Made, r: Refusal, span: Span) -> Diag {
             let got = between("${message}:", ", got ", ":")
             bad(span, "this takes ${want} argument${if want == "1" { "" } else { "s" }}, but gets ${got}", "")
         }
+        _ if message.contains("a different number of values than the loop holds") || message.starts_with("`continue` passes ") => {
+            bad(span, "this goes round the loop again without exactly one value for each of its names", "give one for each name in the loop's brackets, in their order")
+        }
+        _ if message.contains(" positional fields, not 0") && q.len() > 0 => {
+            bad(span, "`${q[0]}()` holds nothing, but `${q[0]}` needs a value", "write `${q[0]} ()` to put the value `()` in it")
+        }
         "moved_read_param" if q.len() > 0 => {
             let x = q[0]
             let wrote = m.src[span.lo..span.hi].clone()
@@ -152,7 +158,7 @@ pub fn explain(m: Made, r: Refusal, span: Span) -> Diag {
         }
         "unbound_name" => {
             let name = if q.len() > 0 { q[0].clone() } else { message[0..(message.find(" ") ?? message.len())].clone() }
-            bad(span, "`${name}` isn't defined here", advice(name, [ ml_type(m.known, "${g}") for g in between("${message} ", "did you mean ", "? ").split(" or ") ]))
+            bad(span, "`${name}` isn't defined here", advice(name, [ ml_type(m.known, "${g}") for g in between("${message} ", "did you mean ", "? ").split(" or ") if !made_up(m, last_part(g)) ]))
         }
         "unhandled_failure" if q.len() > 0 => {
             let errors = raised(q)
@@ -165,7 +171,8 @@ pub fn explain(m: Made, r: Refusal, span: Span) -> Diag {
         }
         "service_wiring" if q.len() > 0 => {
             let s = q[0].clone()
-            bad(span, "this needs `${s}`, which the function doesn't say", "add `needs ${s}` under the signature, or supply it with `provide ${s}`")
+            let layer = if quoted(message)[0].starts_with("std.sys.") { "`provide std.sys.Host`" } else { "`provide` and a layer for it" }
+            bad(span, "this needs `${s}`, which the function doesn't say", "add `needs ${s}` under the signature, or supply it with ${layer}")
         }
         "cannot_mutate_immutable_borrow" => {
             bad(span, "this is only borrowed, so it can't be changed", "write `mut` before the parameter, or change a `.clone()`")
@@ -194,7 +201,7 @@ pub fn explain(m: Made, r: Refusal, span: Span) -> Diag {
             let t = if named { q[1].clone() } else { q[0].clone() }
             let help = {
                 if is_type_var(t) {
-                    "say what it has, such as `given ${if named { need } else { "Clone" }} ${t}`, under the signature, or under the `impl` that `${t}` belongs to"
+                    "say what it has, such as `given ${if named { need } else { "Clone" }} ${t}`, under the signature, `impl` or type that `${t}` belongs to"
                 } else if named { "add `deriving ${need}` to `${t}`, or write `impl ${need} for ${t}`" } else { "add it with `deriving`, or write an `impl` for `${t}`" }
             }
             bad(span, if named { "`${t}` lacks `${need}`" } else { "`${t}` lacks a trait this needs" }, help)
@@ -277,6 +284,11 @@ pub fn explain(m: Made, r: Refusal, span: Span) -> Diag {
             bad(span, if message.is_empty() { "Blood refuses this: ${r.code}" } else { ml_types(m.known, message) }, "")
         }
     }
+}
+
+/// Whether `name` is only what a `where` helper is called in `m`'s Blood.
+priv fn made_up(m: Made, name: str) -> bool {
+    (m.text.contains("priv fn ${name}(") || m.text.contains("priv fn ${name}<")) && !m.src.contains(name)
 }
 
 /// Whether `path` names a type of some package, not one of Blood's own.

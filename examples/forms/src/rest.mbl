@@ -1,4 +1,4 @@
---- What v0.8 added, in use.
+--- What v0.08 added, in use.
 module forms.rest
 
 import std.meta (DerivePlan, ImplFn, Schema)
@@ -133,3 +133,37 @@ test "adding goes either way" (a, b : u32) =
 test "a string with a word before it" =
   let user = "a b"
   assert std.url"https://example.com/$user"? == "https://example.com/a%20b"
+
+--- A newtype asks for what the type it wraps does.
+newtype Boxed a = Swapped a given Eq a
+
+record Swapped a
+  given Eq a
+  held : a
+  deriving Eq
+
+newtype Limit = Option u64
+
+--- The function it gives is kept, so its type starts with `fn`. The `fails` is `adder`'s own.
+def adder(name : str) -> fn u64 -> u64
+  fails NotFound =
+  if name != "one" then fail NotFound {}
+  \x -> x + 1
+
+def under(limit : Limit, n : u64) -> bool =
+  if limit is Limit(.Some(most)) then n < most else true
+
+--- What can fail, and what then, in one `case`.
+def added(name : str, n : u64) -> u64 =
+  case try adder(name) of
+    .Ok(add) -> add(n)
+    .Err(_)  -> 0
+
+test "a value that has to fit" =
+  let assert .Ok(add) = try adder("one")
+  assert add(2) == 3 and added("one", 1) == 2 and added("two", 1) == 0
+  let assert .Err(NotFound { .. }) = try adder("two")
+
+test "what is in a newtype" =
+  assert under(Limit(.Some(3)), 2) and not under(Limit(.Some(3)), 3) and under(Limit(.None), 9)
+  assert Boxed(Swapped { held = 1u64 }).raw == Swapped { held = 1u64 }

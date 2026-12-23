@@ -111,3 +111,16 @@ test "a copy holds the unsaved text, what others wrote, and nothing old" {
         assert !std.sys.Fs.exists("/c/moved/package.blood")? && std.sys.Fs.exists("/c/moved/.blood/kept")?
     }
 }
+
+test "a length nobody can mean doesn't stop the server" {
+    let q = Inbox {}
+    q.add(std.bytes.of_str("Content-Length: 18446744073709551615\r\n\r\n{}"))
+    assert q.next() is .None
+    q.add(std.bytes.of_str(framed("{}")))
+    assert (q.next() == .Some("{}"))
+}
+
+test "a definition over several lines is shown whole" {
+    let src = "def f(\n  a : u64, -- (one\n  b : str\n) -> u64\n  needs Fs =\n  a\n"
+    assert headline(src, src.find("f(")?) == "```mbl\ndef f(\n  a : u64, -- (one\n  b : str\n) -> u64\n  needs Fs\n```"
+}

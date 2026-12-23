@@ -20,8 +20,8 @@ pub def main() -> () =
         Malformed { .. } ->
           complain("blood-ml: a source file isn't valid UTF-8\n")
           1
-        Occupied { path } ->
-          complain("blood-ml: $path wasn't made by blood-ml, so it was left alone; move it out of the generated folder\n")
+        Occupied { message } ->
+          complain("blood-ml: $message\n")
           1
     Process.exit(code)
 
@@ -108,6 +108,10 @@ def format_files(args : Vec str) -> u8
           complain(render(e, shown, src))
   if failed or only_look and changed > 0 then 1 else 0
 
+def last_name(path : str) -> str =
+  let at = path.rfind("/") ?? return path.clone()
+  path[at + 1..path.len()].clone()
+
 --- Writes the files named in `args` as blood-ml, next to them. One that can't be is left alone, and so is
 --- every file until all of them were read.
 def convert_files(args : Vec str) -> u8
@@ -136,6 +140,11 @@ def convert_files(args : Vec str) -> u8
     let folder = if path.contains("/") then path[0..path.rfind("/") ?? 0].clone() else "."
     case find_project(folder)? of
       .Some(p) ->
+        let real = "${Fs.resolve(folder)?}/${last_name(path)}"
+        if real.starts_with("${p.root}/") and is_unread(real[p.root.len() + 1..real.len()].clone()) then
+          failed = true
+          complain("blood-ml: a .mbl file beside $path would never be read, so it was left alone; move it out of the generated or hidden folder first\n")
+          continue
         if p.root != root then
           names = package_names(p)?
           root = p.root.clone()

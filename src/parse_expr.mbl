@@ -70,9 +70,18 @@ def Parser.piped(mut p : Parser, lo : u64, above : ExprId, in_step : bool) -> Ex
     if p.ast.exprs[left.raw].kind is (.Let { .. } | .Assign { .. } | .For { .. } | .While { .. } | .Defer { .. } | .Assert { .. } | .Return { .. } | .Fail { .. }) then
       fail bad(p.here().span, "the step above gives nothing to pipe",
         "to pipe the value in it, indent this line further")
+    if p.dangles(lo, left) then
+      fail bad(p.here().span, "it isn't clear whether this `|>` is for the whole `if` or only for its last part",
+        "for what either part gives, start this line in the column of the `if`; for the last part alone, write the `|>` on its line")
     p.start = p.pos
     left = p.operators(lo, left, 1)?
   left
+
+--- Whether the next line hangs under an `if` that began at `lo`, further in than it, and so looks like
+--- part of what is after the `else`.
+def Parser.dangles(p : Parser, lo : u64, above : ExprId) -> bool =
+  let e = p.ast.exprs[above.raw]
+  e.kind is .If { .. } and e.span.lo == lo and p.here().col > lo - line_start(p.src, lo) + 1
 
 --- A body that is only part of a value, so a `|>` on a later line is for the whole of it.
 def Parser.branch(mut p : Parser) -> ExprId
@@ -85,6 +94,13 @@ def Parser.branch(mut p : Parser) -> ExprId
   body
 
 pub def Parser.statement(mut p : Parser) -> ExprId
+  fails Diag =
+  p.deeper()?
+  let step = p.statement_here()?
+  p.nest -= 1
+  step
+
+def Parser.statement_here(mut p : Parser) -> ExprId
   fails Diag =
   let lo = p.here().span.lo
   if p.at("let") then return p.let_()?
@@ -116,6 +132,7 @@ pub def Parser.statement(mut p : Parser) -> ExprId
 def Parser.let_(mut p : Parser) -> ExprId
   fails Diag =
   let lo = p.take().span.lo
+  let asserted = p.eat("assert")
   if p.at("mut") then fail bad(p.here().span, "`let` names can always change", "delete this `mut`")
   let pat = p.pattern()?
   let ty : Option TypeId = if p.eat(":") then .Some(p.full_type()?) else .None
@@ -124,9 +141,11 @@ def Parser.let_(mut p : Parser) -> ExprId
     fail bad(p.here().span, "a function that is kept needs a type",
       "write `let f : fn u64 -> u64 = ..`, or pass the lambda straight to a call")
   let value = p.body()?
+  if asserted and p.at("else") then
+    fail bad(p.here().span, "`let assert` stops the program when the value doesn't fit, so it has no `else`", "drop the `assert` or the `else`")
   let otherwise : Option ExprId = if p.eat("else") then .Some(p.body()?) else .None
   let span = p.span_from(lo)
-  p.ast.expr(span, .Let { pat, ty, value, otherwise })
+  p.ast.expr(span, .Let { asserted, pat, ty, value, otherwise })
 
 def Parser.for_(mut p : Parser, lo : u64) -> ExprId
   fails Diag =
@@ -184,6 +203,7 @@ def Parser.starts_negative(p : Parser) -> bool =
 
 def Parser.infix(mut p : Parser, min : u64) -> ExprId
   fails Diag =
+  p.deeper()?
   let lo = p.here().span.lo
   let left =
     if p.at("not") then
@@ -192,12 +212,15 @@ def Parser.infix(mut p : Parser, min : u64) -> ExprId
       let span = p.span_from(lo)
       p.ast.expr(span, .Unary { op = "!", operand })
     else p.prefix()?
-  p.operators(lo, left, min)?
+  let all_ = p.operators(lo, left, min)?
+  p.nest -= 1
+  all_
 
 --- The operators after `first` that bind at least as tightly as `min`, with what follows them.
 def Parser.operators(mut p : Parser, lo : u64, first : ExprId, min : u64) -> ExprId
   fails Diag =
   let left = first
+  let nest = p.nest
   while p.at_kind(.Op) or p.at("and") or p.at("or") or p.at("is")
     let op = p.here_text()
     if op == "&&" or op == "||" then
@@ -207,6 +230,8 @@ def Parser.operators(mut p : Parser, lo : u64, first : ExprId, min : u64) -> Exp
     let bind = power(op)
     if bind == 0 or bind < min or p.starts_negative() then break
     if op == "|>" and p.here().line_start and p.pos != p.start then break
+    -- Each operator holds all that is left of it.
+    p.deeper()?
     let _ = p.take()
     if op == "is" then
       let pat = p.pattern()?
@@ -225,6 +250,7 @@ def Parser.operators(mut p : Parser, lo : u64, first : ExprId, min : u64) -> Exp
       else
         let blood = if op == "and" then "&&" else if op == "or" then "||" else op
         p.ast.expr(span, .Binary { op = blood.clone(), lhs = left, rhs = right })
+  p.nest = nest
   left
 
 --- Whether a block of several steps comes next, and not one value that goes on over a few lines.
@@ -248,7 +274,9 @@ def Parser.prefix(mut p : Parser) -> ExprId
   for op in ["-", "~"]
     if p.eat(op) then
       let number = if p.at_kind(.Number) then p.here_text() else ""
+      p.deeper()?
       let operand = p.prefix()?
+      p.nest -= 1
       let span = p.span_from(lo)
       if op == "-" and not number.is_empty() and not (p.ast.exprs[operand.raw].kind is .Lit { .. }) then
         let at = p.ast.exprs[operand.raw].span
@@ -294,9 +322,10 @@ def Parser.applied(mut p : Parser) -> ExprId
     fail bad(Span { lo, hi = p.here().span.hi }, "only one argument can go without brackets",
       "write `$name(a, b)`; Blood functions aren't curried")
   let span = p.span_from(lo)
-  let none = p.ast.exprs[value.raw].kind is .Unit and not p.constructs(head)
-  let args : Vec Arg = if none then [] else [Arg { access = .Read, value }]
-  p.ast.expr(span, .Call { callee = head, args })
+  if p.ast.exprs[value.raw].kind is .Unit and not p.constructs(head) then
+    let name = p.span_text(Span { lo, hi = first.span.lo }).trim()
+    fail bad(span, "a call with nothing in it has no space", "write `$name()`, or `$name(())` to hand over the value `()`")
+  p.ast.expr(span, .Call { callee = head, args = [Arg { access = .Read, value }] })
 
 --- Whether `id` can stand before a side-by-side argument.
 def Parser.callable(p : Parser, id : ExprId) -> bool =
@@ -306,11 +335,10 @@ def Parser.callable(p : Parser, id : ExprId) -> bool =
 
 pub def Parser.constructs(p : Parser, id : ExprId) -> bool = builds(p.ast, id)
 
---- Whether `id` builds a value: `.Ok`, `Result.Ok` or `OrderId`, but not a method such as `xs.len`, nor the
---- `Show_for_line` that Blood's `@derive` can write.
+--- Whether `id` looks like something that builds a value: `.Ok`, `Result.Ok` or `OrderId`, but not `xs.len`.
 pub def builds(a : Ast, id : ExprId) -> bool =
   case a.exprs[id.raw].kind of
-    .Variant { name } | .Field { name, .. } | .Name { name } -> starts_upper(name) and not name.contains("_")
+    .Variant { name } | .Field { name, .. } | .Name { name } -> starts_upper(name)
     .Applied { base, .. } -> builds(a, base)
     _ -> false
 
@@ -351,7 +379,10 @@ def Parser.postfix_plain(mut p : Parser) -> ExprId
 def Parser.tail(mut p : Parser, lo : u64, first : ExprId) -> ExprId
   fails Diag =
   let left = first
+  let nest = p.nest
   while true
+    -- Each of them holds all that is before it.
+    p.deeper()?
     if p.at_tight(".") and p.next_is("$$") and not p.toks[p.pos + 1].space_before then
       let _ = p.take()
       let name = p.splice()?
@@ -371,9 +402,9 @@ def Parser.tail(mut p : Parser, lo : u64, first : ExprId) -> ExprId
       let _ = p.take()
       let args = p.listed(")", \(mut p) -> p.argument()?)?
       let span = p.span_from(lo)
-      if args.len() == 0 and p.constructs(left) then
-        let unit = p.ast.expr(span, .Unit)
-        args.push(Arg { access = .Read, value = unit })
+      -- `.zero()` is a function of the type that is wanted.
+      if args.is_empty() and p.ast.exprs[left.raw].kind is .Variant { name } and starts_upper(name) then
+        fail bad(span, "`.$name()` holds nothing", "write `.$name ()` to put the value `()` in it, or `.$name` for one that is empty")
       left = p.ast.expr(span, .Call { callee = left, args })
     else if p.at_tight("[") then
       let _ = p.take()
@@ -387,11 +418,16 @@ def Parser.tail(mut p : Parser, lo : u64, first : ExprId) -> ExprId
         types.push(p.type_atom()?)
       let span = p.span_from(lo)
       left = p.ast.expr(span, .Applied { base = left, types })
-    else if p.at("{") and not p.here().line_start and p.names_type(left) then
+    else if p.at("{") and not p.here().line_start and (p.names_type(left) or p.callable(left) and p.fills_fields()) then
       let _ = p.take()
       left = p.construct(lo, left)?
-    else return left
+    else break
+  p.nest = nest
   left
+
+--- Whether the `{` here goes on as a record does, for one whose name starts with a small letter.
+def Parser.fills_fields(p : Parser) -> bool =
+  p.next_is("}") or p.next_is("..") or p.toks[p.pos + 1].kind == .Word and p.text_at(p.pos + 2) is ("=" | "," | "}")
 
 --- Whether a string right after `id` is `id`'s: `sql"SELECT $x"`.
 def Parser.tags(p : Parser, id : ExprId) -> bool = p.ast.exprs[id.raw].kind is (.Name { .. } | .Field { .. })

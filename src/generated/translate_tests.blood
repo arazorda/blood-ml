@@ -18,11 +18,8 @@ priv fn blood_of(body: str) -> str {
             "${m.text[(at + 12)..m.text.len()].trim()}"
         }
         .Err(errors) => {
-            let shown: Vec<str> = []
-            for d in errors {
-                shown.push(render(d, "a.mbl", src))
-            }
-            std.text.join(shown, "\n")
+            assert std.text.join([ render(d, "a.mbl", src) for d in errors ], "\n") == ""
+            ""
         }
     }
 }
@@ -180,7 +177,9 @@ test "a line can start with a pipe" {
 test "a pipe that starts a line takes everything above it, however far in" {
     let whole = "g(if a { 1 } else { 2 })"
     assert blood_of("def f(a : bool) -> str =\n  if a then 1 else 2\n  |> g").contains(whole)
-    assert blood_of("def f(a : bool) -> str =\n  if a then 1 else 2\n    |> g").contains(whole)
+    assert complaint("def f(a : bool) -> str =\n  if a then 1 else 2\n    |> g") == "4: it isn't clear whether this `|>` is for the whole `if` or only for its last part"
+    assert complaint("def f(a : bool) -> str =\n  let x =\n    if a then 1\n    else 2\n      |> g\n  x").starts_with("6: it isn't clear")
+    assert blood_of("def f(a : bool) -> str =\n  (if a then 1 else 2)\n    |> g").contains(whole)
     assert (blood_of("def f(a : bool) -> str =\n  let x = if a then 1 else 2\n    |> g\n  x").contains("let x = ${whole}"))
     assert (blood_of("def f(a : bool) -> str = h(if a then 1 else 2\n    |> g)").contains("h(${whole})"))
     assert (blood_of("def f(a : bool) -> str = if a then 1 else 2 |> g").contains("else { g(2) }"))
@@ -235,7 +234,8 @@ test "a helper's name is escaped, and a field's shorthand can share a function's
 }
 
 test "a newtype can hold nothing" {
-    assert (blood_of("newtype M = ()\ndef f() -> M = M()\ndef g() -> M = M ()").replace("fn g", "fn f").split("M { raw: () }").len() == 3)
+    assert (blood_of("newtype M = ()\ndef f() -> M = M(())\ndef g() -> M = M ()").split("M { raw: () }").len() == 3)
+    assert complaint("newtype M = ()\ndef f() -> M = M()").contains("wraps one value")
 }
 
 test "bits can be flipped" {
@@ -249,7 +249,11 @@ test "a task block can sit in brackets and in a loop's body" {
 
 test "`is` looks inside a newtype" {
     let out = blood_of("newtype Id = u64\ndef f(id : Id) -> bool = id is Id(1 | 2)")
-    assert out.contains("id.raw is (1 | 2)") || out.contains("id.raw is 1 | 2")
+    assert (out.contains("match id { Id { raw: 1 | 2 } => true, _ => false }"))
+    let types = "newtype Id = Option u64\nnewtype Outer = Id\n"
+    assert (blood_of("${types}def f(b : B) -> u64 = if b.id is Id(.Some(n)) then n else 0").contains("if ((match b.id { Id { .. } => true } && b.id.raw is .Some(n))) { n }"))
+    assert (blood_of("${types}def f(b : Outer) -> u64 = if b is Outer(Id(.Some(n))) then n else 0").contains("match b { Outer { raw: Id { .. } } => true } && b.raw.raw is .Some(n)"))
+    assert (complaint("${types}def f() -> u64 = if g() is Id(.Some(n)) then n else 0").contains("when the value has a name too"))
 }
 
 test "a trait can be a bare marker" {
@@ -547,4 +551,72 @@ test "functions in C" {
 test "what the compiler fills in" {
     assert blood_of("def f(x : u64) -> u64 = @intrinsic(\"f\")") == "priv fn f(x: u64) -> u64 = @intrinsic(\"f\")"
     assert (blood_of("def f(s : str) -> str = \"$${h(s)}\"\n  where\n    def h(t : str) -> view str from t = t").contains("priv fn f_h(t: str) -> view str from { t } {"))
+}
+
+test "brackets with nothing in them hold nothing, whatever the name" {
+    assert (blood_of("def Price() -> u64 = 5\ndef f() -> u64 = Price()").contains("{\n    Price()\n}"))
+    assert blood_of("def f() -> R = .No_Op ()").contains(".No_Op(())")
+    assert blood_of("def f() -> R = .Ok(())").contains(".Ok(())")
+    assert blood_of("def f() -> R = .zero()").contains(".zero()")
+    assert complaint("def f() -> R = .Ok()") == "2: `.Ok()` holds nothing"
+    assert complaint("def f() -> u64 = now ()") == "2: a call with nothing in it has no space"
+    assert blood_of("def f(r : R) -> bool = r is .Ok ()").contains("r is .Ok(())")
+    assert complaint("def f(r : R) -> bool = r is .Ok()").contains("holds nothing")
+}
+
+test "`let assert` stops the program when the value is another" {
+    assert blood_of("def f(x : Option u64) -> u64 =\n  let assert .Some(n) = x\n  n").contains("let assert .Some(n) = x\n    n")
+    assert complaint("def f(x : Option u64) -> u64 =\n  let assert .Some(n) = x else return 0\n  n").contains("so it has no `else`")
+}
+
+test "a newtype can ask for what it holds" {
+    assert (blood_of("newtype Ref a = Item a given Eq a deriving Eq").starts_with("@derive(Eq)\npriv struct Ref<a: Eq> { priv raw: Item<a> }"))
+    assert blood_of("newtype Ref a = Item a\n  given Eq a\n  allows linear a").contains("Ref<a: ?Discard + Eq>")
+}
+
+test "what a function gives can be a function" {
+    assert (blood_of("def f() -> fn u64 -> u64\n  fails E =\n  \\x -> x").starts_with("priv fn f() -> fn(u64) -> u64 fails { E } {"))
+    assert (blood_of("def f(s : str) -> fn (u64, mut str) -> view str from s = g").contains("-> fn(u64, mut str) -> view str from { s } {"))
+    assert complaint("def f(g : fn u64 -> u64 fails e) = ()").contains("can't fail")
+    assert (blood_of("newtype User = u64\ndef f() -> fn u64 -> User = User").contains("{\n    { raw => User { raw } }\n}"))
+    assert blood_of("newtype User = u64\ndef f() -> User = User.zero()").contains("User.zero()")
+}
+
+test "a newtype takes one value, without a name" {
+    let user = "newtype User = u64\ndef f(mut x : u64) -> User = "
+    assert (complaint("${user}User(value = x)").contains("has no name here"))
+    assert (complaint("${user}User(mut x)").contains("can't take a `mut` one"))
+}
+
+test "a pipe can end a loop's step, and go into a call with types" {
+    let go = "def f(n : u64) -> u64 =\n  loop go(i = 0, k = 1) =\n    if i == n then k else i + 1 |> go(k)"
+    assert (blood_of(go).contains("else { continue(i + 1, k) }"))
+    assert blood_of("def f(n : u64) -> u64 = n |> pick @u64").contains("pick<u64>(n)")
+}
+
+test "a helper's name in Blood is nobody else's" {
+    let helper = "\n  where\n    def tax(x : u64) -> u64 = x + 1"
+    assert (blood_of("def cost(n : u64, cost_tax : u64 -> u64) -> u64 = tax(n)${helper}").contains("{\n    cost_tax_(n)\n}"))
+    assert (blood_of("def cost(n : u64) -> str = tax(n)${helper}\ndef g() -> str = \"$${cost_tax(1)}\"").contains("priv fn cost_tax_(x: u64)"))
+}
+
+test "what could be read in two ways is refused" {
+    assert complaint("def f(a, b : i64) -> i64 = a--b") == "2: this could be a comment or two minus signs"
+    assert blood_of("def f(a, b : i64) -> i64 = a - -b -- fine").contains("a - (-b)") || blood_of("def f(a, b : i64) -> i64 = a - -b").contains("a - -b")
+    assert complaint("def f(x : key) -> bool\n  forall key\n  given Eq (key u64) =\n  true").contains("`given` ends with a type variable")
+    assert complaint("def f(x : i64) -> bool = x is - 1").contains("has no space in it")
+}
+
+test "a record can have a small name" {
+    assert (blood_of("def f() -> point = point { x = 1, y }").contains("point { x: 1, y }"))
+    assert (blood_of("def f(p : point) -> u64 =\n  let point { x, .. } = p\n  x").contains("let point { x, .. } = p"))
+}
+
+test "what is nested too deeply is refused, not crashed on" {
+    let deep = "def f() -> u64 = ${repeat("(", 3000)}1${repeat(")", 3000)}"
+    assert complaint(deep) == "2: this is nested too deeply"
+    assert (complaint("def f() -> u64 = 1${repeat(" + 1", 3000)}") == "2: this is nested too deeply")
+    assert (complaint("def f(x : ${repeat("(", 3000)}u64${repeat(")", 3000)}) = ()") == "2: this is nested too deeply")
+    assert (complaint("def f() -> u64 = a${repeat(".b", 3000)}") == "2: this is nested too deeply")
+    assert (blood_of("def f() -> u64 = 1${repeat(" + 1", 100)}").contains("1 + 1"))
 }

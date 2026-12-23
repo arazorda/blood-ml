@@ -215,6 +215,15 @@ priv fn is_within(root: str, src: str, f: str) -> bool needs { std.sys.Fs } fail
     true
 }
 
+/// Whether `rel` is in a folder where `find_files` never looks, wherever the sources are.
+pub fn is_unread(rel: str) -> bool {
+    let parts = [ "${part}" for part in rel.split("/") ]
+    for i in 0..(parts.len() - 1) {
+        if parts[i].starts_with(".") || parts[i] == FOLDER { return true }
+    }
+    false
+}
+
 /// The `.mbl` files under `src`.
 pub fn ml_files(p: Project, src: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
     let out: Vec<str> = []
@@ -249,6 +258,7 @@ pub fn add_blood_names(src: str, mut names: Names) {
         if line.is_empty() || !(is_word_start(line.byte(0)) || line.byte(0) == '@') { continue }
         let i: u64 = 0
         let known = false
+        let constant = false
         while i < line.len() {
             if line.byte(i) == '(' && !known { i += line[i..line.len()].find(")") ?? break }
             if !is_word_start(line.byte(i)) {
@@ -262,6 +272,7 @@ pub fn add_blood_names(src: str, mut names: Names) {
             let word = line[lo..i].clone()
             if known {
                 names.defs.push("${home}.${word}")
+                if constant { names.consts.push("${home}.${word}") }
                 let inputs = i + (line[i..line.len()].find("(") ?? break)
                 let first = line[(inputs + 1)..line.len()].clone()
                 if word.contains(".") && (first.starts_with("mut ") || first.starts_with("move ")) {
@@ -280,6 +291,7 @@ pub fn add_blood_names(src: str, mut names: Names) {
                 home = line[from_..i].clone()
                 break
             }
+            constant = word == "const"
             known = match word {
                 "fn" | "struct" | "enum" | "const" | "type" | "trait" | "service" | "layer" | "bundle" => true,
                 _ => false,
@@ -310,6 +322,7 @@ priv fn find_generated(root: str, src: str, mut out: Vec<str>) needs { std.sys.F
 pub fn write_build(p: Project, b: Build) needs { std.sys.Fs } fails { std.sys.IoError, Malformed, Occupied } {
     let old: Vec<str> = []
     for src in p.srcs {
+        if (std.sys.Fs.exists("${p.root}/${joined(src, FOLDER)}")?) { stays_in(p.root, joined(src, FOLDER))? }
         find_generated(p.root, src, mut old)?
     }
     for f in old {
@@ -321,16 +334,30 @@ pub fn write_build(p: Project, b: Build) needs { std.sys.Fs } fails { std.sys.Io
         if std.sys.Fs.exists(path)? {
             let now = std.sys.Fs.read_text(path)?
             if now == m.text { continue }
-            if !now.starts_with(BANNER) { fail Occupied { path: m.to_.clone() } }
+            if !now.starts_with(BANNER) {
+                fail Occupied { message: "${m.to_} wasn't made by blood-ml, so it was left alone; move it out of the generated folder" }
+            }
         }
-        std.sys.Fs.make_dir_all("${path[0..(path.rfind("/") ?? 0)]}")?
+        let folder = path[0..(path.rfind("/") ?? 0)].clone()
+        std.sys.Fs.make_dir_all(folder)?
+        stays_in(p.root, folder[(p.root.len() + 1)..folder.len()].clone())?
         std.sys.write_text(path, m.text)?
     }
 }
 
-/// A hand-written file sits where a generated one would go.
+/// Refuses `rel`, a generated folder or one in it, when a link there leads somewhere else: what is there
+/// isn't ours to write or delete.
+priv fn stays_in(root: str, rel: str) needs { std.sys.Fs } fails { std.sys.IoError, Occupied } {
+    let at = "/${rel}/".find("/${FOLDER}/") ?? 0
+    let home = std.sys.Fs.resolve(if at == 0 { root.clone() } else { "${root}/${rel[0..(at - 1)]}" })?
+    if (std.sys.Fs.resolve("${root}/${rel}")? != "${home}/${rel[at..rel.len()]}") {
+        fail Occupied { message: "${rel} is a link to another place, so nothing in it was changed; delete the link, and blood-ml makes the folder itself" }
+    }
+}
+
+/// Something else is where the generated files would go.
 pub struct Occupied {
-    pub path: str
+    pub message: str
 }
 
 priv fn any_made(b: Build, f: str) -> bool {

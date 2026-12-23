@@ -15,12 +15,9 @@ pub def load(path : str) -> Report
   let number : u64 = 0
   for line in text.split("\n")
     number += 1
-    try
-      report.record_line(parse_line(line)?)
-    catch
-      LineError.BadDate { text }   -> fail LoadError.At { line = number, why = .BadDate { text } }
-      LineError.BadAmount { text } -> fail LoadError.At { line = number, why = .BadAmount { text } }
-      LineError.TooShort           -> fail LoadError.At { line = number, why = .TooShort }
+    case move try parse_line(line) of
+      .Ok(entry) -> report.record_line(entry)
+      .Err(why)  -> fail LoadError.At { line = number, why }
   report
 
 --- The report for `path`, or a sentence saying what went wrong.

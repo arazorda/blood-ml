@@ -27,8 +27,12 @@ pub def Money.show_plain(m : Money) -> str =
 pub data MoneyError
   = Empty
   | TooPrecise
+  | TooBig
   | NotANumber { text : str }
   deriving Eq
+
+--- The most whole units an amount can have, so that even sums of millions of them fit.
+const MOST : i64 = 1_000_000_000
 
 --- Reads `12`, `12.5`, `+12.50` or `-12.50`.
 pub def parse_money(text : str) -> Money
@@ -38,6 +42,7 @@ pub def parse_money(text : str) -> Money
   if digits.is_empty() then fail MoneyError.Empty
   let dot = digits.find(".") ?? digits.len()
   let whole = parse_part(digits[0..dot].clone())?
+  if whole > MOST then fail MoneyError.TooBig
   let rest = if dot < digits.len() then cents_after(digits[dot + 1..].clone())? else 0
   let total = whole * 100 + rest
   Money { cents = if negative then -total else total }
@@ -66,5 +71,5 @@ test "money reads and prints" =
   assert parse_money("0.05")?.show_plain() == "0.05"
 
 test "bad money is refused" =
-  for text in ["", "-", "1.234", "1.-5", "ten"]
+  for text in ["", "-", "1.234", "1.-5", "ten", "92233720368547759"]
     assert (try parse_money(text)) is .Err(_)

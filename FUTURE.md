@@ -31,7 +31,7 @@ What we build on:
 
 ## 2. Strategy: stay a transpiler
 
-**Decided 2026-12-23.** The fork used to be the next stage after v0.2. Building real programs changed that: most of what [LIMITS.md](LIMITS.md) lists is Blood's own rules, which a new frontend wouldn't lift. A fork would fix only what needs types (choosing `move` or borrow in a lambda, handing over a newtype by name, `where` helpers that see `let`s) and some error positions. In return we would track a compiler that arrives as snapshots of thousands of files. So Option B carries on.
+**Decided 2026-12-23.** The fork used to be the next stage after v0.02. Building real programs changed that: most of what [LIMITS.md](LIMITS.md) lists is Blood's own rules, which a new frontend wouldn't lift. A fork would fix only what needs types (choosing `move` or borrow in a lambda, handing over a newtype by name, `where` helpers that see `let`s) and some error positions. In return we would track a compiler that arrives as snapshots of thousands of files. So Option B carries on.
 
 Proofs don't need the frontend to move either. If we fork Blood for `proved` or for contracts callers can rely on, that work can live in Blood itself, and blood-ml can go on emitting text: `pub proved fn ..`. Option A below is kept as a record, not a plan.
 
@@ -55,7 +55,8 @@ The lexer, layout engine, parser and most of the desugaring move over. The emitt
 3. **Desugaring may use names and scopes, but never types.** If a feature needs type information, it waits for the fork.
 4. **Track byte spans from day one**, and emit a span map with every file.
 5. **Read errors from the text of `blood check`.** It only says where each one starts, but it reuses what it has checked before: 0.03 to 0.5 s, against up to 2 s for `blood lsp`, which has exact ranges. The JSON output is the same text, wrapped. **[tested]**
-6. **Parenthesize every emitted operator.** In Blood, `x ?? 1 + 2` means `x ?? (1 + 2)`. **[tested]**
+6. **Keep the grouping, and show it where it surprises.** Brackets go wherever Blood would group otherwise, and always round bit operators, `??` and `!`: in Blood, `x ?? 1 + 2` means `x ?? (1 + 2)`. **[tested]**
+7. **A name made up for the output is nobody else's.** A `where` helper gets a `_` more while any file of the package uses its name.
 
 An app *inside* the fork can use the real parser: a probe that called `blood.parse` built and ran. A standalone package can't, because the package name `blood` is reserved. **[tested]** Use the first as a test oracle if it helps.
 
@@ -93,20 +94,22 @@ An app *inside* the fork can use the real parser: a probe that called `blood.par
 | `where` | Only two jobs: refinements (`u64 where self <= 100`) and local helpers | It had four |
 | Contracts | `requires lo <= hi`, `ensures result <= hi` | `result` replaces the `r ->` binder |
 | Variants | `.Open` — a space before the dot means a variant, no space means a member. No chains that start a line with a dot. | `f .None` and `f.None` stay distinct |
-| Pipes | `x \|> f(a)` means `f(x, a)`. Binds tighter than `??`. One that starts a line takes everything above it in that value, however far in it sits. | Blood's library takes the subject **first**, unlike OCaml and F# |
+| Pipes | `x \|> f(a)` means `f(x, a)`. Binds tighter than `??`. One that starts a line takes everything above it in that value, however far in it sits. Only further in than an `if` whose `else` is on its line, it is refused: it looks as if it were for the last part alone. | Blood's library takes the subject **first**, unlike OCaml and F# |
 | Logic | `and`, `or`, `not`. `not x == y` means `not (x == y)`. | Blood's `!x == y` means `(!x) == y` |
 | Records | `:` for types, `=` for values: `Line { sku = "tea", price = 200 }` | One colon, one meaning |
 | Loops | `loop go(i = 0, acc = 0) = ...`; a non-tail `go` is an error. `loop` with no name runs until a `break`. | See below |
-| Unit | Functions get no argument; constructors get unit: `.Ok ()` emits `.Ok(())` | Blood refuses `.Ok()`. **[tested]** |
+| Unit | `f()` hands over nothing and `.Ok ()` the value `()`, whatever the name. `.Ok()` and `now ()` are refused. | Blood refuses `.Ok()` too. **[tested]** What a call means shouldn't depend on a capital letter |
 | Layers | `layer Fixed(value : u64) provides Rates` | Keeps `:` for types |
 | Keywords | Contextual wherever possible, except in expressions: `all`, `race`, `race_ok`, `scope`, `fork` and `with_timeout` are reserved | `data` is used as a name thousands of times in `std/` and `pkg/`. Blood can tell `all {` from a name `all`; indentation can't: `for x in all` followed by a block could mean either. |
 | Names | `snake_case` | Matches every library call |
-| Comments | `--` for notes, `---` for docs (Blood's `///`) | One comment sign |
+| Comments | `--` for notes, `---` for docs (Blood's `///`). `a--b` is refused. | One comment sign, which can't be two minus signs by accident |
 | Catching | Arms name the error's type (`Er.Bad { why } -> ..`); `rethrow` passes the error on (Blood's `_ => ?`) | Blood refuses `.Bad` there. **[tested]** |
+| Failures as values | `case try f(x) of`, with `.Ok(v)` and `.Err(why)`. `let assert .Ok(v) = ..` stops the program when the value is another. | One `case` for what went well and what didn't |
 | Imports | `import a.b (x, y as z)` or `import a.b as q`. Locals hide imports. | Full paths appear in the generated Blood |
 | Fixed arrays | `[u64; 3]`, as in Blood | `Array f32 n` waits for sized arrays (v5) |
 | Borrows | `-> view str from s`, `from (a, b)`, `from nothing` | Reads as English, and is Blood's own word |
-| Kept functions | `fn u64 -> str` is a function that can be stored | Blood's word for it. A bare arrow is a callback, which can't be |
+| Kept functions | `fn u64 -> str` is a function that can be stored. It needs no brackets as a result: in `def f() -> fn a -> b fails e` the `fails` is `f`'s. | Blood's word for it. A bare arrow is a callback, which can't be stored |
+| Newtypes | `newtype Ref a = Item a given Eq a`: what they ask for comes last. `User(x)` wraps one value, and `User` alone is the function that does. | The same words as for records and functions |
 | Privacy | No `pub` means private, for definitions and fields. `priv` only stands where things are otherwise as visible as what holds them: what a service or trait asks for, a variant, an `impl` | Blood treats unmarked ones as public, so the output always says which |
 
 ### Things to say up front in the README
@@ -127,25 +130,26 @@ A named loop maps directly onto Blood's `loop`/`continue`, and outer values can 
 
 ## 4. How the Syntax Grows
 
-Stages are in order, not dated. From v0.3 on, stages only **add** syntax; code from an earlier stage keeps working, unless it used a word that became a keyword (`quote`, in v0.8).
+Stages are in order, not dated. Where a version needs three numbers, v0.08 is `0.0.8`. From v0.03 on, stages only **add** syntax; code from an earlier stage keeps working, unless v0.08 took it out: `quote` became a keyword, and what could be read in two ways is refused, with what to write instead.
 
 | Stage | Adds | Runs on | Status |
 |---|---|---|---|
-| **v0.1** Everyday code | types, functions, effects, loops, tests | stock Blood | **Built** (`src/`, see `README.md`) |
-| **v0.2** Abstractions | traits, services, layers, helpers, concurrency | stock Blood | **Built** |
-| **v0.3** Errors and tools | nothing | stock Blood | **Built** |
-| **v0.4** Editor support | nothing | stock Blood | **Built** |
-| **v0.5** Formatter | nothing; goes last, once the syntax has settled | stock Blood | **Built** |
-| **v0.6** Itself | lists with `for`, types for a call, raw and `"""` strings; `convert` | stock Blood | **Built** |
-| **v0.7** Gaps | attributes, named arguments, free loops, `forall`, `do`, `extern service` | stock Blood | **Built** |
-| **v0.8** Everything | `from`, `quote`, `fn` types, `..` in a layer, `priv` where a service hides something | stock Blood | **Built** |
+| **v0.01** Everyday code | types, functions, effects, loops, tests | stock Blood | **Built** (`src/`, see `README.md`) |
+| **v0.02** Abstractions | traits, services, layers, helpers, concurrency | stock Blood | **Built** |
+| **v0.03** Errors and tools | nothing | stock Blood | **Built** |
+| **v0.04** Editor support | nothing | stock Blood | **Built** |
+| **v0.05** Formatter | nothing; goes last, once the syntax has settled | stock Blood | **Built** |
+| **v0.06** Itself | lists with `for`, types for a call, raw and `"""` strings; `convert` | stock Blood | **Built** |
+| **v0.07** Gaps | attributes, named arguments, free loops, `forall`, `do`, `extern service` | stock Blood | **Built** |
+| **v0.08** Everything | `from`, `quote`, `fn` types, `..` in a layer, `priv` where a service hides something, `let assert`, a `newtype`'s `given` | stock Blood | **Built** |
+| **v0.09** Sure footing | nothing: a step that settles names before anything is written, and a test that converts Blood's packages and runs their tests before and after | stock Blood | Proposed |
 | **v1** Native frontend | nothing — same source, native errors | fork | Dropped; see §2 |
 | **v2** Proofs | `proved` | fork of Blood, still through blood-ml | Design; opens the fork |
 | **v3** Associated types | `type Item` in traits | fork | Design |
 | **v4** Stored closures | `needs r` in function types | fork | Design; check upstream's Rule 15 plans first |
 | **v5** Undecided | GADTs, sized arrays, `theorem` | fork | Sketch only |
 
-### v0.1 — Everyday code (stock Blood)
+### v0.01 — Everyday code (stock Blood)
 
 ```haskell
 module shop.cart
@@ -216,7 +220,7 @@ test "page size comes from the file" =
 
 `fails e` must be emitted as `fails E`; Blood accepts only that spelling. **[tested]**
 
-### v0.2 — Abstractions (stock Blood)
+### v0.02 — Abstractions (stock Blood)
 
 ```haskell
 pub trait Priced
@@ -253,21 +257,21 @@ pub newtype OrderId = u64
 
 A `where` helper becomes a private function. It may use the outer function's **parameters**, because their types are written down. It can't use inner `let` values, since that would need type inference. It must state its own `needs` and `fails`. It shares the outer function's type variables and what they are `given`. Helpers can call each other, and one handed over by name (`xs.map(cost)`) becomes a lambda.
 
-The rest of v0.2, as built:
+The rest of v0.02, as built:
 * **Newtypes** are records with one field, `raw`, but are built and matched like functions: `OrderId(5)`, `case id of OrderId(n) -> ..`, `ids.map(OrderId)`. This works across the `.mbl` files of one package; elsewhere write `OrderId { raw = 5 }`. Passing one by name only suits a function that lends its input, as `Vec.map` does; for `Option.map`, write `\(move x) -> OrderId(move x)`. **[tested]**
 * **Traits** can take types (`trait Into a`, `impl Into u64 for Line`) and have default functions. An `impl` for a generic type says what it needs with `given`. Blood has no supertraits, constants or `needs` in traits. **[tested]**
 * **Services** can be `shareable` and name a `default` layer. **Layers** can hold state: `let count : u64 = ..` (the type is required), then `defer`. `bundle AtPar = Rates.Unit` groups layers that take no values.
 * **A layer's state is a plain value or one call to a `def`.** Blood refuses anything else there, even `k + 1`, as `layer_step`. **[tested]**
 * **Concurrency**: `all`, `race` and `race_ok` run each line of their block together. `scope`, `scope(max_concurrency = 2)`, `with_timeout(d)` and `fork` take a block, and `fork f(x)?` takes one expression. These words are keywords, though Blood code that uses them as names can still be reached: `xs.all(f)`, `import a.b (all as every)`.
 
-### v0.3 — Errors and tools (stock Blood)
+### v0.03 — Errors and tools (stock Blood)
 
 No new syntax:
 * Our own wording for the refusals that were terse: private records, a test named like a function, `deriving Clone`, operators, and what Blood can't compile yet. A guess at a misspelt name is only shown when it is close.
 * Crashes under `blood-ml run` name the `.mbl` line, as they do under `test`. The program's errors stream through blood-ml to do this, so it sees no terminal there. Line directives in Blood ([anomalyco/blood#292](https://github.com/anomalyco/blood/issues/292)) would make that unnecessary.
 * Every member of a workspace is translated at once, from anywhere in it, and members can use each other's newtypes as functions.
 
-### v0.4 — Editor support (stock Blood)
+### v0.04 — Editor support (stock Blood)
 
 No new syntax:
 * `blood-ml lsp`, a language server: errors as you type, definitions on hover, go to definition.
@@ -275,7 +279,7 @@ No new syntax:
 * Errors come from `blood check` in a copy of the project, which takes 0.1 to 0.5 s after an edit. `blood lsp` checks everything afresh each time (0.1 s for a tiny package, about 2 s for the examples), so it only answers questions about names. **[tested]**
 * Extensions for Zed, VS Code and Neovim (`editors`), with a tree-sitter grammar. The grammar knows words, not layout, so it can't disagree with blood-ml about what is right.
 
-### v0.5 — Formatter (stock Blood)
+### v0.05 — Formatter (stock Blood)
 
 No new syntax. `blood-ml fmt`, and formatting on save in the editor:
 * Two spaces a level, one space where a space means nothing, at most one blank line, and one round every definition of more than one line.
@@ -283,7 +287,7 @@ No new syntax. `blood-ml fmt`, and formatting on save in the editor:
 * Where lines break is the author's choice, as with gofmt. Comments stay with what they are about.
 * Before a file is written, the result has to give exactly the same Blood as before, and keep every comment. If it doesn't, the file is left alone.
 
-### v0.6 — Itself (stock Blood)
+### v0.06 — Itself (stock Blood)
 
 ```haskell
 let names = [p.name.clone() for p in params if not p.hidden]
@@ -313,7 +317,7 @@ let got = try
 * **`"""` works as in Haskell and Blood**: the line that closes it says how far in the text is.
 * A `try` with a block and no `catch` keeps the failures of every step in it. `try f(g()?)` only keeps those of `f`.
 
-### v0.7 — Gaps (stock Blood)
+### v0.07 — Gaps (stock Blood)
 
 ```haskell
 @inline @overflow(wrap)
@@ -350,14 +354,14 @@ extern service Sleep
   def sleep(ns : u64) -> i32
 ```
 
-* **What to add came from counting.** `convert` ran over the 3,251 files of Blood's library, packages and apps. After v0.6 it could write 461 of them, and what stopped it most went in. After v0.7 it was 2,691. The rest had to wait for v0.8.
+* **What to add came from counting.** `convert` ran over the 3,251 files of Blood's library, packages and apps. After v0.06 it could write 461 of them, and what stopped it most went in. After v0.07 it was 2,691. The rest had to wait for v0.08.
 * **Attributes are Blood's**, except that a value inside uses `=`, as everywhere: `@json.Name("x", skip = true)`. `@derive` stays `deriving`.
 * **`forall`, as in Haskell**, so that the typo `u46` is still an error.
 * **`:` says what a lambda gives**, `\(x : u64) : str -> ..`, since `:` always means "has type".
 * **`do` only stands where steps couldn't otherwise**: inside a call, or as a scope of its own. After `=` it would say nothing, so there it is refused.
 * On the line of a `then`, an `else` belongs to the `if`, not to a `for`.
 
-### v0.8 — Everything (stock Blood)
+### v0.08 — Everything (stock Blood)
 
 ```haskell
 def longer(a, b : str) -> view str from (a, b) =
@@ -406,6 +410,7 @@ test "adding goes either way" (a, b : u32) =
 * **Several `module`s can share a file**, each with imports of its own. `convert` needed it; new code reads better with one.
 * **`deriving` stands last**, also in a function's header (for `@derive` marks such as Blood's exports) and in a service.
 * `...mode : u32` is a C function's open end, in an `extern service` only.
+* **Two outside reviews came last**, and took out what could be read in two ways: `a--b`, `.Ok()`, a `|>` hung under an `if`, `given Eq (key u64)`. They also added `let assert`, `given` for a `newtype`, and `fn` types without brackets as a result.
 
 ### v1 — Native frontend (fork)
 
@@ -513,7 +518,7 @@ Laziness, higher-kinded `Monad` stacks and overloaded arithmetic. `needs`/`fails
 
 ---
 
-## 6. v0.1 Scope
+## 6. v0.01 Scope
 
 **In**
 * `module`; `import` with explicit names
@@ -526,7 +531,7 @@ Laziness, higher-kinded `Monad` stacks and overloaded arithmetic. `needs`/`fails
 * `blood-ml check`, `test` and `run`, writing to a generated folder
 * Remapped errors, with custom wording for the five most common, starting with `moved_read_param`
 
-**v0.2**: traits, impls, services, layers, `where` helpers, `newtype` and concurrency are built. What comes next is in §4.
+**v0.02**: traits, impls, services, layers, `where` helpers, `newtype` and concurrency are built. What comes next is in §4.
 
 **Not in the transpiler**: `open` (needs export lists), `newtype` method forwarding (needs types), and everything from v1 onward in §4.
 

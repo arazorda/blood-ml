@@ -172,11 +172,20 @@ def hangs(a : Ast, id : ExprId) -> bool =
     .Propagate { operand } | .Return { value = .Some(operand) } | .Fail { value = operand } -> hangs(a, operand)
     _ -> false
 
---- Things in brackets, on this line or on one each. `spans` are where the Blood has them.
-pub def Printer.row(mut p : Printer, open, close : str, spans : Vec Span, one : (mut Printer, u64) -> ()) =
+--- Whether there is a comment between the brackets that end at `hi`, but in none of the `spans` there.
+def Printer.has_loose_note(p : Printer, spans : Vec Span, hi : u64) -> bool =
+  for i in p.next..p.notes.len()
+    let at = p.notes[i].at
+    if at >= hi then return false
+    if not spans.any(\s -> s.lo < at and at < s.hi) then return true
+  false
+
+--- Things in brackets, on this line or on one each. `spans` are where the Blood has them, and `hi` where
+--- the brackets end.
+pub def Printer.row(mut p : Printer, open, close : str, spans : Vec Span, hi : u64, one : (mut Printer, u64) -> ()) =
   let n = spans.len()
   p.put(open)
-  if p.flat or n < 2 then
+  if p.flat or n < 2 and not p.has_loose_note(spans, hi) then
     for i in 0..n
       if i > 0 then p.put(", ")
       one(mut p, i)
@@ -188,6 +197,7 @@ pub def Printer.row(mut p : Printer, open, close : str, spans : Vec Span, one : 
       one(mut p, i)
       if i + 1 < n then p.put(",")
       p.trailing(spans[i].hi)
+    p.flush(hi)
     p.depth -= 1
     p.opening = false
     p.line()
@@ -260,7 +270,7 @@ pub def Printer.expr(mut p : Printer, a : Ast, id : ExprId, least : u64, last : 
         p.expr(a, x, 0, last)
     .Continue { args } ->
       p.put("continue")
-      if not args.is_empty() then p.row("(", ")", spans_of(a, args)) \(mut p, i) -> p.expr(a, args[i], 0, false)
+      if not args.is_empty() then p.row("(", ")", spans_of(a, args), e.span.hi) \(mut p, i) -> p.expr(a, args[i], 0, false)
     .Cycle { state, body } ->
       p.put("loop")
       if not state.is_empty() then
@@ -323,12 +333,12 @@ pub def Printer.expr(mut p : Printer, a : Ast, id : ExprId, least : u64, last : 
       p.put("..")
       if hi is .Some(x) then p.expr(a, x, 1, false)
       p.put("]")
-    .Construct { head, fields, rest } -> p.construct(a, head, fields, rest)
+    .Construct { head, fields, rest } -> p.construct(a, head, fields, rest, e.span.hi)
     .List { items } ->
       if not p.flat and not p.has_note(e.span) and items.all(\x -> a.exprs[x.raw].kind is (.Lit { .. } | .Str { .. } | .Variant { .. } | .Name { .. })) then p.filled(a, items)
-      else p.row("[", "]", spans_of(a, items)) \(mut p, i) -> p.expr(a, items[i], 0, false)
+      else p.row("[", "]", spans_of(a, items), e.span.hi) \(mut p, i) -> p.expr(a, items[i], 0, false)
     .Each { source, keep } -> p.each(a, source, keep)
-    .Tuple { items }       -> p.row("(", ")", spans_of(a, items)) \(mut p, i) -> p.expr(a, items[i], 0, false)
+    .Tuple { items }       -> p.row("(", ")", spans_of(a, items), e.span.hi) \(mut p, i) -> p.expr(a, items[i], 0, false)
     .Unary { op, operand } ->
       p.put(if op == "!" then "not " else op)
       if op == "-" and a.exprs[operand.raw].kind is .Unary { .. } then p.put(" ")
@@ -365,8 +375,8 @@ pub def Printer.expr(mut p : Printer, a : Ast, id : ExprId, least : u64, last : 
       p.expr(a, subject, 0, false)
       p.put(" of")
       p.arms(a, arms, e.span.hi)
-    .Let { pat, ty, value, otherwise } ->
-      p.put("let ")
+    .Let { asserted, pat, ty, value, otherwise } ->
+      p.put(if asserted then "let assert " else "let ")
       p.pat(a, pat)
       if ty is .Some(t) then
         p.put(" : ")
@@ -502,16 +512,16 @@ def Printer.call(mut p : Printer, a : Ast, id : ExprId, callee : ExprId, args : 
   let ends = n > 0 and a.exprs[args[n - 1].value.raw].kind is .Lambda { .. }
   -- A lambda that hung on the call in Blood does so here, if nothing follows it.
   if ends and last and p.src.byte(a.exprs[id.raw].span.hi - 1) == '}' then
-    if n > 1 then p.arguments(a, args, n - 1)
+    if n > 1 then p.arguments(a, args, n - 1, a.exprs[args[n - 1].value.raw].span.lo)
     p.put(" ")
     p.expr(a, args[n - 1].value, 0, true)
     return
-  p.arguments(a, args, n)
+  p.arguments(a, args, n, a.exprs[id.raw].span.hi)
 
-def Printer.arguments(mut p : Printer, a : Ast, args : Vec Arg, n : u64) =
+def Printer.arguments(mut p : Printer, a : Ast, args : Vec Arg, n, hi : u64) =
   let spans = [a.exprs[args[i].value.raw].span for i in 0..n]
-  if n > 1 and not p.flat and p.has_note_between(spans) then
-    p.row("(", ")", spans) \(mut p, i) ->
+  if not p.flat and p.has_loose_note(spans, hi) then
+    p.row("(", ")", spans, hi) \(mut p, i) ->
       p.put(access_word(args[i].access))
       p.expr(a, args[i].value, 0, false)
     return
@@ -538,7 +548,7 @@ def Printer.arguments(mut p : Printer, a : Ast, args : Vec Arg, n : u64) =
   p.depth -= 1
   p.put(")")
 
-def Printer.construct(mut p : Printer, a : Ast, head : ExprId, fields : Vec FieldInit, rest : Option ExprId) =
+def Printer.construct(mut p : Printer, a : Ast, head : ExprId, fields : Vec FieldInit, rest : Option ExprId, hi : u64) =
   p.expr(a, head, if a.exprs[head.raw].kind is .Applied { .. } then 14 else 15, false)
   let spans : Vec Span = []
   for f in fields
@@ -546,10 +556,11 @@ def Printer.construct(mut p : Printer, a : Ast, head : ExprId, fields : Vec Fiel
   if rest is .Some(r) then spans.push(a.exprs[r.raw].span)
   let n = spans.len()
   let gap = if a.exprs[head.raw].kind is .Variant { name } and name.is_empty() then "" else " "
-  if n == 0 then
+  let tall = not p.flat and (n > 1 or p.has_loose_note(spans, hi))
+  if n == 0 and not tall then
     p.put("$gap{}")
     return
-  p.row(if p.flat or n < 2 then "$gap{ " else "$gap{", if p.flat or n < 2 then " }" else "}", spans) \(mut p, i) ->
+  p.row(if tall then "$gap{" else "$gap{ ", if tall then "}" else " }", spans, hi) \(mut p, i) ->
     if i < fields.len() then
       p.put(fields[i].name.text)
       if fields[i].value is .Some(v) then
@@ -715,7 +726,7 @@ pub def Printer.attrs(mut p : Printer, a : Ast, attrs : Vec Attr) =
 
 def Printer.attr(mut p : Printer, a : Ast, m : Attr) =
   p.put("@${p.short(m.name.text)}")
-  if not m.args.is_empty() then p.row("(", ")", spans_of(a, m.args)) \(mut p, i) -> p.expr(a, m.args[i], 0, false)
+  if not m.args.is_empty() then p.row("(", ")", spans_of(a, m.args), 0) \(mut p, i) -> p.expr(a, m.args[i], 0, false)
 
 --- The same on a line above what they are about.
 pub def Printer.attrs_above(mut p : Printer, a : Ast, attrs : Vec Attr) =

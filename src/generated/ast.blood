@@ -133,7 +133,8 @@ pub enum ExprKind {
     If { cond: ExprId, then_: ExprId, else_: Option<ExprId> }
     Case { subject: ExprId, arms: Vec<Arm> }
     Block { stmts: Vec<ExprId> }
-    Let { pat: PatId, ty: Option<TypeId>, value: ExprId, otherwise: Option<ExprId> }
+    /// An `asserted` one, `let assert .Some(x) = ..`, stops the program when the value is another.
+    Let { asserted: bool, pat: PatId, ty: Option<TypeId>, value: ExprId, otherwise: Option<ExprId> }
     /// `op` is `=`, `+=` and so on.
     Assign { place: ExprId, op: str, value: ExprId }
     /// `otherwise` runs when the loop ends by itself.
@@ -264,7 +265,7 @@ pub enum ItemKind {
     Data { name: Name, linear_: bool, params: Vec<str>, asked: Asked, variants: Vec<VariantDecl>, deriving_: Vec<TypeId> }
     Const { name: Name, ty: TypeId, value: ExprId }
     /// `newtype OrderId = u64`: a record whose one field is `raw`.
-    Newtype { name: Name, params: Vec<str>, base: TypeId, deriving_: Vec<TypeId> }
+    Newtype { name: Name, params: Vec<str>, asked: Asked, base: TypeId, deriving_: Vec<TypeId> }
     /// `helpers` are the definitions under `where`.
     Def { sig: Signature, body: ExprId, helpers: Vec<Member> }
     Trait { name: Name, params: Vec<str>, asked: Asked, members: Vec<Member> }
@@ -378,4 +379,6 @@ pub struct Module {
     pub imports: Vec<Import>
     pub items: Vec<Item>
     pub ast: Ast
+    /// The names with a `_` that it uses anywhere, so that none made up for it is one of them.
+    pub words: Vec<str> = []
 }

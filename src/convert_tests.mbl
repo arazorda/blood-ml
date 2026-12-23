@@ -553,3 +553,20 @@ test "comments beside what has no body" =
 test "a file that stops short is refused" =
   assert converted("@derive\n").starts_with("! ")
   assert converted("+?Discard\n").starts_with("! ")
+
+test "a constant isn't the type variable of its name" =
+  let const_ = "struct A { n: u64 }\nconst T: A = A { n: 7 }\n"
+  assert converted("${const_}fn f<T>(x: T, r#t: A) -> u64 { T.n }").contains("def f(x : a, t : A) -> u64 = T.n")
+  assert converted("${const_}fn f<T: Zero>(x: T) -> T { T.zero() }").contains("t.zero()")
+  assert converted("struct A { n: u64 }\nfn f<T>(x: T, T: A) -> u64 { T.n() }").contains("= T.n()")
+
+test "a function that gives a function can fail" =
+  assert converted("priv fn f() -> fn(u64) -> u64 fails { E } { { x => x } }\n") == "def f() -> fn u64 -> u64\n  fails E =\n  \\x -> x\n"
+
+test "`let assert`, and records with small names" =
+  assert converted("priv fn f(x: O) -> u64 {\n    let assert .Some(n) = x\n    n\n}\n") == "def f(x : O) -> u64 =\n  let assert .Some(n) = x\n  n\n"
+  assert converted("priv fn f() -> point { point { x: 1 } }\n") == "def f() -> point = point { x = 1 }\n"
+  assert converted("priv fn f() -> u64 { Price() }\n") == "def f() -> u64 = Price()\n"
+
+test "comments stay between their brackets" =
+  assert converted("priv fn f() {\n    g(\n        // first\n        3\n    )\n    h(1, // one\n        2\n        // last\n    )\n}\n") == "def f() =\n  g(\n    -- first\n    3\n  )\n  h(\n    1, -- one\n    2\n    -- last\n  )\n"

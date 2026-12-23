@@ -74,10 +74,20 @@ priv fn Parser.piped(mut p: Parser, lo: u64, above: ExprId, in_step: bool) -> Ex
         if (p.ast.exprs[left.raw].kind is .Let { .. } | .Assign { .. } | .For { .. } | .While { .. } | .Defer { .. } | .Assert { .. } | .Return { .. } | .Fail { .. }) {
             fail bad(p.here().span, "the step above gives nothing to pipe", "to pipe the value in it, indent this line further")
         }
+        if p.dangles(lo, left) {
+            fail bad(p.here().span, "it isn't clear whether this `|>` is for the whole `if` or only for its last part", "for what either part gives, start this line in the column of the `if`; for the last part alone, write the `|>` on its line")
+        }
         p.start = p.pos
         left = p.operators(lo, left, 1)?
     }
     left
+}
+
+/// Whether the next line hangs under an `if` that began at `lo`, further in than it, and so looks like
+/// part of what is after the `else`.
+priv fn Parser.dangles(p: Parser, lo: u64, above: ExprId) -> bool {
+    let e = p.ast.exprs[above.raw];
+    (e.kind is .If { .. }) && e.span.lo == lo && p.here().col > lo - line_start(p.src, lo) + 1
 }
 
 /// A body that is only part of a value, so a `|>` on a later line is for the whole of it.
@@ -91,6 +101,13 @@ priv fn Parser.branch(mut p: Parser) -> ExprId fails { Diag } {
 }
 
 pub fn Parser.statement(mut p: Parser) -> ExprId fails { Diag } {
+    p.deeper()?
+    let step = p.statement_here()?
+    p.nest -= 1
+    step
+}
+
+priv fn Parser.statement_here(mut p: Parser) -> ExprId fails { Diag } {
     let lo = p.here().span.lo
     if p.at("let") { return p.let_()? }
     if p.eat("for") { return p.for_(lo)? }
@@ -126,6 +143,7 @@ pub fn Parser.statement(mut p: Parser) -> ExprId fails { Diag } {
 
 priv fn Parser.let_(mut p: Parser) -> ExprId fails { Diag } {
     let lo = p.take().span.lo
+    let asserted = p.eat("assert")
     if p.at("mut") { fail bad(p.here().span, "`let` names can always change", "delete this `mut`") }
     let pat = p.pattern()?
     let ty: Option<TypeId> = if p.eat(":") { .Some(p.full_type()?) } else { .None }
@@ -134,9 +152,12 @@ priv fn Parser.let_(mut p: Parser) -> ExprId fails { Diag } {
         fail bad(p.here().span, "a function that is kept needs a type", "write `let f : fn u64 -> u64 = ..`, or pass the lambda straight to a call")
     }
     let value = p.body()?
+    if asserted && p.at("else") {
+        fail bad(p.here().span, "`let assert` stops the program when the value doesn't fit, so it has no `else`", "drop the `assert` or the `else`")
+    }
     let otherwise: Option<ExprId> = if p.eat("else") { .Some(p.body()?) } else { .None }
     let span = p.span_from(lo)
-    p.ast.expr(span, .Let { pat, ty, value, otherwise })
+    p.ast.expr(span, .Let { asserted, pat, ty, value, otherwise })
 }
 
 priv fn Parser.for_(mut p: Parser, lo: u64) -> ExprId fails { Diag } {
@@ -184,6 +205,7 @@ priv fn Parser.starts_negative(p: Parser) -> bool {
 }
 
 priv fn Parser.infix(mut p: Parser, min: u64) -> ExprId fails { Diag } {
+    p.deeper()?
     let lo = p.here().span.lo
     let left = {
         if p.at("not") {
@@ -193,12 +215,15 @@ priv fn Parser.infix(mut p: Parser, min: u64) -> ExprId fails { Diag } {
             p.ast.expr(span, .Unary { op: "!", operand })
         } else { p.prefix()? }
     }
-    p.operators(lo, left, min)?
+    let all_ = p.operators(lo, left, min)?
+    p.nest -= 1
+    all_
 }
 
 /// The operators after `first` that bind at least as tightly as `min`, with what follows them.
 priv fn Parser.operators(mut p: Parser, lo: u64, first: ExprId, min: u64) -> ExprId fails { Diag } {
     let left = first
+    let nest = p.nest
     while p.at_kind(.Op) || p.at("and") || p.at("or") || p.at("is") {
         let op = p.here_text()
         if op == "&&" || op == "||" {
@@ -209,6 +234,7 @@ priv fn Parser.operators(mut p: Parser, lo: u64, first: ExprId, min: u64) -> Exp
         let bind = power(op)
         if bind == 0 || bind < min || p.starts_negative() { break }
         if op == "|>" && p.here().line_start && p.pos != p.start { break }
+        p.deeper()?
         let _ = p.take()
         if op == "is" {
             let pat = p.pattern()?
@@ -230,6 +256,7 @@ priv fn Parser.operators(mut p: Parser, lo: u64, first: ExprId, min: u64) -> Exp
             }
         }
     }
+    p.nest = nest
     left
 }
 
@@ -254,7 +281,9 @@ priv fn Parser.prefix(mut p: Parser) -> ExprId fails { Diag } {
     for op in ["-", "~"] {
         if p.eat(op) {
             let number = if p.at_kind(.Number) { p.here_text() } else { "" }
+            p.deeper()?
             let operand = p.prefix()?
+            p.nest -= 1
             let span = p.span_from(lo)
             if (op == "-" && !number.is_empty() && !(p.ast.exprs[operand.raw].kind is .Lit { .. })) {
                 let at = p.ast.exprs[operand.raw].span
@@ -304,9 +333,11 @@ priv fn Parser.applied(mut p: Parser) -> ExprId fails { Diag } {
         fail bad(Span { lo, hi: p.here().span.hi }, "only one argument can go without brackets", "write `${name}(a, b)`; Blood functions aren't curried")
     }
     let span = p.span_from(lo)
-    let none = (p.ast.exprs[value.raw].kind is .Unit) && !p.constructs(head)
-    let args: Vec<Arg> = if none { [] } else { [Arg { access: .Read, value }] }
-    p.ast.expr(span, .Call { callee: head, args })
+    if (p.ast.exprs[value.raw].kind is .Unit) && !p.constructs(head) {
+        let name = p.span_text(Span { lo, hi: first.span.lo }).trim()
+        fail bad(span, "a call with nothing in it has no space", "write `${name}()`, or `${name}(())` to hand over the value `()`")
+    }
+    p.ast.expr(span, .Call { callee: head, args: [Arg { access: .Read, value }] })
 }
 
 /// Whether `id` can stand before a side-by-side argument.
@@ -321,11 +352,10 @@ pub fn Parser.constructs(p: Parser, id: ExprId) -> bool {
     builds(p.ast, id)
 }
 
-/// Whether `id` builds a value: `.Ok`, `Result.Ok` or `OrderId`, but not a method such as `xs.len`, nor the
-/// `Show_for_line` that Blood's `@derive` can write.
+/// Whether `id` looks like something that builds a value: `.Ok`, `Result.Ok` or `OrderId`, but not `xs.len`.
 pub fn builds(a: Ast, id: ExprId) -> bool {
     match a.exprs[id.raw].kind {
-        .Variant { name } | .Field { name, .. } | .Name { name } => starts_upper(name) && !name.contains("_"),
+        .Variant { name } | .Field { name, .. } | .Name { name } => starts_upper(name),
         .Applied { base, .. } => builds(a, base),
         _ => false,
     }
@@ -370,7 +400,9 @@ priv fn Parser.postfix_plain(mut p: Parser) -> ExprId fails { Diag } {
 /// `.name`, `(args)`, `[i]` and `{ field = .. }`, as many as follow.
 priv fn Parser.tail(mut p: Parser, lo: u64, first: ExprId) -> ExprId fails { Diag } {
     let left = first
+    let nest = p.nest
     while true {
+        p.deeper()?
         if p.at_tight(".") && p.next_is("$$") && !p.toks[p.pos + 1].space_before {
             let _ = p.take()
             let name = p.splice()?
@@ -391,9 +423,8 @@ priv fn Parser.tail(mut p: Parser, lo: u64, first: ExprId) -> ExprId fails { Dia
             let _ = p.take()
             let args = p.listed(")", { mut p => p.argument()? })?
             let span = p.span_from(lo)
-            if args.len() == 0 && p.constructs(left) {
-                let unit = p.ast.expr(span, .Unit)
-                args.push(Arg { access: .Read, value: unit })
+            if (args.is_empty() && (p.ast.exprs[left.raw].kind is .Variant { name }) && starts_upper(name)) {
+                fail bad(span, "`.${name}()` holds nothing", "write `.${name} ()` to put the value `()` in it, or `.${name}` for one that is empty")
             }
             left = p.ast.expr(span, .Call { callee: left, args })
         } else if p.at_tight("[") {
@@ -409,12 +440,18 @@ priv fn Parser.tail(mut p: Parser, lo: u64, first: ExprId) -> ExprId fails { Dia
             }
             let span = p.span_from(lo)
             left = p.ast.expr(span, .Applied { base: left, types })
-        } else if (p.at("{") && !p.here().line_start && p.names_type(left)) {
+        } else if (p.at("{") && !p.here().line_start && (p.names_type(left) || p.callable(left) && p.fills_fields())) {
             let _ = p.take()
             left = p.construct(lo, left)?
-        } else { return left }
+        } else { break }
     }
+    p.nest = nest
     left
+}
+
+/// Whether the `{` here goes on as a record does, for one whose name starts with a small letter.
+priv fn Parser.fills_fields(p: Parser) -> bool {
+    p.next_is("}") || p.next_is("..") || p.toks[p.pos + 1].kind == .Word && (p.text_at(p.pos + 2) is "=" | "," | "}")
 }
 
 /// Whether a string right after `id` is `id`'s: `sql"SELECT $x"`.

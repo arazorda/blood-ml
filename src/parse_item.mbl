@@ -80,7 +80,7 @@ def parse_refined(mut p : Parser) -> ItemKind
   let _ = p.take()
   .Refined { name, base, rule = p.expression()? }
 
---- `newtype OrderId = u64 deriving Eq`
+--- `newtype OrderId = u64 deriving Eq`, or `newtype Ref a = Item a given Eq a`
 def parse_newtype(mut p : Parser) -> ItemKind
   fails Diag =
   let _ = p.take()
@@ -91,7 +91,8 @@ def parse_newtype(mut p : Parser) -> ItemKind
   let base = p.plain_type()?
   if p.at("where") then
     fail bad(p.here().span, "a `newtype` has no rule", "write `type ${name.text} = .. where ..`")
-  .Newtype { name, params, base, deriving_ = parse_deriving(mut p)? }
+  let asked = parse_asked(mut p)?
+  .Newtype { name, params, asked, base, deriving_ = parse_deriving(mut p)? }
 
 pub def type_params(mut p : Parser) -> Vec str =
   let out : Vec str = []
@@ -347,7 +348,7 @@ pub def parse_signature(mut p : Parser) -> (Signature, u64)
   let _ = p.take()
   let params = parse_params(mut p)?
   if p.at(":") then fail bad(p.here().span, "a result type comes after `->`", "write `-> T`")
-  let ret : Option TypeId = if p.eat("->") then .Some(p.plain_type()?) else .None
+  let ret : Option TypeId = if p.eat("->") then .Some(p.result_type()?) else .None
   let from_ = p.from_()?
   if p.at(",") then fail bad(p.here().span, "several names after `from` go in brackets", "write `from (a, b)`")
   let sig = Signature {
@@ -441,8 +442,8 @@ pub def parse_given(mut p : Parser, mut out : Vec Given)
       fail bad(span, "expected a trait", "write `given Ord a`")
     let args = written
     let var_ = ""
-    if args.len() > 0 and p.ast.types[args[args.len() - 1].raw].kind is .Path { name = v, .. }
-      and is_var_name(v) then var_ = v.clone()
+    if args.len() > 0 and p.ast.types[args[args.len() - 1].raw].kind is .Path { name = v, args = more }
+      and more.is_empty() and is_var_name(v) then var_ = v.clone()
     args.truncate(args.len() - (if args.is_empty() then 0 else 1))
     if var_.is_empty() then fail bad(span, "`given` ends with a type variable", "write `given $name a`")
     out.push(Given { bound = p.ast.ty(span, .Path { name, args }), var_ })

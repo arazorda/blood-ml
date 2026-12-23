@@ -70,7 +70,11 @@ module.exports = grammar({
 
     type: $ => /[A-Z][A-Za-z0-9_]*/,
     identifier: $ => /[a-z_][A-Za-z0-9_]*/,
-    number: $ => /[0-9][A-Za-z0-9_]*(\.[0-9][A-Za-z0-9_]*)?/,
+    number: $ => token(choice(
+      /0x[A-Za-z0-9_]*/,
+      /[0-9][A-Za-z0-9_]*(\.[0-9][A-Za-z0-9_]*)?/,
+      /[0-9][0-9_]*(\.[0-9][0-9_]*)?[eE][+-][0-9][A-Za-z0-9_]*/,
+    )),
     character: $ => /'(\\u\{[0-9a-fA-F]+\}|\\x[0-9a-fA-F]{2}|\\.|[^'\\\n])'/,
 
     // These win over a comment, which `"--all"` would otherwise start.
@@ -79,7 +83,7 @@ module.exports = grammar({
     // `"""` with holes, over several lines; and `r".."`, `r#".."#`, `b".."` and `c".."` without.
     text: $ => seq('"""', repeat(choice($.escape, $.hole, $.variable, $._lines)), token.immediate(prec(5, '"""'))),
     _lines: $ => token.immediate(prec(3, /[^"\\$]+|\$|"/)),
-    raw: $ => token(choice(/r"[^"]*"/, /r#"([^"]|"+[^"#])*"+#/, /r##"([^"]|"+[^"#]|"+#[^"#])*"+##/, /[bc]"([^"\\\n]|\\.)*"/)),
+    raw: $ => token(choice(/r"[^"]*"/, /r#"([^"]|"+[^"#])*"+#/, /r##"([^"]|"+[^"#]|"+#[^"#])*"+##/, /r###"([^"]|"+[^"#]|"+#[^"#]|"+##[^"#])*"+###/, /[bc]"([^"\\\n]|\\.)*"/)),
     // `@inline`, and the type in `f @u64(x)`: the queries tell them apart.
     attribute: $ => /@[a-z_][A-Za-z0-9_.]*/,
     escape: $ => token.immediate(prec(4, choice(/\\./, '$$'))),

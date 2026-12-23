@@ -97,6 +97,10 @@ pub record Names
   pub newtypes : Vec str = []
   --- Methods, without their types, that may change what they are called on.
   pub changing : Vec str = []
+  --- Those with a `_` that some file uses for whatever it likes.
+  pub words    : Vec str = []
+  --- Those of constants.
+  pub consts   : Vec str = []
   deriving Default
 
 --- The commonest methods of Blood's own types that only read.
@@ -110,11 +114,14 @@ const READS : [str; 44] = [
 
 pub def Names.add(mut n : Names, m : Module) =
   let home = m.name.text.clone()
+  for w in m.words
+    n.words.push(w.clone())
   for it in m.items
     if it.kind is .Section { name, .. } then home = name.text.clone()
     if item_name(it) is .Some(name) then
       let full = "$home.${name.text}"
       if it.kind is .Newtype { .. } then n.newtypes.push(full.clone())
+      if it.kind is .Const { .. } then n.consts.push(full.clone())
       n.defs.push(full)
     case it.kind of
       .Def { sig, .. } if sig.name.text.contains(".") -> n.add_method(sig)
@@ -432,13 +439,32 @@ def Emitter.operand(mut o : Emitter, a : Ast, id : ExprId) =
 
 --- `id` where a `(`, `{` or `.` follows it, so that `Vec.new @u64` can only be the thing used at a type.
 def Emitter.used_at(mut o : Emitter, a : Ast, id : ExprId) =
-  let .Applied { base, types } = a.exprs[id.raw].kind else return o.operand(a, id)
+  let .Applied { base, types } = a.exprs[id.raw].kind else return o.head_of(a, id)
   let lo = o.text.len()
-  o.operand(a, base)
+  o.head_of(a, base)
   -- After a `$$x` a `<` alone would compare.
   o.put(if o.in_quote then "::<" else "<")
   o.types(a, types)
   o.put(">")
+  o.mark(lo, a.exprs[id.raw].span)
+
+--- `id` before what is hung on it, where a newtype is the type itself and not the function that wraps one.
+def Emitter.head_of(mut o : Emitter, a : Ast, id : ExprId) =
+  if not o.wraps(a, id) then
+    o.operand(a, id)
+    return
+  let lo = o.text.len()
+  o.put(o.type_path(dotted(a, id)))
+  o.mark(lo, a.exprs[id.raw].span)
+
+--- Whether `id` names a newtype.
+def Emitter.wraps(o : Emitter, a : Ast, id : ExprId) -> bool =
+  o.helper_at(a, id) is .None and o.newtype_path(dotted(a, id)) is .Some(_)
+
+--- The function that wraps the newtype `id`: it is a record, so Blood has none of that name.
+def Emitter.wrapper(mut o : Emitter, a : Ast, id : ExprId) =
+  let lo = o.text.len()
+  o.put("{ raw => ${o.type_path(dotted(a, id))} { raw } }")
   o.mark(lo, a.exprs[id.raw].span)
 
 --- One side of an operator: brackets unless `id` binds at least as tightly as `least`.
@@ -496,8 +522,15 @@ def Emitter.call(mut o : Emitter, a : Ast, id : ExprId, first : Option Arg, args
   if given_ != 1 then
     o.errors.push(bad(span, "`$path` wraps one value", "write `$path(x)`"))
     return
+  let x = first ?? args[0]
+  if a.exprs[x.value.raw].kind is .Labelled { name, .. } then
+    o.errors.push(bad(name.span, "what `$path` wraps has no name here", "write `$path(x)`; to fill in a record, write `$path(Options { ${name.text} = .. })`"))
+    return
+  if x.access is .Mut then
+    o.errors.push(bad(a.exprs[x.value.raw].span, "`$path` keeps its value, so it can't take a `mut` one", "write `move` to give it away, or add `.clone()`"))
+    return
   o.put("${o.type_path(path)} { raw: ")
-  if first is .Some(x) then o.arg(a, x) else o.arg(a, args[0])
+  o.arg(a, x)
   o.put(" }")
 
 --- Refuses `cut @u64` for a helper or newtype, which Blood knows by another name and with other types.
@@ -571,16 +604,7 @@ pub def Emitter.args(mut o : Emitter, a : Ast, before : Vec str, first : Option 
 
 --- Whether `id` is a lambda once it is Blood: one as written, a helper or a newtype.
 def Emitter.as_lambda(o : Emitter, a : Ast, id : ExprId) -> bool =
-  a.exprs[id.raw].kind is .Lambda { .. } or o.helper_at(a, id) is .Some(_) or o.newtype_path(dotted(a, id)) is .Some(_)
-
---- `id` where a value goes. A newtype there is the function that wraps one.
-def Emitter.value(mut o : Emitter, a : Ast, id : ExprId) =
-  let path = dotted(a, id)
-  if o.helper_at(a, id) is .None and o.newtype_path(path) is .Some(_) then
-    let lo = o.text.len()
-    o.put("{ raw => ${o.type_path(path)} { raw } }")
-    o.mark(lo, a.exprs[id.raw].span)
-  else o.expr(a, id)
+  a.exprs[id.raw].kind is .Lambda { .. } or o.helper_at(a, id) is .Some(_) or o.wraps(a, id)
 
 --- A helper or newtype handed over by name becomes a lambda: neither is a function Blood knows.
 def Emitter.arg(mut o : Emitter, a : Ast, x : Arg) =
@@ -591,23 +615,26 @@ def Emitter.arg(mut o : Emitter, a : Ast, x : Arg) =
     return
   if x.access is .Mut then o.touch(a, x.value)
   o.put(access_word(x.access))
-  o.value(a, x.value)
+  o.expr(a, x.value)
 
 --- `value |> f(rest)` is `f(value, rest)`; a `?` on the right stays outside the call.
 def Emitter.pipe(mut o : Emitter, a : Ast, value, into : ExprId) =
   let e = a.exprs[into.raw]
   let lo = o.text.len()
-  let first =
-    if a.exprs[value.raw].kind is .Move { operand } then Arg { access = .Move, value = operand }
-    else Arg { access = .Read, value }
+  let first = piped_arg(a, value)
   case e.kind of
     .Propagate { operand } ->
       o.pipe(a, value, operand)
       o.put("?")
     .Call { callee, args } -> o.call(a, callee, .Some(first), args)
-    .Name { .. } | .Field { .. } | .Variant { .. } -> o.call(a, into, .Some(first), [])
+    .Name { .. } | .Field { .. } | .Variant { .. } | .Applied { .. } | .Splice { .. } | .SpliceField { .. } -> o.call(a, into, .Some(first), [])
     _ -> o.errors.push(bad(e.span, "`|>` needs a function on its right", "write `x |> f` or `x |> f(y)`"))
   o.mark(lo, e.span)
+
+--- What is on the left of a `|>`, as an argument.
+def piped_arg(a : Ast, value : ExprId) -> Arg =
+  if a.exprs[value.raw].kind is .Move { operand } then Arg { access = .Move, value = operand }
+  else Arg { access = .Read, value }
 
 pub def Emitter.expr(mut o : Emitter, a : Ast, id : ExprId) =
   let e = a.exprs[id.raw]
@@ -620,11 +647,17 @@ pub def Emitter.expr(mut o : Emitter, a : Ast, id : ExprId) =
       if o.helper_at(a, id) is .Some(k) then
         o.kept_helper(a, k, e.span)
         return
+      if o.wraps(a, id) then
+        o.wrapper(a, id)
+        return
       o.unspliced(name, e.span)
       o.note(name, e.span)
       o.put(o.resolved(name))
     .Variant { name } -> o.put(".${escaped(name)}")
     .Field { base, name } ->
+      if o.wraps(a, id) then
+        o.wrapper(a, id)
+        return
       o.used_at(a, base)
       o.put(".${escaped(name)}")
     .Call { callee, args } -> o.call(a, callee, .None, args)
@@ -649,19 +682,19 @@ pub def Emitter.expr(mut o : Emitter, a : Ast, id : ExprId) =
       o.put("[")
       for i in 0..items.len()
         if i > 0 then o.put(", ")
-        o.value(a, items[i])
+        o.expr(a, items[i])
       o.put("]")
     .Tuple { items } ->
       o.put("(")
       for i in 0..items.len()
         if i > 0 then o.put(", ")
-        o.value(a, items[i])
+        o.expr(a, items[i])
       o.put(")")
     .Each { source, keep } -> o.each(a, source, keep)
     .Applied { base, types } ->
       -- Where nothing follows it, Blood takes the `<` of `Option.None<u64>` for a comparison.
       if a.exprs[base.raw].kind is .Field { base = owner, name } and starts_upper(name) and starts_upper(last_part(dotted(a, owner))) then
-        o.operand(a, owner)
+        o.head_of(a, owner)
         o.put("<")
         o.types(a, types)
         o.put(">.${escaped(name)}")
@@ -710,17 +743,17 @@ pub def Emitter.expr(mut o : Emitter, a : Ast, id : ExprId) =
       o.put(" ")
       o.arms(a, arms)
     .Block { .. } -> o.braces(a, id)
-    .Let { pat, ty, value, otherwise } ->
+    .Let { asserted, pat, ty, value, otherwise } ->
       -- The value can't see the names it is bound to, so they go in scope after it.
       let mark = o.scope.len()
-      o.put("let ")
+      o.put(if asserted then "let assert " else "let ")
       o.pat(a, pat)
       let bound = o.unbind_since(mark)
       if ty is .Some(t) then
         o.put(": ")
         o.ty(a, t)
       o.put(" = ")
-      o.value(a, value)
+      o.expr(a, value)
       if otherwise is .Some(x) then
         o.put(" else ")
         o.braces(a, x)
@@ -944,12 +977,13 @@ def Emitter.each(mut o : Emitter, a : Ast, source : ExprId, keep : Option ExprId
   o.put(" ]")
   o.scope.truncate(mark)
 
---- `id is OrderId(3)` tests the value inside, since Blood's `is` can't look into a record.
+--- `id is OrderId(3)` is a `match`, since Blood's `is` can't look into a record. One that names what is
+--- inside only checks the type that way, and then tests the value inside.
 def Emitter.is_(mut o : Emitter, a : Ast, value : ExprId, pat : PatId) =
-  o.operand(a, value)
   let inner = pat
+  let raws = ""
   while o.newtype_inside(a, inner) is .Some(sub)
-    o.put(".raw")
+    raws.push(".raw")
     inner = sub
   let p = a.pats[inner.raw]
   if inner != pat and p.kind is (.Wild | .Name { .. } | .Tuple { .. }) and not names_constant(p.kind) then
@@ -961,8 +995,42 @@ def Emitter.is_(mut o : Emitter, a : Ast, value : ExprId, pat : PatId) =
         o.errors.push(bad(a.pats[x.raw].span, "`is` can't choose between newtypes",
           "put the `|` inside, as in `id is OrderId(1 | 2)`"))
         break
-  o.put(" is ")
+  if inner == pat then
+    o.operand(a, value)
+    o.put(" is ")
+    o.pat(a, pat)
+    return
+  let names : Vec str = []
+  pat_names(a, inner, mut names)
+  if names.is_empty() then
+    o.put("match ")
+    o.header(a, value)
+    o.put(" { ")
+    o.pat(a, pat)
+    o.put(" => true, _ => false }")
+    return
+  if not is_place(a, value) then
+    o.errors.push(bad(a.exprs[value.raw].span, "`is` can only take a name out of a newtype when the value has a name too", "name this with `let` first, or use `case`"))
+  o.put("(match ")
+  o.header(a, value)
+  o.put(" { ${o.any_inside(a, pat)} => true } && ")
+  o.operand(a, value)
+  o.put("$raws is ")
   o.pat(a, inner)
+  o.put(")")
+
+--- `OrderId { .. }` for the newtypes round what `id` tests, one in the other.
+def Emitter.any_inside(o : Emitter, a : Ast, id : PatId) -> str =
+  let .Variant { path, items } = a.pats[id.raw].kind else return ".."
+  if o.newtype_inside(a, items[0]) is .None then "${o.type_path(path)} { .. }"
+  else "${o.type_path(path)} { raw: ${o.any_inside(a, items[0])} }"
+
+--- Whether `id` can be written twice and still be worked out once: a name, or a field of one.
+def is_place(a : Ast, id : ExprId) -> bool =
+  case a.exprs[id.raw].kind of
+    .Name { .. } -> true
+    .Field { base, .. } -> is_place(a, base)
+    _ -> false
 
 --- What `OrderId(..)` holds, when `id` is such a pattern.
 def Emitter.newtype_inside(o : Emitter, a : Ast, id : PatId) -> Option PatId =
@@ -1013,7 +1081,7 @@ def Emitter.construct(mut o : Emitter, a : Ast, head : ExprId, fields : Vec Fiel
     -- A shorthand names a local; an import or a loop's name can't be meant.
     if f.value is .Some(v) then
       o.put(": ")
-      o.value(a, v)
+      o.expr(a, v)
     else
       o.unspliced(f.name.text, f.name.span)
       o.note(f.name.text, f.name.span)
@@ -1198,6 +1266,10 @@ def Emitter.tail(mut o : Emitter, a : Ast, id : ExprId, name : str) =
     .Call { callee, args } if o.calls_loop(a, callee, name) ->
       o.put("continue")
       if args.len() > 0 then o.args(a, [], .None, args)
+    .Pipe { value, into } if o.pipes_on(a, into, name) ->
+      let more = if a.exprs[into.raw].kind is .Call { args, .. } then args.clone() else []
+      o.put("continue")
+      o.args(a, [], .Some(piped_arg(a, value)), more)
     .Return { .. } | .Fail { .. } -> o.expr(a, id)
     .Unit -> o.put("break")
     .Assign { .. } | .For { otherwise = .None, .. } | .While { .. } | .Let { .. } | .Defer { .. } | .Assert { .. } ->
@@ -1208,6 +1280,10 @@ def Emitter.tail(mut o : Emitter, a : Ast, id : ExprId, name : str) =
       o.put("break ")
       o.expr(a, id)
   o.mark(lo, e.span)
+
+--- Whether `x |> into` goes round the loop `name` again.
+def Emitter.pipes_on(o : Emitter, a : Ast, into : ExprId, name : str) -> bool =
+  o.calls_loop(a, if a.exprs[into.raw].kind is .Call { callee, .. } then callee else into, name)
 
 def Emitter.calls_loop(o : Emitter, a : Ast, callee : ExprId, name : str) -> bool =
   a.exprs[callee.raw].kind is .Name { name = n } and n == name and o.lookup(name) == .Some(.Loop)

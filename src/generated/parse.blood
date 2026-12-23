@@ -15,11 +15,22 @@ pub struct Parser {
     pub in_branch: bool = false
     /// Inside a `quote`, where `$x` stands for code.
     pub in_quote: bool = false
+    /// How many things the current one is in.
+    pub nest: u64 = 0
     pub ast: Ast = Ast {}
     /// What is wrong so far. Parsing goes on after a mistake, to find the next.
     pub errors: Vec<Diag> = []
     /// The names of definitions that couldn't be read at all.
     pub lost: Vec<str> = []
+}
+
+/// Blood gives up long before this, and anything that walks the tree would run out of stack after it.
+priv const DEEPEST: u64 = 1000
+
+/// Goes one level further in. Whoever calls it takes that back when done.
+pub fn Parser.deeper(mut p: Parser) fails { Diag } {
+    p.nest += 1
+    if p.nest > DEEPEST { fail bad(p.here().span, "this is nested too deeply", "name a part of it with `let`, or give it a `def` of its own") }
 }
 
 priv const RESERVED: [str; 40] = ["let", "if", "then", "else", "case", "of", "for", "in", "while", "loop", "try", "catch", "provide", "defer", "errdefer", "assert", "fail", "return", "break", "continue", "and", "or", "not", "is", "mut", "move", "where", "def", "rethrow", "true", "false", "pub", "do", "all", "race", "race_ok", "scope", "fork", "with_timeout", "quote"]
@@ -225,10 +236,11 @@ pub struct Mark {
     pub branch: bool
     pub clause: bool
     pub quote_: bool
+    pub nest: u64
 }
 
 pub fn Parser.mark(p: Parser) -> Mark {
-    Mark { from_: p.pos, col: p.limit, before: p.errors.len(), branch: p.in_branch, clause: p.in_clause, quote_: p.in_quote }
+    Mark { from_: p.pos, col: p.limit, before: p.errors.len(), branch: p.in_branch, clause: p.in_clause, quote_: p.in_quote, nest: p.nest }
 }
 
 /// Notes `d` and moves on to the line after the step. One mistake often leads to another in the same
@@ -239,6 +251,7 @@ pub fn Parser.recover(mut p: Parser, m: Mark, move d: Diag) {
     p.in_branch = m.branch
     p.in_clause = m.clause
     p.in_quote = m.quote_
+    p.nest = m.nest
     if p.text_at(m.from_) == "def" { p.lose(m.from_) }
     p.skip_past(m.from_, m.col)
 }
@@ -334,6 +347,7 @@ pub fn parse(src: str) -> Parsed {
         p.in_branch = false
         p.in_clause = false
         p.in_quote = false
+        p.nest = 0
         let before = p.errors.len()
         let from_ = p.pos
         try {
@@ -378,7 +392,27 @@ pub fn parse(src: str) -> Parsed {
     if name.text.is_empty() && errors.len() == 0 {
         errors.push(bad(Span { lo: 0, hi: 0 }, "this file has no module name", "start it with `module some.name`"))
     }
-    Parsed { module: Module { name, imports, items, ast: std.mem.replace(mut p.ast, Ast {}) }, errors, lost: std.mem.take(mut p.lost) }
+    Parsed { module: Module { name, imports, items, ast: std.mem.replace(mut p.ast, Ast {}), words: p.joined_words() }, errors, lost: std.mem.take(mut p.lost) }
+}
+
+/// Every name with a `_` in the code and in its strings, once each.
+priv fn Parser.joined_words(p: Parser) -> Vec<str> {
+    let out: Set<str> = Set.new()
+    for t in p.toks {
+        if !(t.kind is .Word | .Text) { continue }
+        let i = t.span.lo
+        while i < t.span.hi {
+            let end = i
+            while end < t.span.hi && is_word_byte(p.src.byte(end)) {
+                end += 1
+            }
+            if end > i && p.src[i..end].contains("_") {
+                let _ = out.insert(p.src[i..end].clone())
+            }
+            i = end + 1
+        }
+    };
+    [ w.clone() for w in out.items_view() ]
 }
 
 /// Remembers what the definition starting at token `from_` calls itself, if it got that far.

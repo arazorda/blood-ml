@@ -23,6 +23,7 @@ priv fn BloodReader.item(mut p: BloodReader) -> Item fails { Diag } {
     let deriving_: Vec<TypeId> = []
     p.vars = []
     p.words = []
+    p.values = []
     let attrs = p.attrs(mut deriving_)?
     let public = p.eat("pub") || !p.eat("priv")
     let linear_ = p.eat("linear")
@@ -143,10 +144,10 @@ priv fn BloodReader.speaks(p: BloodReader, end: u64, name: str) -> bool {
 /// Whether `name` is a word before `end` that could be a value.
 priv fn BloodReader.says(p: BloodReader, end: u64, name: str) -> bool {
     for i in p.pos..end {
-        if p.word(i) == name && p.word(i - 1) != "." { return true }
+        if unescaped(p.word(i)) == name && p.word(i - 1) != "." { return true }
         if p.toks[i].kind == .Text {
             let text = p.toks[i].text(p.src)
-            if (text.contains("$$${name}") || text.contains("{${name}")) { return true }
+            if (text.contains("$$${name}") || text.contains("{${name}") || text.contains("r#${name}")) { return true }
         }
     }
     false
@@ -351,11 +352,13 @@ priv fn BloodReader.function(mut p: BloodReader) -> Member fails { Diag } {
     let private = p.eat("priv")
     if !p.eat("fn") { fail p.beyond("`${p.word(p.pos)}` here", "leave this definition in a `.blood` file") }
     let words = p.words.clone()
+    let values = p.values.clone()
     let sig = p.signature(true)?
     let body = p.fn_body()?
     p.eat(";")
     p.vars = outer
     p.words = words
+    p.values = values
     Member { docs: [], attrs, private, sig, body, helpers: [] }
 }
 

@@ -71,7 +71,7 @@ priv fn Emitter.plan_helpers(mut o: Emitter, a: Ast, sig: Signature, body: Optio
             o.errors.push(bad(h.sig.name.span, "there are two helpers called `${h.sig.name.text}`", ""))
         }
         let full = "${prefix}_${h.sig.name.text}"
-        while o.defines(full) {
+        while o.defines(full) || o.names.words.contains(full) {
             full.push("_")
         }
         o.names.defs.push("${o.home}.${full}")

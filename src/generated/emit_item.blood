@@ -86,8 +86,8 @@ pub fn Emitter.item(mut o: Emitter, a: Ast, it: Item) {
             o.define(a, sig, .Some(body), helpers, Around {}, sig.name.text)
             o.mark(lo, sig.name.span)
         }
-        .Newtype { name, params, base, deriving_ } => {
-            o.head(a, it.public, false, "struct", name, params, Asked {}, deriving_)
+        .Newtype { name, params, asked, base, deriving_ } => {
+            o.head(a, it.public, false, "struct", name, params, asked, deriving_)
             o.put(" { ${vis(it.public)}raw: ")
             o.ty(a, base)
             o.put(" }")

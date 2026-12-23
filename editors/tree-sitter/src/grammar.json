@@ -1148,8 +1148,24 @@
       "value": "[a-z_][A-Za-z0-9_]*"
     },
     "number": {
-      "type": "PATTERN",
-      "value": "[0-9][A-Za-z0-9_]*(\\.[0-9][A-Za-z0-9_]*)?"
+      "type": "TOKEN",
+      "content": {
+        "type": "CHOICE",
+        "members": [
+          {
+            "type": "PATTERN",
+            "value": "0x[A-Za-z0-9_]*"
+          },
+          {
+            "type": "PATTERN",
+            "value": "[0-9][A-Za-z0-9_]*(\\.[0-9][A-Za-z0-9_]*)?"
+          },
+          {
+            "type": "PATTERN",
+            "value": "[0-9][0-9_]*(\\.[0-9][0-9_]*)?[eE][+-][0-9][A-Za-z0-9_]*"
+          }
+        ]
+      }
     },
     "character": {
       "type": "PATTERN",
@@ -1289,6 +1305,10 @@
           {
             "type": "PATTERN",
             "value": "r##\"([^\"]|\"+[^\"#]|\"+#[^\"#])*\"+##"
+          },
+          {
+            "type": "PATTERN",
+            "value": "r###\"([^\"]|\"+[^\"#]|\"+#[^\"#]|\"+##[^\"#])*\"+###"
           },
           {
             "type": "PATTERN",

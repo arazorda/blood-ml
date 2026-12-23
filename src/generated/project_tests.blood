@@ -43,6 +43,34 @@ test "only our own leftovers are deleted" {
     }
 }
 
+test "a link out of the generated folder is left alone" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let root = std.sys.Fs.resolve(dir.path())?
+        package_at("${root}/p")?
+        std.sys.Fs.make_dir_all("${root}/theirs")?
+        std.sys.write_text("${root}/theirs/gone.blood", BANNER)?
+        std.sys.Fs.symlink("${root}/theirs", "${root}/p/src/generated")?
+        let refused = {
+            try {
+                build("${root}/p")?
+                false
+            } catch {
+                Occupied { message } => message.starts_with("src/generated is a link"),
+                _ => ?,
+            }
+        }
+        assert refused
+        assert (std.sys.Fs.list("${root}/theirs")?.len() == 1)
+    }
+}
+
+test "folders that are never read" {
+    assert is_unread("src/generated/a.blood") && is_unread(".cache/a.blood")
+    assert !is_unread("src/a.blood") && !is_unread("generated.blood")
+}
+
 test "a hand-written file in the way is refused, not replaced" {
     provide { std.sys.MemFs } {
         package_at("/p")?
@@ -53,7 +81,7 @@ test "a hand-written file in the way is refused, not replaced" {
                 build("/p")?
                 false
             } catch {
-                Occupied { path } => path == "src/generated/deep/a.blood",
+                Occupied { message } => message.starts_with("src/generated/deep/a.blood wasn't made"),
                 _ => ?,
             }
         }

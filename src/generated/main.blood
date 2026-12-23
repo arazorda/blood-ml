@@ -17,8 +17,8 @@ pub fn main() -> () {
                     complain("blood-ml: a source file isn't valid UTF-8\n")
                     1
                 }
-                Occupied { path } => {
-                    complain("blood-ml: ${path} wasn't made by blood-ml, so it was left alone; move it out of the generated folder\n")
+                Occupied { message } => {
+                    complain("blood-ml: ${message}\n")
                     1
                 }
             }
@@ -128,6 +128,11 @@ priv fn format_files(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } f
     if failed || only_look && changed > 0 { 1 } else { 0 }
 }
 
+priv fn last_name(path: str) -> str {
+    let at = path.rfind("/") ?? return path.clone()
+    path[(at + 1)..path.len()].clone()
+}
+
 /// Writes the files named in `args` as blood-ml, next to them. One that can't be is left alone, and so is
 /// every file until all of them were read.
 priv fn convert_files(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, Malformed } {
@@ -155,6 +160,12 @@ priv fn convert_files(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } 
         let folder = if path.contains("/") { path[0..(path.rfind("/") ?? 0)].clone() } else { "." }
         match find_project(folder)? {
             .Some(p) => {
+                let real = "${std.sys.Fs.resolve(folder)?}/${last_name(path)}"
+                if (real.starts_with("${p.root}/") && is_unread(real[(p.root.len() + 1)..real.len()].clone())) {
+                    failed = true
+                    complain("blood-ml: a .mbl file beside ${path} would never be read, so it was left alone; move it out of the generated or hidden folder first\n")
+                    continue
+                }
                 if p.root != root {
                     names = package_names(p)?
                     root = p.root.clone()

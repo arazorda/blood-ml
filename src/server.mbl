@@ -117,7 +117,7 @@ def Server.receive(mut s : Server, mut asker : Asker, body : str)
     "exit" -> s.done = true
     _ ->
       if not id.is_empty() and not method.is_empty() then
-        send("\"id\":$id,\"error\":{\"code\":-32601,\"message\":\"blood-ml doesn't answer $method\"}")?
+        send("\"id\":$id,\"error\":{\"code\":-32601,\"message\":${std.json.encode("blood-ml doesn't answer $method")}}")?
 
 --- `path` without the links on its way.
 def Server.real_path(mut s : Server, path : str) -> str
@@ -405,11 +405,17 @@ pub def headline(src : str, at : u64) -> str =
   docs.reverse()
   let head : Vec str = []
   let i = lo
+  -- The brackets still open: its parameters may take several lines.
+  let depth : u64 = 0
   while i < src.len()
     let end = line_end(src, i)
     let line = src[i..end].clone()
     let first = line.trim().split(" ")
-    if not head.is_empty() and not is_clause(first[0]) then break
+    if not head.is_empty() and depth == 0 and not is_clause(first[0]) then break
+    for t in lex_range(src, i, end, false).tokens
+      let sign = t.text(src)
+      if opens(sign) then depth += 1
+      if closes(sign) and depth > 0 then depth -= 1
     head.push(line)
     i = end + 1
   let shown = std.text.join(head, "\n")
@@ -422,10 +428,9 @@ pub def headline(src : str, at : u64) -> str =
 --- `def` lines without the `=` of the body and what follows it on the line.
 def before_body(s : str) -> str =
   let depth : u64 = 0
-  for i in 0..s.len()
-    let b = s.byte(i)
-    if b == '(' or b == '[' then depth += 1
-    if (b == ')' or b == ']') and depth > 0 then depth -= 1
-    if b == '=' and depth == 0 and i > 0 and s.byte(i - 1) == ' '
-      and (i + 1 == s.len() or s.byte(i + 1) == ' ') then return s[0..i].trim()
+  for t in lex_range(s, 0, s.len(), true).tokens
+    let sign = t.text(s)
+    if opens(sign) then depth += 1
+    if closes(sign) and depth > 0 then depth -= 1
+    if sign == "=" and depth == 0 then return s[0..t.span.lo].trim()
   s.clone()

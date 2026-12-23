@@ -31,13 +31,37 @@ pub struct BloodReader {
     priv units: u64 = 0
     /// Names that are keywords here, and what they are called instead.
     priv words: Vec<(str, str)> = []
+    /// Capital names that are values here, whatever type variable is called the same: constants and what
+    /// this definition names itself.
+    priv consts: Vec<str> = []
+    priv values: Vec<str> = []
 }
 
 /// The tokens of `src`, with the types of `Option<u64>.None` moved to the end, as in `Option.None<u64>`.
 /// Both mean the same to Blood, and blood-ml has only the second.
 priv fn reader(src: str, names: Names) -> BloodReader fails { Diag } {
     let BloodLexed { tokens, notes } = lex_blood(src)?
-    BloodReader { src: src.clone(), toks: discard_first(src, derive_last(src, types_last(src, one_way(src, tokens), false))), notes: move notes, taken: [ last_part(d) for d in names.defs ] }
+    BloodReader { src: src.clone(), toks: discard_first(src, derive_last(src, types_last(src, one_way(src, tokens), false))), notes: move notes, taken: [ last_part(d) for d in names.defs ], consts: consts_of(src, tokens, names) }
+}
+
+/// The constants that `src` can name as they are: those of its own modules.
+priv fn consts_of(src: str, toks: Vec<Token>, names: Names) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..(toks.len() - 1) {
+        let word = toks[i].text(src)
+        if word == "const" && toks[i + 1].kind == .Word { out.push(toks[i + 1].text(src)) }
+        if word != "namespace" { continue }
+        let home = ""
+        let k = i + 1
+        while toks[k].kind == .Word && (k == i + 1 || toks[k - 1].text(src) == ".") || toks[k].text(src) == "." {
+            home.push(toks[k].text(src))
+            k += 1
+        }
+        for full in names.consts {
+            if (full == "${home}.${last_part(full)}") { out.push(last_part(full)) }
+        }
+    }
+    out
 }
 
 /// Without the `::` of `f::<u64>`, which Blood only needs in a `quote`, nor the `std.` of `?std.Discard`.
@@ -242,6 +266,7 @@ priv fn unescaped(word: str) -> str {
 /// A name this definition makes up for itself. One that is a keyword here gets a `_`.
 pub fn BloodReader.own(mut p: BloodReader) -> Name fails { Diag } {
     let n = p.plain()?
+    if starts_upper(n.text) { p.values.push(n.text.clone()) }
     p.rename(n.text)
     Name { text: p.known_as(n.text), span: n.span }
 }
@@ -360,10 +385,7 @@ priv fn BloodReader.plain_fn(mut p: BloodReader) -> TypeId fails { Diag } {
     })?
     let ret = p.ast.ty(p.span_from(lo), .Unit)
     if p.eat("->") { ret = p.ty()? } else { p.units += 1 }
-    let from_ = p.from_(false)?
-    let errors = if p.at("fails") { p.errors()? } else { [] }
-    if errors.len() > 1 { fail p.beyond("a callback that fails in several ways", "give the errors one type") }
-    p.ast.ty(p.span_from(lo), .Fn { plain: true, params, ret, from_, fails: errors })
+    p.ast.ty(p.span_from(lo), .Fn { plain: true, params, ret, from_: .None, fails: [] })
 }
 
 pub fn BloodReader.access(mut p: BloodReader) -> Access {
@@ -542,6 +564,7 @@ pub fn BloodReader.pattern_one(mut p: BloodReader) -> PatId fails { Diag } {
         return p.ast.pat(p.span_from(lo), .Variant { path, items })
     }
     if (p.at("{") && (!p.header || p.fields_follow())) { return p.field_patterns(lo, path)? }
+    if starts_upper(path) { p.values.push(path.clone()) }
     if path.contains(".") || starts_upper(path) { return p.ast.pat(p.span_from(lo), .Variant { path, items: [] }) }
     p.pos -= 1
     let own = p.own()?
@@ -664,13 +687,14 @@ pub fn BloodReader.step(mut p: BloodReader) -> ExprId fails { Diag } {
 pub fn BloodReader.let_(mut p: BloodReader) -> ExprId fails { Diag } {
     let lo = p.here().span.lo
     p.take()
-    if p.at("assert") { fail p.beyond("`let assert`", "write `let .. = .. else { .. }` first") }
+    let asserted = p.at("assert") && !(p.word(p.pos + 1) is "=" | ":")
+    if asserted { p.take() }
     let pat = p.pattern()?
     let ty: Option<TypeId> = if p.eat(":") { .Some(p.ty()?) } else { .None }
     p.expect("=")?
     let value = p.expression()?
     let otherwise: Option<ExprId> = if p.eat("else") { .Some(p.braces()?) } else { .None }
-    p.ast.expr(p.span_from(lo), .Let { pat, ty, value, otherwise })
+    p.ast.expr(p.span_from(lo), .Let { asserted, pat, ty, value, otherwise })
 }
 
 pub fn BloodReader.expression(mut p: BloodReader) -> ExprId fails { Diag } {
@@ -1054,11 +1078,18 @@ pub fn BloodReader.worded(mut p: BloodReader) -> ExprId fails { Diag } {
         _ => (),
     }
     let name = p.plain()?
-    let used = if starts_upper(name.text) && p.at(".") { p.letter(name.text) } else { p.known_as(name.text) }
+    let used = if starts_upper(name.text) && p.at(".") && !p.is_value(name.text) { p.letter(name.text) } else { p.known_as(name.text) }
     if used == name.text && is_reserved(used) {
         fail bad(name.span, "`${used}` is a keyword in blood-ml", "give it another name first")
     }
     p.ast.expr(name.span, .Name { name: used })
+}
+
+/// Whether the capital `name` before a dot is a value, and not the type variable of that name: `T.zero()`
+/// asks the variable, but a constant is the only one of the two with fields, and what the definition
+/// names itself hides both.
+priv fn BloodReader.is_value(p: BloodReader, name: str) -> bool {
+    p.values.contains(name) || p.consts.contains(name) && p.word(p.pos + 2) != "("
 }
 
 /// `(a, b)`, as values.

@@ -23,6 +23,7 @@ def BloodReader.item(mut p : BloodReader) -> Item
   let deriving_ : Vec TypeId = []
   p.vars = []
   p.words = []
+  p.values = []
   let attrs = p.attrs(mut deriving_)?
   let public = p.eat("pub") or not p.eat("priv")
   let linear_ = p.eat("linear")
@@ -127,10 +128,10 @@ def BloodReader.speaks(p : BloodReader, end : u64, name : str) -> bool =
 --- Whether `name` is a word before `end` that could be a value.
 def BloodReader.says(p : BloodReader, end : u64, name : str) -> bool =
   for i in p.pos..end
-    if p.word(i) == name and p.word(i - 1) != "." then return true
+    if unescaped(p.word(i)) == name and p.word(i - 1) != "." then return true
     if p.toks[i].kind == .Text then
       let text = p.toks[i].text(p.src)
-      if text.contains("$$$name") or text.contains("{$name") then return true
+      if text.contains("$$$name") or text.contains("{$name") or text.contains("r#$name") then return true
   false
 
 --- Whether no other type variable is called `name`, and nothing in the package or this file.
@@ -332,11 +333,13 @@ def BloodReader.function(mut p : BloodReader) -> Member
   let private = p.eat("priv")
   if not p.eat("fn") then fail p.beyond("`${p.word(p.pos)}` here", "leave this definition in a `.blood` file")
   let words = p.words.clone()
+  let values = p.values.clone()
   let sig = p.signature(true)?
   let body = p.fn_body()?
   p.eat(";")
   p.vars = outer
   p.words = words
+  p.values = values
   Member { docs = [], attrs, private, sig, body, helpers = [] }
 
 --- `derived` is for `@derive impl Eq for Line`, which has no functions.

@@ -1,7 +1,7 @@
 /// `blood-ml`: ML-style syntax for Blood. Turns `*.mbl` into readable `*.blood`, then runs stock `blood`.
 Package {
     name: "blood-ml"
-    version: "0.8.0"
+    version: "0.0.8"
     src: "src"
     entry: "blood_ml.main"
     // For reading the editor's messages with a time limit.

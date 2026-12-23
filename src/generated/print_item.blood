@@ -86,10 +86,13 @@ priv fn Printer.item(mut p: Printer, a: Ast, it: Item) {
             p.put(" =")
             p.body(a, value, true)
         }
-        .Newtype { name, params, base, .. } => {
+        .Newtype { name, params, asked, base, .. } => {
             p.head(a, "newtype", name, params, Asked {})
             p.put(" = ")
             p.plain(a, base)
+            p.depth += 1
+            p.given_lines(a, asked.given_, asked.linear_vars)
+            p.depth -= 1
         }
         .Def { sig, body, .. } => p.def_(a, sig, .Some(body)),
         .Trait { name, params, asked, members } => {
@@ -286,7 +289,7 @@ priv fn Printer.def_(mut p: Printer, a: Ast, sig: Signature, body: Option<ExprId
     p.params(a, sig.params)
     if sig.ret is .Some(t) {
         p.put(" -> ")
-        p.plain(a, t)
+        if (a.types[t.raw].kind is .Fn { plain: true, .. }) { p.ty(a, t) } else { p.plain(a, t) }
     }
     p.from_(sig.from_)
     p.depth += 1
@@ -345,7 +348,7 @@ priv fn Printer.clauses(mut p: Printer, a: Ast, word: str, items: Vec<TypeId>) {
 priv fn Printer.params(mut p: Printer, a: Ast, params: Vec<Param>) {
     let spans = [ Span { lo: x.name.span.lo, hi: if x.default is .Some(d) { a.exprs[d.raw].span.hi } else { a.types[x.ty.raw].span.hi } } for x in params ]
     if p.has_note_between(spans) {
-        p.row("(", ")", spans, { mut p, i => p.param(a, params[i]) })
+        p.row("(", ")", spans, 0, { mut p, i => p.param(a, params[i]) })
         return
     }
     let before = p.text.len()

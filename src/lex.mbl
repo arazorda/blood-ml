@@ -208,6 +208,8 @@ pub def lex_range(src : str, lo, hi : u64, layout : bool) -> Lexed =
       space = true
       continue
     if b == '-' and i + 1 < hi and src.byte(i + 1) == '-' then
+      if not space then
+        errors.push(oops(i, i + 2, "this could be a comment or two minus signs", "put a space before a comment, and between two minus signs: `a - -b`"))
       let stop = line_end(src, i)
       let doc = i + 2 < stop and src.byte(i + 2) == '-' and not (i + 3 < stop and src.byte(i + 3) == '-')
       if doc then docs.push(DocLine { text = src[i + 3..stop].trim(), before = tokens.len() })

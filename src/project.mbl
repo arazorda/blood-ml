@@ -209,6 +209,13 @@ def is_within(root, src, f : str) -> bool
       return false
   true
 
+--- Whether `rel` is in a folder where `find_files` never looks, wherever the sources are.
+pub def is_unread(rel : str) -> bool =
+  let parts = ["$part" for part in rel.split("/")]
+  for i in 0..parts.len() - 1
+    if parts[i].starts_with(".") or parts[i] == FOLDER then return true
+  false
+
 --- The `.mbl` files under `src`.
 pub def ml_files(p : Project, src : str) -> Vec str
   needs Fs
@@ -244,6 +251,7 @@ pub def add_blood_names(src : str, mut names : Names) =
     if line.is_empty() or not (is_word_start(line.byte(0)) or line.byte(0) == '@') then continue
     let i : u64 = 0
     let known = false
+    let constant = false
     while i < line.len()
       if line.byte(i) == '(' and not known then i += line[i..line.len()].find(")") ?? break
       if not is_word_start(line.byte(i)) then
@@ -255,6 +263,7 @@ pub def add_blood_names(src : str, mut names : Names) =
       let word = line[lo..i].clone()
       if known then
         names.defs.push("$home.$word")
+        if constant then names.consts.push("$home.$word")
         let inputs = i + (line[i..line.len()].find("(") ?? break)
         let first = line[inputs + 1..line.len()].clone()
         if word.contains(".") and (first.starts_with("mut ") or first.starts_with("move ")) then
@@ -268,6 +277,7 @@ pub def add_blood_names(src : str, mut names : Names) =
           i += 1
         home = line[from_..i].clone()
         break
+      constant = word == "const"
       known = case word of
         "fn" | "struct" | "enum" | "const" | "type" | "trait" | "service" | "layer" | "bundle" -> true
         _ -> false
@@ -302,6 +312,7 @@ pub def write_build(p : Project, b : Build)
   fails IoError, Malformed, Occupied =
   let old : Vec str = []
   for src in p.srcs
+    if Fs.exists("${p.root}/${joined(src, FOLDER)}")? then stays_in(p.root, joined(src, FOLDER))?
     find_generated(p.root, src, mut old)?
   for f in old
     if any_made(b, f) then continue
@@ -311,13 +322,27 @@ pub def write_build(p : Project, b : Build)
     if Fs.exists(path)? then
       let now = Fs.read_text(path)?
       if now == m.text then continue
-      if not now.starts_with(BANNER) then fail Occupied { path = m.to_.clone() }
-    Fs.make_dir_all("${path[0..path.rfind("/") ?? 0]}")?
+      if not now.starts_with(BANNER) then
+        fail Occupied { message = "${m.to_} wasn't made by blood-ml, so it was left alone; move it out of the generated folder" }
+    let folder = path[0..path.rfind("/") ?? 0].clone()
+    Fs.make_dir_all(folder)?
+    stays_in(p.root, folder[p.root.len() + 1..folder.len()].clone())?
     std.sys.write_text(path, m.text)?
 
---- A hand-written file sits where a generated one would go.
+--- Refuses `rel`, a generated folder or one in it, when a link there leads somewhere else: what is there
+--- isn't ours to write or delete.
+def stays_in(root, rel : str)
+  needs Fs
+  fails IoError, Occupied =
+  let at = "/$rel/".find("/$FOLDER/") ?? 0
+  -- The source folder itself may be a link.
+  let home = Fs.resolve(if at == 0 then root.clone() else "$root/${rel[0..at - 1]}")?
+  if Fs.resolve("$root/$rel")? != "$home/${rel[at..rel.len()]}" then
+    fail Occupied { message = "$rel is a link to another place, so nothing in it was changed; delete the link, and blood-ml makes the folder itself" }
+
+--- Something else is where the generated files would go.
 pub record Occupied
-  pub path : str
+  pub message : str
 
 def any_made(b : Build, f : str) -> bool =
   for m in b.made

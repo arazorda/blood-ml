@@ -48,6 +48,9 @@ pub def Inbox.add(mut q : Inbox, bytes : [u8]) =
   for b in bytes
     q.held.push(b)
 
+--- No message is as long as this, so whoever says so has lost count.
+const LONGEST : u64 = 1_073_741_824
+
 --- The next whole message. One that isn't text is skipped.
 pub def Inbox.next(mut q : Inbox) -> Option str =
   while true
@@ -58,6 +61,10 @@ pub def Inbox.next(mut q : Inbox) -> Option str =
       let colon = line.find(":") ?? continue
       if std.text.ascii_lower_str(line[0..colon].clone()) == "content-length" then
         n = std.num.parse_u64(line[colon + 1..line.len()].trim()) ?? 0
+    if n > LONGEST then
+      -- Where the next one starts can't be known, so all of this goes.
+      q.held = []
+      return .None
     let stop = end + 4 + n
     if q.held.len() < stop then return .None
     let body = std.text.from_utf8_slice(q.held.view_of()[end + 4..stop]) ?? ""
