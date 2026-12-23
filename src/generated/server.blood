@@ -203,12 +203,6 @@ priv fn Server.tell(mut s: Server, message: str) needs { std.sys.Stdio } fails {
     }
 }
 
-/// One thing wrong at `span` of a file, ready to show.
-priv struct Problem {
-    priv code: str
-    priv diag: Diag
-}
-
 /// Checks `p` and shows what is wrong. Returns what is wrong with no file in particular.
 priv fn Server.check(mut s: Server, move p: Project) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, Malformed } {
     let ours: Map<str, str> = Map.new()
@@ -219,9 +213,7 @@ priv fn Server.check(mut s: Server, move p: Project) -> str needs { std.sys.Fs, 
         }
     }
     let drafts = drafts(p, ours)?
-    let problems: Vec<Vec<Problem>> = {
-        [ [ Problem { code: "", diag: e.clone() } for e in d.errors ] for d in drafts ]
-    }
+    let problems: Vec<Vec<Diag>> = [ d.errors.clone() for d in drafts ]
     let folder = shadow_folder(p.root)
     mirror(p, folder, drafts)?
     let there = Project { root: folder.clone(), home: "${folder}${p.home[p.root.len()..p.home.len()]}", packages: p.packages.clone(), srcs: p.srcs.clone() }
@@ -238,14 +230,10 @@ priv fn Server.check(mut s: Server, move p: Project) -> str needs { std.sys.Fs, 
         let made = [ d.made.clone() for d in drafts ]
         let found = placed(report, folder, made)
         for f in found {
-            if !excused(drafts, f) { problems[f.file].push(Problem { code: f.code.clone(), diag: f.diag.clone() }) }
+            if !excused(drafts, f) { problems[f.file].push(f.diag.clone()) }
         }
         for r in read_report(report) {
-            let is_ours = false
-            for m in made {
-                if m.to_ == r.path { is_ours = true }
-            }
-            if !is_ours { theirs.push(r.clone()) }
+            if (!made.any({ m => m.to_ == r.path })) { theirs.push(r.clone()) }
         }
         if found.is_empty() && theirs.is_empty() { trouble = rewrite_places(report, folder, made).trim() }
     }
@@ -259,13 +247,11 @@ priv fn Server.check(mut s: Server, move p: Project) -> str needs { std.sys.Fs, 
         let path = "${p.root}/${f.path}"
         if now.contains(path) { continue }
         let text = std.sys.Fs.read_text(path) ?? continue
-        let list: Vec<Problem> = []
+        let list: Vec<Diag> = []
         for r in theirs {
             if r.path != f.path { continue }
             let at = offset_of(text, r.line - 1, r.col - 1)
-            list.push(Problem { code: r.refusal.code.clone(), diag: Diag { span: Span { lo: at, hi: at }, message: {
-                if r.refusal.message.is_empty() { r.refusal.code.clone() } else { r.refusal.message.clone() }
-            } } })
+            list.push(Diag { span: Span { lo: at, hi: at }, message: if r.message.is_empty() { r.code.clone() } else { r.message.clone() } })
         }
         s.publish(mut now, p.root, path, text, list)?
     }
@@ -311,18 +297,18 @@ pub fn excused(drafts: Vec<Draft>, f: Placed) -> bool {
 priv fn Server.check_alone(mut s: Server, path: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
     let now: Set<str> = Set.new()
     if s.open.get_cloned(path) is .Some(text) {
-        let list = [ Problem { code: "", diag: e.clone() } for e in parse(text).errors ]
+        let list = parse(text).errors
         if !list.is_empty() { s.publish(mut now, path, path, text, list)? }
     }
     s.clear(now, path, [path.clone()])?
 }
 
 /// Shows `list` in the file at `path`, as part of the project at `root`.
-priv fn Server.publish(mut s: Server, mut now: Set<str>, root: str, path: str, src: str, list: Vec<Problem>) needs { std.sys.Stdio } fails { std.sys.IoError } {
+priv fn Server.publish(mut s: Server, mut now: Set<str>, root: str, path: str, src: str, list: Vec<Diag>) needs { std.sys.Stdio } fails { std.sys.IoError } {
     let shown: Vec<str> = []
-    for p in list {
-        let help = if p.diag.help.is_empty() { "" } else { "\n${p.diag.help}" }
-        shown.push("{\"range\":${range_json(src, visible_span(src, p.diag.span), s.bytes)},\"severity\":1,\"source\":\"blood-ml\",\"message\":${std.json.encode("${p.diag.message}${help}")}}")
+    for d in list {
+        let help = if d.help.is_empty() { "" } else { "\n${d.help}" }
+        shown.push("{\"range\":${range_json(src, visible_span(src, d.span), s.bytes)},\"severity\":1,\"source\":\"blood-ml\",\"message\":${std.json.encode("${d.message}${help}")}}")
     }
     let _ = now.insert(path.clone())
     s.shown.insert(path.clone(), root.clone())

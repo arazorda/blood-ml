@@ -353,19 +353,13 @@ pub struct Signature {
     pub deriving_: Vec<TypeId> = []
     /// Type variables it names itself, such as `forall key val`, in the order a call gives them.
     pub forall_: Vec<str> = []
-    /// For a `where` helper, those of the `def` above it.
-    pub lent: Vec<str> = []
-    pub given_: Vec<Given>
-    /// What the `def` above a helper requires, for those type variables the helper shares.
-    pub inherited: Vec<Given> = []
+    pub given_: Vec<Given> = []
     /// Type variables that may hold linear values: `allows linear a`.
-    pub linear_vars: Vec<str>
-    /// The same for what the `def` above a helper allows.
-    pub lent_linear: Vec<str> = []
-    pub needs_: Vec<TypeId>
-    pub fails_: Vec<TypeId>
-    pub requires_: Vec<ExprId>
-    pub ensures_: Vec<ExprId>
+    pub linear_vars: Vec<str> = []
+    pub needs_: Vec<TypeId> = []
+    pub fails_: Vec<TypeId> = []
+    pub requires_: Vec<ExprId> = []
+    pub ensures_: Vec<ExprId> = []
 }
 
 /// `import std.sys (Fs, IoError as Io)` or `import std.sys as sys`: `alias` stands for `path`.

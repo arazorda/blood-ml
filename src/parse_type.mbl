@@ -63,7 +63,9 @@ def Parser.arrow_type(mut p : Parser, lo : u64, plain : bool) -> TypeId
     return p.fn_rest(lo, [FnInput { access, ty }], plain)?
   -- What is in brackets is read once, before the `->` that says what it was.
   if p.eat("(") then
-    let inputs = p.listed(")", \(mut p) -> p.fn_input()?)?
+    let inputs = p.listed(")", \(mut p) ->
+      let access = p.access()
+      FnInput { access, ty = p.full_type()? })?
     if p.at("->") then return p.fn_rest(lo, move inputs, plain)?
     for x in inputs
       if not (x.access is .Read) then
@@ -74,15 +76,9 @@ def Parser.arrow_type(mut p : Parser, lo : u64, plain : bool) -> TypeId
 
 --- `()`, `(a)` or `(a, b)`, which end here.
 def Parser.grouped(mut p : Parser, lo : u64, move items : Vec TypeId) -> TypeId =
-  let span = p.span_from(lo)
-  if items.len() == 0 then p.ast.ty(span, .Unit)
+  if items.len() == 0 then p.ty(lo, .Unit)
   else if items.len() == 1 then items[0]
-  else p.ast.ty(span, .Tuple { items })
-
-def Parser.fn_input(mut p : Parser) -> FnInput
-  fails Diag =
-  let access = p.access()
-  FnInput { access, ty = p.full_type()? }
+  else p.ty(lo, .Tuple { items })
 
 def Parser.fn_rest(mut p : Parser, lo : u64, move params : Vec FnInput, plain : bool) -> TypeId
   fails Diag =
@@ -90,14 +86,13 @@ def Parser.fn_rest(mut p : Parser, lo : u64, move params : Vec FnInput, plain : 
   let ret = p.plain_type()?
   if p.at("->") then
     fail bad(p.here().span, "Blood functions aren't curried", "group the inputs: `(a, b) -> c`")
-  if plain then return p.ast.ty(p.span_from(lo), .Fn { plain, params, ret, from_ = .None, fails = [] })
+  if plain then return p.ty(lo, .Fn { plain, params, ret, from_ = .None, fails = [] })
   let from_ = p.from_()?
   let fails_ : Vec TypeId = []
   if p.at("needs") then
     fail bad(p.here().span, "a function type has no `needs`", "delete it: a callback uses the effects of whoever passes it")
   if p.eat("fails") then fails_.push(p.plain_type()?)
-  let span = p.span_from(lo)
-  p.ast.ty(span, .Fn { plain, params, ret, from_, fails = fails_ })
+  p.ty(lo, .Fn { plain, params, ret, from_, fails = fails_ })
 
 --- `from xs`, `from (a, b)` or `from nothing`, after a result type.
 pub def Parser.from_(mut p : Parser) -> Option (Vec Name)
@@ -124,8 +119,7 @@ pub def Parser.plain_type(mut p : Parser) -> TypeId
     p.deeper()?
     let elem = p.plain_type()?
     p.nest -= 1
-    let span = p.span_from(lo)
-    return p.ast.ty(span, .View { elem })
+    return p.ty(lo, .View { elem })
   if p.at("fn") or not p.at_kind(.Word) then return p.type_atom()?
   let head = p.path("a type")?
   if p.at_tight("<") then
@@ -134,8 +128,7 @@ pub def Parser.plain_type(mut p : Parser) -> TypeId
   let args : Vec TypeId = []
   while not is_type_var(head.text) and p.at_type_atom()
     args.push(p.type_atom()?)
-  let span = p.span_from(lo)
-  p.ast.ty(span, .Path { name = head.text.clone(), args })
+  p.ty(lo, .Path { name = head.text.clone(), args })
 
 def Parser.at_type_atom(p : Parser) -> bool =
   if not p.visible() or p.here().line_start then return false
@@ -172,18 +165,15 @@ pub def Parser.type_atom(mut p : Parser) -> TypeId
       .None    -> p.ast.ty(span, .Slice { elem })
   if p.at("$$") then
     let value = p.splice()?
-    return p.ast.ty(p.span_from(lo), .Splice { value })
-  if p.at("<") then
-    fail bad(p.here().span, "types take their arguments side by side", "write `Vec a`, not `Vec<a>`")
+    return p.ty(lo, .Splice { value })
   fail p.unexpected("a type")
 
 --- A comma-separated list of types that stays on its own line: `needs Fs, Clock`.
-pub def Parser.type_row(mut p : Parser) -> Vec TypeId
+pub def Parser.type_row(mut p : Parser, mut out : Vec TypeId)
   fails Diag =
-  let out : Vec TypeId = [p.plain_type()?]
+  out.push(p.plain_type()?)
   while p.eat(",")
     out.push(p.plain_type()?)
-  out
 
 --- A pattern, with `|` between alternatives.
 pub def Parser.pattern(mut p : Parser) -> PatId
@@ -194,8 +184,7 @@ pub def Parser.pattern(mut p : Parser) -> PatId
   let alts : Vec PatId = [first]
   while p.eat("|")
     alts.push(p.pattern_one()?)
-  let span = p.span_from(lo)
-  p.ast.pat(span, .Or { alts })
+  p.pat(lo, .Or { alts })
 
 pub def starts_upper(name : str) -> bool =
   not name.is_empty() and name.byte(0) >= 'A' and name.byte(0) <= 'Z'
@@ -243,8 +232,7 @@ def Parser.pattern_here(mut p : Parser) -> PatId
       name.text.clone()
   if p.at("{") and not p.here().line_start then
     let (fields, rest) = p.pattern_fields()?
-    let span = p.span_from(lo)
-    return p.ast.pat(span, .Record { path, fields, rest })
+    return p.pat(lo, .Record { path, fields, rest })
   let items : Vec PatId =
     if p.at_tight("(") then
       let _ = p.take()
@@ -257,28 +245,24 @@ def Parser.pattern_here(mut p : Parser) -> PatId
     else if p.at_pattern_atom() then
       [p.pattern_one()?]
     else []
-  let span = p.span_from(lo)
-  p.ast.pat(span, .Variant { path, items })
+  p.pat(lo, .Variant { path, items })
 
 --- `{ at, by = who, .. }` in a pattern.
 def Parser.pattern_fields(mut p : Parser) -> (Vec PatField, bool)
   fails Diag =
   let _ = p.expect("{")?
-  let rest = false
-  let fields : Vec PatField = []
-  let saved = p.limit
-  p.limit = 0
-  while not p.at("}")
-    if p.eat("..") then
-      rest = true
-      break
-    let name = p.field_name()?
-    let pat : Option PatId = if p.eat("=") then .Some(p.pattern()?) else .None
-    fields.push(PatField { name, pat })
-    if not p.eat(",") then break
-  let _ = p.expect("}")?
-  p.limit = saved
-  (fields, rest)
+  p.inside("}", \(mut p) ->
+    let rest = false
+    let fields : Vec PatField = []
+    while not p.at("}")
+      if p.eat("..") then
+        rest = true
+        break
+      let name = p.field_name()?
+      let pat : Option PatId = if p.eat("=") then .Some(p.pattern()?) else .None
+      fields.push(PatField { name, pat })
+      if not p.eat(",") then break
+    (fields, rest))?
 
 --- `$pat`, `$owner.$variant` or `$owner.Open { x, .. }`, in a `quote`.
 def Parser.pattern_splice(mut p : Parser, lo : u64) -> PatId
@@ -295,8 +279,8 @@ def Parser.pattern_splice(mut p : Parser, lo : u64) -> PatId
     let (found, more) = p.pattern_fields()?
     fields = .Some(found)
     rest = more
-  else if variant is .None and name.is_empty() then return p.ast.pat(p.span_from(lo), .Splice { value = owner })
-  p.ast.pat(p.span_from(lo), .Spliced { owner, variant, name, fields, rest })
+  else if variant is .None and name.is_empty() then return p.pat(lo, .Splice { value = owner })
+  p.pat(lo, .Spliced { owner, variant, name, fields, rest })
 
 --- Whether `.Some` is followed by its one payload, side by side: `.Some x`.
 def Parser.at_pattern_atom(p : Parser) -> bool =

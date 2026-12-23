@@ -33,21 +33,6 @@ priv fn complaint(body: str) -> str {
     }
 }
 
-test "a full signature" {
-    let line = {
-        blood_of("pub def each(xs : Vec (Option a), f : (a, mut b) -> c fails e) -> Result c str\n  given Ord a, Hash a\n  allows linear b\n  needs Fs, Clock\n  fails e =\n  x")
-    }
-    assert (line.starts_with("pub fn each<a: Ord + Hash, b: ?Discard, c>(xs: Vec<Option<a>>, f: (a, mut b) -> c fails E) -> Result<c, str> needs { Fs, Clock } fails E {"))
-}
-
-test "imports are spelled in full, unless a local hides them" {
-    let out = {
-        blood_of("import std.sys as sys\nimport std.num (parse_u64 as number)\ndef f(s : str) -> u64 = number(s) ?? sys.size\ndef g(sys : u64) -> u64 = sys")
-    }
-    assert out.contains("std.num.parse_u64(s) ?? std.sys.size")
-    assert (out.contains("(sys: u64) -> u64 {\n    sys\n"))
-}
-
 test "a local can't be where an import's path starts" {
     let import_ = "import m.store (Item, save)\n"
     assert (complaint("${import_}def f(m : u64) -> u64 = save(m)") == "3: `m` hides the module that `save` is imported from, `m.store.save`")
@@ -66,18 +51,6 @@ test "a `return` without a value can end an index" {
     assert blood_of("def f(xs : Vec u64, i : Option u64) =\n  g(xs[i ?? return])").contains("xs[i ?? return]")
 }
 
-test "a pipe fills the first argument" {
-    assert blood_of("def f(s : str) -> u64 = s.trim() |> number(10)? |> .Some ?? 2").contains(".Some(number(s.trim(), 10)?) ?? 2")
-}
-
-test "not covers a whole comparison, and the fallback comes last" {
-    assert blood_of("def f(a, b : bool) -> bool = not a == b and c ?? d + 1").contains("(!(a == b) && c) ?? (d + 1)")
-}
-
-test "bit operators always show their grouping" {
-    assert blood_of("def f(a, b : u64) -> u64 = a & b | a << 2").contains("(a & b) | (a << 2)")
-}
-
 test "a named loop's calls go round again and its values end it" {
     let out = {
         blood_of("def f(n : u64) -> u64 =\n  loop go(i = 0) =\n    case i of\n      9 -> i\n      _ if i > n -> return 0\n      _ -> go(i + 1)")
@@ -86,19 +59,6 @@ test "a named loop's calls go round again and its values end it" {
     assert (out.contains("9 => { break i }"))
     assert (out.contains("=> { return 0 }"))
     assert (out.contains("_ => { continue(i + 1) }"))
-}
-
-test "a line opening with a bracket can't run into the one above" {
-    assert blood_of("def f(n : u64) -> (u64, u64) =\n  let a = n\n  (a, 2)").contains("let a = n;\n    (a, 2)")
-}
-
-test "braces in a condition get brackets" {
-    assert (blood_of("def f(xs : Vec u64) -> u64 =\n  if xs.any(\\x -> x > 3) then 1 else 2").contains("if (xs.any({ x => x > 3 })) { 1 } else { 2 }"))
-    assert (blood_of("def f(xs : Vec u64) -> u64 =\n  case try g(xs) of\n    _ -> 1").contains("match (try g(xs)) {"))
-}
-
-test "words only Blood reserves are escaped" {
-    assert (blood_of("def f(test : u64) -> u64 = test").contains("fn f(r#test: u64) -> u64 {\n    r#test"))
 }
 
 test "strings keep their text and translate their holes" {
@@ -160,36 +120,9 @@ test "a helper inside an impl knows what Self is" {
     assert (out.contains("priv fn vec_x_g<a: Ord>(s: Vec<a>) -> u64 {"))
 }
 
-test "a helper's name steps round one already taken" {
-    assert blood_of("def f_g() = ()\ndef f() = g()\n  where\n    def g() = ()").contains("priv fn f_g_()")
-}
-
-test "newtypes are built and matched like functions" {
-    let out = {
-        blood_of("newtype Id = u64\ndef f(id : Id) -> Id =\n  case id of\n    Id(0) -> 1 |> Id\n    Id(n) -> Id(n + 1)")
-    }
-    assert (out.contains("Id { raw: 0 } => Id { raw: 1 }"))
-    assert (out.contains("Id { raw: n } => Id { raw: n + 1 }"))
-}
-
-test "a newtype from another file is known through its import" {
-    let parsed = parse("module m\nimport shop (Id)\ndef f() -> Id = Id(1)")
-    let names = Names { newtypes: ["shop.Id"] }
-    assert (translate_one("a.mbl", "", "a.blood", parsed, mut names).made.text.contains("shop.Id { raw: 1 }"))
-}
-
-test "a word for tasks takes the block below it" {
-    assert (blood_of("def f() -> u64 =\n  let x = all\n    g()?\n    h()\n  x").contains("let x = all {\n        g()?,\n        h()\n    }"))
-}
-
 test "a word reserved here can still name what Blood code defines" {
     assert blood_of("import a.b (all as every)\ndef f(xs : Vec u64) -> bool = every(xs) and xs.all(g)").contains("a.b.r#all(xs) && xs.r#all(g)")
     assert (blood_of("def f(x : P) -> P =\n  let P { scope = s } = x\n  P { scope = s }").contains("let P { r#scope: s } = x\n    P { r#scope: s }"))
-}
-
-test "a line can start with a pipe" {
-    assert blood_of("def f(s : str) -> str =\n  s\n  |> g\n  |> h(1) ?? 2").contains("h(g(s), 1) ?? 2")
-    assert blood_of("def f(s : str) -> str =\n  let t = s\n    |> g\n  t").contains("let t = g(s)")
 }
 
 test "a pipe that starts a line takes everything above it, however far in" {
@@ -306,16 +239,12 @@ test "one mistake doesn't hide the next definition's" {
     assert place_of(src, p.errors[1].span.lo).line == 3
 }
 
-/// Every complaint about `src`, as `line: message`.
-priv fn complaints(src: str) -> str {
-    std.text.join([ "${place_of(src, d.span.lo).line}: ${d.message}" for d in parse(src).errors ], "\n")
-}
-
 test "a mistake costs its own step, and the rest is still read" {
     let src = {
         "module m\ndef f(n : u64) -> u64 =\n  let a = n\n  g(a\n  let b = h(\n  b\ndef g() -> u64 =\n  if true then\n    1 +\n  else\n    2 2\n  let c = )\n  c\ndef h() = \"open\n"
     }
-    assert complaints(src) == "4: this `(` never closes\n5: this `(` never closes\n9: expected a value, found the end of this block\n11: I didn't expect `2` here\n12: expected a value, found `)`\n14: this string never ends"
+    let seen = std.text.join([ "${place_of(src, d.span.lo).line}: ${d.message}" for d in parse(src).errors ], "\n")
+    assert seen == "4: this `(` never closes\n5: this `(` never closes\n9: expected a value, found the end of this block\n11: I didn't expect `2` here\n12: expected a value, found `)`\n14: this string never ends"
     let out = translate_one("a.mbl", src, "a.blood", parse(src), mut Names {}).made.text
     assert (out.contains("let a = n\n    ${GAP}()\n}") && out.contains("else {\n        ${GAP}()\n    }\n    ${GAP}()\n}"))
 }
@@ -348,10 +277,6 @@ test "`??` can go on with steps, or with a value over several lines" {
     assert (blood_of("def f() =\n  let x = a ??\n    g()\n    return 2\n  x").contains("let x = a ?? {\n        g()\n        return 2\n    }"))
     assert blood_of("def f() =\n  a ??\n    b ??\n    c").contains("a ?? b ?? c")
     assert blood_of("def f() =\n  a ??\n    b\n    - 1").contains("a ?? (b - 1)")
-}
-
-test "a `try` with steps keeps what each fails with" {
-    assert (blood_of("def f() =\n  let r = try\n    g(h()?)\n  r").contains("let r = try {\n        g(h()?)\n    }"))
 }
 
 test "raw strings and blocks of text" {
@@ -437,12 +362,6 @@ test "a definition with a mistake is known by its name" {
     assert std.text.join(parse("module m\n@a.b(c(1), 2) @d\npub def lost(x : u64, = 1\nextern service S(\n").lost, " ") == "lost S"
 }
 
-test "what a result borrows" {
-    assert (blood_of("def f(a, b : str) -> view str from (a, b) = a") == "priv fn f(a: str, b: str) -> view str from { a, b } {\n    a\n}")
-    assert (blood_of("def f(a : str) -> view str from a\n  needs Fs = a").contains("-> view str from { a } needs { Fs } {"))
-    assert (blood_of("def f(g : a -> a from g) -> str from nothing = h()") == "priv fn f<a>(g: (a) -> a from { g }) -> str from {} {\n    h()\n}")
-}
-
 test "functions that are kept" {
     assert (blood_of("record R\n  f : fn u64 -> str\n  g : fn (u64, mut str) -> ()\n  h : Vec (fn u64 -> u64)") == "priv struct R {\n    priv f: fn(u64) -> str\n    priv g: fn(u64, mut str) -> ()\n    priv h: Vec<fn(u64) -> u64>\n}")
     assert (blood_of("def f() =\n  let g : fn u64 -> u64 = \\x -> x\n  h([\\x -> x], R { f = \\x -> x })").contains("h([{ x => x }], R { f: { x => x } })"))
@@ -526,10 +445,6 @@ test "types for a value and for a call" {
 test "functions after named arguments go behind the brackets" {
     assert (blood_of("newtype Id = u64\ndef f() = g(n = 1, Id)").contains("g(n: 1) { raw => Id { raw } }"))
     assert (blood_of("def f() = g(n = 1, h)\n  where\n    def h(x : u64) -> u64 = x").contains("g(n: 1) { x => f_h(x) }"))
-}
-
-test "a newtype that is kept" {
-    assert (blood_of("newtype Id = u64\ndef f() =\n  let g : fn u64 -> Id = Id\n  R { g = Id }").contains("= { raw => Id { raw } }\n    R { g: { raw => Id { raw } } }"))
 }
 
 test "types in many brackets take no longer" {

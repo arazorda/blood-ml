@@ -113,20 +113,13 @@ priv fn digit(s: str, i: u64) -> u64 {
     (s.byte(i) - '0').to_u64()
 }
 
-/// A refusal from `blood`, before translation.
-pub struct Refusal {
-    pub code: str
-    pub message: str
-    pub hint: str
-}
-
 /// The refusal in blood-ml's words. The commonest get wording of their own; the rest keep Blood's,
 /// with types written side by side.
-pub fn explain(m: Made, r: Refusal, span: Span) -> Diag {
-    let message = without_note(r.message, " (moved at expr ")
+pub fn explain(m: Made, code: str, raw_message: str, span: Span) -> Diag {
+    let message = without_note(raw_message, " (moved at expr ")
     let q = quoted(message)
     let q = [ if x.contains(".") || x.contains("<") { ml_type(m.known, x) } else { x.clone() } for x in q ]
-    match r.code {
+    match code {
         _ if message.starts_with("expected ") && message.contains(" argument") && message.contains(", got ") => {
             let want = between(message, "expected ", " argument")
             let got = between("${message}:", ", got ", ":")
@@ -189,10 +182,7 @@ pub fn explain(m: Made, r: Refusal, span: Span) -> Diag {
             bad(span, "this borrows from a parameter that `from` doesn't name", "name every one it may borrow from, as in `from (a, b)`, or add `.clone()` to keep a copy")
         }
         "view_escapes" => {
-            let near = between(r.hint, "borrows ", "past its")
-            let lender = quoted(if near.is_empty() { between(r.hint, "a view of ", "past its") } else { near })
-            let whose = if lender.len() > 0 { "`${lender[0]}`" } else { "another value" }
-            bad(span, "this borrows from ${whose}, so it can't be kept or handed back", "add `.clone()` to keep a copy")
+            bad(span, "this borrows from another value, so it can't be kept or handed back", "add `.clone()` to keep a copy")
         }
         "type_mismatch" if message.contains("type is still open") => {
             bad(span, "this needs a type", "write it on the binding or the argument, such as `let n : u64 = ..`")
@@ -286,7 +276,7 @@ pub fn explain(m: Made, r: Refusal, span: Span) -> Diag {
             bad(span, "this `case` misses ${variants(q)}", "add a branch for each, or `_ -> ...`")
         }
         _ => {
-            bad(span, if message.is_empty() { "Blood refuses this: ${r.code}" } else { ml_types(m.known, message) }, "")
+            bad(span, if message.is_empty() { "Blood refuses this: ${code}" } else { ml_types(m.known, message) }, "")
         }
     }
 }

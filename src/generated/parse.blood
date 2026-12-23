@@ -75,6 +75,18 @@ pub fn Parser.span_from(p: Parser, lo: u64) -> Span {
     Span { lo, hi: p.last_end() }
 }
 
+pub fn Parser.expr(mut p: Parser, lo: u64, move kind: ExprKind) -> ExprId {
+    p.ast.expr(p.span_from(lo), kind)
+}
+
+pub fn Parser.ty(mut p: Parser, lo: u64, move kind: TypeKind) -> TypeId {
+    p.ast.ty(p.span_from(lo), kind)
+}
+
+pub fn Parser.pat(mut p: Parser, lo: u64, move kind: PatKind) -> PatId {
+    p.ast.pat(p.span_from(lo), kind)
+}
+
 /// Tokens that carry on the statement above although they open a line at its own column.
 pub fn carries_on(p: Parser) -> bool {
     for w in ["=", "then", "else", "catch", "|", ")", "]", "}"] {
@@ -176,11 +188,6 @@ pub fn Parser.foreign_name(mut p: Parser, what: str) -> Name fails { Diag } {
     Name { text, span: p.take().span }
 }
 
-/// The name of a function that is only ever called after a dot, where any word can be a name.
-pub fn Parser.member_name(mut p: Parser, what: str) -> Name fails { Diag } {
-    if p.at_kind(.Word) && is_reserved(p.here_text()) && p.next_is("(") { p.foreign_name(what)? } else { p.path(what)? }
-}
-
 /// A field to fill or take apart. Only `name = ..` can be a reserved word: alone it is also a local.
 pub fn Parser.field_name(mut p: Parser) -> Name fails { Diag } {
     if p.next_is("=") { p.foreign_name("a field")? } else { p.name("a field")? }
@@ -278,25 +285,35 @@ pub fn Parser.lines<t>(mut p: Parser, what: str, one: (mut Parser) -> t fails E)
     out
 }
 
-/// The definitions in an indented block. `one` gives nothing for a line that isn't one, or that has a
-/// mistake outside a body.
-pub fn Parser.members(mut p: Parser, what: str, one: (mut Parser) -> Option<Member>) -> Vec<Member> fails { Diag } {
+/// The definitions in an indented block. `one` gives nothing for a line that isn't one; a mistake outside
+/// a body is noted and the line skipped.
+pub fn Parser.members(mut p: Parser, what: str, one: (mut Parser) -> Result<Option<Member>, Diag>) -> Vec<Member> fails { Diag } {
     let out: Vec<Member> = []
-    for m in move (p.lines(what, { mut p => one(mut p) })?) {
+    for m in move (p.lines(what, { mut p =>
+        let at = p.mark()
+        match one(mut p) {
+            .Ok(x) => x,
+            .Err(d) => {
+                p.recover(at, d)
+                Option<Member>.None
+            }
+        }
+    })?) {
         if (move m) is .Some(m) { out.push(m) }
     }
     out
 }
 
-/// The line that began at `m`, if there was no mistake in it.
-pub fn Parser.kept(mut p: Parser, m: Mark, move got: Result<Option<Member>, Diag>) -> Option<Member> {
-    match move got {
-        .Ok(x) => x,
-        .Err(d) => {
-            p.recover(m, d);
-            .None
-        }
-    }
+/// Runs `body` between brackets, where layout is off, then expects `close`. The opener is taken.
+pub fn Parser.inside<t>(mut p: Parser, close: str, body: (mut Parser) -> t fails E) -> t fails { E, Diag } {
+    let saved = p.limit
+    let branch = std.mem.replace(mut p.in_branch, false)
+    p.limit = 0
+    let out = body(mut p)?
+    let _ = p.expect(close)?
+    p.limit = saved
+    p.in_branch = branch
+    out
 }
 
 /// Runs `one` between brackets, where layout is off, separated by commas. The opener is taken.
@@ -402,10 +419,7 @@ priv fn Parser.joined_words(p: Parser) -> Vec<str> {
         if !(t.kind is .Word | .Text) { continue }
         let i = t.span.lo
         while i < t.span.hi {
-            let end = i
-            while end < t.span.hi && is_word_byte(p.src.byte(end)) {
-                end += 1
-            }
+            let end = word_end(p.src, i, t.span.hi)
             if end > i && p.src[i..end].contains("_") {
                 let _ = out.insert(p.src[i..end].clone())
             }
@@ -433,15 +447,7 @@ priv fn Parser.name_after_word(p: Parser, from_: u64) -> Option<str> {
             while p.text_at(i) == "." && i + 1 < p.toks.len() {
                 i += 2
             }
-            if p.text_at(i) == "(" {
-                let depth: u64 = 0
-                while i < p.toks.len() {
-                    if p.text_at(i) == "(" { depth += 1 }
-                    if p.text_at(i) == ")" { depth -= 1 }
-                    i += 1
-                    if depth == 0 { break }
-                }
-            }
+            if p.text_at(i) == "(" { i = closing(p.src, p.toks, i) }
             continue
         }
         if p.toks[i].kind != .Word || p.toks[i + 1].kind != .Word || p.toks[i + 1].line_start { return .None }

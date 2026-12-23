@@ -89,10 +89,8 @@ def Asker.answer_to(mut a : Asker, question : str, k : Checked, d, offset : u64)
   let file = "${k.folder}/${k.drafts[d].made.to_}"
   let text = Fs.read_text(file) ?? return .None
   a.talks[0].show(file, text, state)?
-  let v =
-    a.talks[0].request("textDocument/$question",
-      "{\"textDocument\":{\"uri\":${std.json.encode(file_uri(file))}},\"position\":${position_json(text, offset, true)}}")?
-  if v.is_null() then .None else .Some(v)
+  a.talks[0].request("textDocument/$question",
+    "{\"textDocument\":{\"uri\":${std.json.encode(file_uri(file))}},\"position\":${position_json(text, offset, true)}}")?
 
 --- Has `file` open with `text`. Telling it again makes `blood` look at the rest of the project too.
 def Talk.show(mut t : Talk, file, text : str, state : u64)
@@ -114,8 +112,8 @@ def Talk.notify(mut t : Talk, method, params : str)
   fails IoError =
   t.child.write_all(std.bytes.of_str(framed("{\"jsonrpc\":\"2.0\",\"method\":\"$method\",\"params\":$params}")))?
 
---- The result of a request; null when it is refused.
-def Talk.request(mut t : Talk, method, params : str) -> Value
+--- The result of a request, or nothing when it is null or refused.
+def Talk.request(mut t : Talk, method, params : str) -> Option Value
   fails IoError =
   t.count += 1
   let id = t.count
@@ -125,10 +123,9 @@ def Talk.request(mut t : Talk, method, params : str) -> Value
     while t.inbox.next() is .Some(body)
       let v = Value.parse(body) ?? continue
       if field_at(v, "id") is .Some(x) and x.as_u64() == .Some(id) then
-        return field_at(v, "result") ?? nothing()
+        let out = field_at(v, "result") ?? return .None
+        return if out.is_null() then .None else .Some(out)
     some.clear()
-    if t.child.read_stdout_within(mut some, ANSWER_NS)? == 0 then return nothing()
+    if t.child.read_stdout_within(mut some, ANSWER_NS)? == 0 then return .None
     t.inbox.add(some.view_of())
-  nothing()
-
-def nothing() -> Value = Value.parse("null") ?? Value.from_u64(0)
+  .None

@@ -21,20 +21,6 @@ priv struct Level {
     priv cases: bool
 }
 
-/// What a line says about itself, for finding its level.
-@derive(Copy)
-priv struct Start {
-    priv col: u64
-    /// It starts with a closing bracket.
-    priv closing: bool
-    /// It comes after a comma or an opening bracket.
-    priv item: bool
-    /// It comes after an `of` or `catch`.
-    priv cases: bool
-    /// It goes back to the line that has its `if` or `try`, wherever it hung before.
-    priv joins: bool
-}
-
 @derive(Copy, Eq)
 priv enum RowKind {
     Case
@@ -152,10 +138,19 @@ priv fn rows_of(src: str, toks: Vec<Token>, lines: Vec<Line>) -> Vec<Row> {
         let inside = !open.is_empty()
         let old = levels.clone()
         let word = toks[l.lo].text(src)
-        let start = Start { col: l.col, closing: closes(word), item: last is "," | "(" | "[" | "{", cases: last is "of" | "catch", joins: word is "then" | "else" | "catch" }
+        let closing = closes(word)
         let base = if inside { open[open.len() - 1] } else { 0 }
-        if inside { enter_bracketed(mut levels, base, start) } else { enter(mut levels, start) }
-        let level = if inside && start.closing { levels[base] } else { levels[levels.len() - 1] }
+        if !(inside && closing) {
+            if (inside && (last is "," | "(" | "[" | "{")) { levels.truncate(base + 1) }
+            while levels.len() > base + 1 && levels[levels.len() - 1].col > l.col {
+                levels.truncate(levels.len() - 1)
+            }
+            let on = levels[levels.len() - 1]
+            if (inside && levels.len() == base + 1 || on.col < l.col) && !(word is "then" | "else" | "catch") {
+                levels.push(Level { col: l.col, now: on.now + 2, cases: last is "of" | "catch" })
+            }
+        }
+        let level = if inside && closing { levels[base] } else { levels[levels.len() - 1] }
         let col = if l.col == 1 && !inside && (word is "=" | "|") { 3 } else { level.now }
         let deeper = levels.len() > old.len()
         for w in 0..waiting.len() {
@@ -193,33 +188,6 @@ priv fn comment_row(c: Line, col: u64, blank: bool) -> Row {
     Row { col, text: "", comment: c.comment.clone(), blank }
 }
 
-/// Goes to the level of a line: one it is already in, or a new one below. One that joins the line above
-/// its block never starts a level of its own.
-priv fn enter(mut levels: Vec<Level>, l: Start) {
-    leave(mut levels, l.col, 1)
-    let on = levels[levels.len() - 1]
-    if on.col < l.col && !l.joins { levels.push(Level { col: l.col, now: on.now + 2, cases: l.cases }) }
-}
-
-/// The same inside a bracket opened on a line of level `base`, which nothing in it can get left of. Every
-/// item between its commas starts in the same column.
-priv fn enter_bracketed(mut levels: Vec<Level>, base: u64, l: Start) {
-    if l.closing { return }
-    if l.item { levels.truncate(base + 1) }
-    leave(mut levels, l.col, base + 1)
-    let on = levels[levels.len() - 1]
-    if (levels.len() == base + 1 || on.col < l.col) && !l.joins {
-        levels.push(Level { col: l.col, now: on.now + 2, cases: l.cases })
-    }
-}
-
-/// Leaves the levels right of `col`, but never the first `least`.
-priv fn leave(mut levels: Vec<Level>, col: u64, least: u64) {
-    while levels.len() > least && levels[levels.len() - 1].col > col {
-        levels.truncate(levels.len() - 1)
-    }
-}
-
 /// A comment goes with the line below, unless it stands in the column of a block that ends before it.
 priv fn comment_col(levels: Vec<Level>, col: u64, below: u64, now: u64) -> u64 {
     if col > below {
@@ -251,15 +219,7 @@ priv fn only_marks(src: str, toks: Vec<Token>, l: Line) -> bool {
         while i + 1 < l.hi && toks[i].text(src) == "." {
             i += 2
         }
-        if i < l.hi && toks[i].text(src) == "(" {
-            let depth: u64 = 0
-            while i < l.hi {
-                if opens(toks[i].text(src)) { depth += 1 }
-                if closes(toks[i].text(src)) { depth -= 1 }
-                i += 1
-                if depth == 0 { break }
-            }
-        }
+        if i < l.hi && toks[i].text(src) == "(" { i = closing(src, toks, i) }
     }
     i == l.hi && l.lo < l.hi
 }
@@ -318,7 +278,10 @@ priv fn is_list(src: str, toks: Vec<Token>, i: u64, first: u64) -> bool {
     if i < first + 2 || is_member(src, toks, i - 1) { return false }
     let above = toks[i - 2].text(src)
     match toks[i - 1].text(src) {
-        "fn" => above != "def" && text_after(src, toks, closing(src, toks, i)) == "->",
+        "fn" => {
+            let after = closing(src, toks, i)
+            above != "def" && after < toks.len() && toks[after].text(src) == "->"
+        }
         "from" => {
             if !(toks[first].text(src) is "def" | "pub" | "priv") { return false }
             let typed = false
@@ -342,10 +305,6 @@ priv fn closing(src: str, toks: Vec<Token>, i: u64) -> u64 {
         if depth == 0 { return k + 1 }
     }
     toks.len()
-}
-
-priv fn text_after(src: str, toks: Vec<Token>, i: u64) -> str {
-    if i < toks.len() { toks[i].text(src).clone() } else { "" }
 }
 
 /// Whether a value can end with token `i`.
@@ -381,9 +340,12 @@ priv fn line_up(mut rows: Vec<Row>) {
             continue
         }
         let fits = rows[i].kind != .Other && !goes_deeper(rows, i)
-        if !group.is_empty() && !(fits && same_group(rows[group[0]], rows[i])) {
-            settle(mut rows, group)
-            group = []
+        if !group.is_empty() {
+            let first = rows[group[0]]
+            if !(fits && first.kind == rows[i].kind && first.col == rows[i].col && !rows[i].blank) {
+                settle(mut rows, group)
+                group = []
+            }
         }
         if fits { group.push(i) }
     }
@@ -392,27 +354,19 @@ priv fn line_up(mut rows: Vec<Row>) {
 
 priv fn settle(mut rows: Vec<Row>, group: Vec<u64>) {
     if group.len() < 2 { return }
-    let least = width(rows[group[0]])
-    let most = least
-    for k in group {
-        least = std.num.min(least, width(rows[k]))
-        most = std.num.max(most, width(rows[k]))
+    let widths = [ columns(rows[k].text, 0, rows[k].mark, false) for k in group ]
+    let (least, most) = (widths[0], widths[0])
+    for w in widths {
+        least = std.num.min(least, w)
+        most = std.num.max(most, w)
     }
     if most - least > REACH { return }
-    for k in group {
+    for j in 0..group.len() {
+        let k = group[j]
         let r = rows[k].text.clone()
         let mark = rows[k].mark
-        rows[k].text = "${r[0..mark]}${repeat(" ", most - width(rows[k]))}${r[mark..r.len()]}"
+        rows[k].text = "${r[0..mark]}${repeat(" ", most - widths[j])}${r[mark..r.len()]}"
     }
-}
-
-/// Characters before the mark of `r`.
-priv fn width(r: Row) -> u64 {
-    columns(r.text, 0, r.mark, false)
-}
-
-priv fn same_group(a: Row, b: Row) -> bool {
-    a.kind == b.kind && a.col == b.col && !b.blank
 }
 
 /// Whether the next line of code is part of what row `i` starts.

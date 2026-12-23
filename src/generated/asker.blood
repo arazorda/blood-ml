@@ -84,10 +84,7 @@ priv fn Asker.answer_to(mut a: Asker, question: str, k: Checked, d: u64, offset:
     let file = "${k.folder}/${k.drafts[d].made.to_}"
     let text = std.sys.Fs.read_text(file) ?? return .None
     a.talks[0].show(file, text, state)?
-    let v = {
-        a.talks[0].request("textDocument/${question}", "{\"textDocument\":{\"uri\":${std.json.encode(file_uri(file))}},\"position\":${position_json(text, offset, true)}}")?
-    }
-    if v.is_null() { .None } else { .Some(v) }
+    a.talks[0].request("textDocument/${question}", "{\"textDocument\":{\"uri\":${std.json.encode(file_uri(file))}},\"position\":${position_json(text, offset, true)}}")?
 }
 
 /// Has `file` open with `text`. Telling it again makes `blood` look at the rest of the project too.
@@ -110,8 +107,8 @@ priv fn Talk.notify(mut t: Talk, method: str, params: str) fails { std.sys.IoErr
     t.child.write_all(std.bytes.of_str(framed("{\"jsonrpc\":\"2.0\",\"method\":\"${method}\",\"params\":${params}}")))?
 }
 
-/// The result of a request; null when it is refused.
-priv fn Talk.request(mut t: Talk, method: str, params: str) -> std.json.Value fails { std.sys.IoError } {
+/// The result of a request, or nothing when it is null or refused.
+priv fn Talk.request(mut t: Talk, method: str, params: str) -> Option<std.json.Value> fails { std.sys.IoError } {
     t.count += 1
     let id = t.count
     t.child.write_all(std.bytes.of_str(framed("{\"jsonrpc\":\"2.0\",\"id\":${id},\"method\":\"${method}\",\"params\":${params}}")))?
@@ -120,16 +117,13 @@ priv fn Talk.request(mut t: Talk, method: str, params: str) -> std.json.Value fa
         while t.inbox.next() is .Some(body) {
             let v = std.json.Value.parse(body) ?? continue
             if (field_at(v, "id") is .Some(x)) && x.as_u64() == .Some(id) {
-                return field_at(v, "result") ?? nothing()
+                let out = field_at(v, "result") ?? return .None
+                return if out.is_null() { .None } else { .Some(out) }
             }
         }
         some.clear()
-        if t.child.read_stdout_within(mut some, ANSWER_NS)? == 0 { return nothing() }
+        if t.child.read_stdout_within(mut some, ANSWER_NS)? == 0 { return .None }
         t.inbox.add(some.view_of())
-    }
-    nothing()
-}
-
-priv fn nothing() -> std.json.Value {
-    std.json.Value.parse("null") ?? std.json.Value.from_u64(0)
+    };
+    .None
 }

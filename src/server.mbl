@@ -190,11 +190,6 @@ def Server.tell(mut s : Server, message : str)
   if not message.is_empty() then
     send("\"method\":\"window/showMessage\",\"params\":{\"type\":1,\"message\":${std.json.encode(message)}}")?
 
---- One thing wrong at `span` of a file, ready to show.
-record Problem
-  code : str
-  diag : Diag
-
 --- Checks `p` and shows what is wrong. Returns what is wrong with no file in particular.
 def Server.check(mut s : Server, move p : Project) -> str
   needs Fs, Process, Stdio, Env
@@ -205,8 +200,7 @@ def Server.check(mut s : Server, move p : Project) -> str
     if path.starts_with(within) then
       ours.insert(path[within.len()..path.len()].clone(), s.open.get_cloned(path) ?? "")
   let drafts = drafts(p, ours)?
-  let problems : Vec (Vec Problem) =
-    [[Problem { code = "", diag = e.clone() } for e in d.errors] for d in drafts]
+  let problems : Vec (Vec Diag) = [d.errors.clone() for d in drafts]
   let folder = shadow_folder(p.root)
   mirror(p, folder, drafts)?
   let there = Project {
@@ -227,15 +221,9 @@ def Server.check(mut s : Server, move p : Project) -> str
     let made = [d.made.clone() for d in drafts]
     let found = placed(report, folder, made)
     for f in found
-      if not excused(drafts, f) then problems[f.file].push(Problem {
-        code = f.code.clone(),
-        diag = f.diag.clone()
-      })
+      if not excused(drafts, f) then problems[f.file].push(f.diag.clone())
     for r in read_report(report)
-      let is_ours = false
-      for m in made
-        if m.to_ == r.path then is_ours = true
-      if not is_ours then theirs.push(r.clone())
+      if not made.any(\m -> m.to_ == r.path) then theirs.push(r.clone())
     if found.is_empty() and theirs.is_empty() then trouble = rewrite_places(report, folder, made).trim()
   let now : Set str = Set.new()
   for i in 0..drafts.len()
@@ -245,17 +233,13 @@ def Server.check(mut s : Server, move p : Project) -> str
     let path = "${p.root}/${f.path}"
     if now.contains(path) then continue
     let text = Fs.read_text(path) ?? continue
-    let list : Vec Problem = []
+    let list : Vec Diag = []
     for r in theirs
       if r.path != f.path then continue
       let at = offset_of(text, r.line - 1, r.col - 1)
-      list.push(Problem {
-        code = r.refusal.code.clone(),
-        diag = Diag {
-          span = Span { lo = at, hi = at },
-          message =
-            if r.refusal.message.is_empty() then r.refusal.code.clone() else r.refusal.message.clone()
-        }
+      list.push(Diag {
+        span = Span { lo = at, hi = at },
+        message = if r.message.is_empty() then r.code.clone() else r.message.clone()
       })
     s.publish(mut now, p.root, path, text, list)?
   let files = [d.made.from_.clone() for d in drafts]
@@ -294,18 +278,18 @@ def Server.check_alone(mut s : Server, path : str)
   fails IoError =
   let now : Set str = Set.new()
   if s.open.get_cloned(path) is .Some(text) then
-    let list = [Problem { code = "", diag = e.clone() } for e in parse(text).errors]
+    let list = parse(text).errors
     if not list.is_empty() then s.publish(mut now, path, path, text, list)?
   s.clear(now, path, [path.clone()])?
 
 --- Shows `list` in the file at `path`, as part of the project at `root`.
-def Server.publish(mut s : Server, mut now : Set str, root, path, src : str, list : Vec Problem)
+def Server.publish(mut s : Server, mut now : Set str, root, path, src : str, list : Vec Diag)
   needs Stdio
   fails IoError =
   let shown : Vec str = []
-  for p in list
-    let help = if p.diag.help.is_empty() then "" else "\n${p.diag.help}"
-    shown.push("{\"range\":${range_json(src, visible_span(src, p.diag.span), s.bytes)},\"severity\":1,\"source\":\"blood-ml\",\"message\":${std.json.encode("${p.diag.message}$help")}}")
+  for d in list
+    let help = if d.help.is_empty() then "" else "\n${d.help}"
+    shown.push("{\"range\":${range_json(src, visible_span(src, d.span), s.bytes)},\"severity\":1,\"source\":\"blood-ml\",\"message\":${std.json.encode("${d.message}$help")}}")
   let _ = now.insert(path.clone())
   s.shown.insert(path.clone(), root.clone())
   send("\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":${std.json.encode(s.address(path))},\"diagnostics\":[${std.text.join(shown, ",")}]}")?

@@ -6,7 +6,8 @@ pub record Refused
   pub path    : str
   pub line    : u64
   pub col     : u64
-  pub refusal : Refusal
+  pub code    : str
+  pub message : str
 
 --- Every refusal in `report`. They look like
 --- `[check] rejected CODE: MESSAGE (DEFINITION) at PATH:LINE:COLUMN (expr N)`, or for what it can't compile
@@ -21,25 +22,17 @@ pub def read_report(report : str) -> Vec Refused =
     let (at, place) = last_place(line) ?? continue
     if at < from_ then continue
     let said = without_owner(line[from_..at].trim())
-    if lead != "] rejected " then
-      out.push(Refused {
-        path = place.0.clone(),
-        line = place.1,
-        col = place.2,
-        refusal = Refusal { code = "not_built_yet", message = if said.starts_with("construct: ") then said[11..said.len()].clone() else said, hint = "" }
-      })
-      continue
-    let colon = said.find(": ") ?? said.len()
-    let code =
-      if said[0..colon].contains(" ") then said[0..said.find(" ") ?? colon].clone()
-      else said[0..colon].clone()
-    let message = if colon < said.len() then said[colon + 2..said.len()].clone() else ""
-    out.push(Refused {
-      path = place.0.clone(),
-      line = place.1,
-      col = place.2,
-      refusal = Refusal { code, message, hint = "" }
-    })
+    let (code, message) =
+      if lead != "] rejected " then
+        ("not_built_yet", if said.starts_with("construct: ") then said[11..said.len()].clone() else said)
+      else
+        let colon = said.find(": ") ?? said.len()
+        (
+          if said[0..colon].contains(" ") then said[0..said.find(" ") ?? colon].clone()
+          else said[0..colon].clone(),
+          if colon < said.len() then said[colon + 2..said.len()].clone() else ""
+        )
+    out.push(Refused { path = place.0.clone(), line = place.1, col = place.2, code, message })
   out
 
 --- The last ` at PATH:LINE:COLUMN` or `(in PATH:LINE:COLUMN)` in `line`, and where it begins.
@@ -90,8 +83,8 @@ pub def spot(m : Made, r : Refused) -> Span =
   for s in m.segs
     if s.lo != at or m.src[s.src.lo..s.src.hi].contains("\n") then continue
     let size = s.src.hi - s.src.lo
-    let wide = r.refusal.code == "invalid_operator"
-    if not wide and r.refusal.code != "unbound_name" and goes_on(m.src, s.src) then continue
+    let wide = r.code == "invalid_operator"
+    if not wide and r.code != "unbound_name" and goes_on(m.src, s.src) then continue
     let better = case best of
       .None    -> true
       .Some(b) -> if wide then size > b.hi - b.lo else size < b.hi - b.lo
@@ -122,18 +115,11 @@ pub def placed(report, root : str, made : Vec Made) -> Vec Placed =
       if place_in("${r.path}:", root, made[i]) is .None then continue
       -- Whoever provides a layer with a mistake in its state is refused as well.
       let at = offset_of(made[i].text, r.line - 1, r.col - 1)
-      if r.refusal.message.contains("layer_step")
+      if r.message.contains("layer_step")
         and made[i].text[at..made[i].text.len()].starts_with("provide ") then break
       -- A refusal can name a second place, which may be in another file.
-      let told = Refusal {
-        code = r.refusal.code.clone(),
-        message = rewrite_places(r.refusal.message, root, made),
-        hint = ""
-      }
-      let diag = explain(made[i], told, spot(made[i], r))
-      let twice = false
-      for p in out
-        if p.file == i and p.diag == diag then twice = true
-      if not twice then out.push(Placed { file = i, code = r.refusal.code.clone(), diag })
+      let diag = explain(made[i], r.code, rewrite_places(r.message, root, made), spot(made[i], r))
+      if not out.any(\p -> p.file == i and p.diag == diag) then
+        out.push(Placed { file = i, code = r.code.clone(), diag })
       break
   out

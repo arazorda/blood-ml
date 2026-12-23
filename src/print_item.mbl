@@ -54,19 +54,15 @@ def Printer.item(mut p : Printer, a : Ast, it : Item) =
       p.step(a, rule)
     .Record { name, linear_, params, asked, fields, deriving_ } ->
       p.head(a, if linear_ then "linear record" else "record", name, params, asked)
-      p.depth += 1
-      p.opening = true
-      for f in fields
-        p.begin(f.name.span.lo)
-        p.attrs(a, f.attrs)
-        if f.public then p.put("pub ")
-        p.field(a, f)
-        p.trailing(f.name.span.hi + field_rest(p.src, f.name.span.hi))
-      p.flush(it.span.hi)
-      if not deriving_.is_empty() then
-        p.line()
-        p.types(a, "deriving ", deriving_, "")
-      p.depth -= 1
+      p.indented \(mut p) ->
+        for f in fields
+          p.begin(f.name.span.lo)
+          p.attrs(a, f.attrs)
+          if f.public then p.put("pub ")
+          p.field(a, f)
+          p.trailing(f.name.span.hi + field_rest(p.src, f.name.span.hi))
+        p.flush(it.span.hi)
+        p.clauses(a, "deriving", deriving_)
     .Data { name, linear_, params, asked, variants, deriving_ } ->
       p.head(a, if linear_ then "linear data" else "data", name, params, asked)
       p.data(a, it, variants, deriving_)
@@ -75,13 +71,7 @@ def Printer.item(mut p : Printer, a : Ast, it : Item) =
       p.ty(a, ty)
       p.put(" =")
       p.body(a, value, true)
-    .Newtype { name, params, asked, base, .. } ->
-      p.head(a, "newtype", name, params, Asked {})
-      p.put(" = ")
-      p.plain(a, base)
-      p.depth += 1
-      p.given_lines(a, asked.given_, asked.linear_vars)
-      p.depth -= 1
+    .Newtype { .. }        -> ()
     .Def { sig, body, .. } -> p.def_(a, sig, .Some(body))
     .Trait { name, params, asked, members } ->
       p.head(a, "trait", name, params, asked)
@@ -127,15 +117,13 @@ def Printer.item(mut p : Printer, a : Ast, it : Item) =
       p.types(a, "", layers, "")
       if p.width() > WIDTH or p.has_note(it.span) then
         p.text = p.text[0..before].trim_end().clone()
-        p.depth += 1
-        p.opening = true
-        for i in 0..layers.len()
-          p.begin(a.types[layers[i].raw].span.lo)
-          p.ty(a, layers[i])
-          if i + 1 < layers.len() then p.put(",")
-          p.trailing(a.types[layers[i].raw].span.hi)
-        p.flush(it.span.hi)
-        p.depth -= 1
+        p.indented \(mut p) ->
+          for i in 0..layers.len()
+            p.begin(a.types[layers[i].raw].span.lo)
+            p.ty(a, layers[i])
+            if i + 1 < layers.len() then p.put(",")
+            p.trailing(a.types[layers[i].raw].span.hi)
+          p.flush(it.span.hi)
     .Test { title, params, body } ->
       p.put("test $title ")
       if not params.is_empty() then
@@ -175,31 +163,27 @@ def Printer.data(mut p : Printer, a : Ast, it : Item, variants : Vec VariantDecl
     if not deriving_.is_empty() then p.types(a, " deriving ", deriving_, "")
     if p.width() <= WIDTH then return
     p.text = p.text[0..before].clone()
-  p.depth += 1
-  p.opening = true
-  for i in 0..variants.len()
-    let v = variants[i]
-    p.begin(v.name.span.lo)
-    p.put(if i == 0 then "= " else "| ")
-    p.attrs(a, v.attrs)
-    if v.private then p.put("priv ")
-    p.put(v.name.text)
-    case v.shape of
-      .Bare -> ()
-      .Items { types } -> p.types(a, "(", types, ")")
-      .Fields { fields } ->
-        p.put(" { ")
-        for k in 0..fields.len()
-          if k > 0 then p.put(", ")
-          p.attrs(a, fields[k].attrs)
-          p.field(a, fields[k])
-        p.put(" }")
-    p.trailing(v.name.span.hi + field_rest(p.src, v.name.span.hi))
-  p.flush(it.span.hi)
-  if not deriving_.is_empty() then
-    p.line()
-    p.types(a, "deriving ", deriving_, "")
-  p.depth -= 1
+  p.indented \(mut p) ->
+    for i in 0..variants.len()
+      let v = variants[i]
+      p.begin(v.name.span.lo)
+      p.put(if i == 0 then "= " else "| ")
+      p.attrs(a, v.attrs)
+      if v.private then p.put("priv ")
+      p.put(v.name.text)
+      case v.shape of
+        .Bare -> ()
+        .Items { types } -> p.types(a, "(", types, ")")
+        .Fields { fields } ->
+          p.put(" { ")
+          for k in 0..fields.len()
+            if k > 0 then p.put(", ")
+            p.attrs(a, fields[k].attrs)
+            p.field(a, fields[k])
+          p.put(" }")
+      p.trailing(v.name.span.hi + field_rest(p.src, v.name.span.hi))
+    p.flush(it.span.hi)
+    p.clauses(a, "deriving", deriving_)
 
 -- ---------- Functions ----------
 
@@ -207,27 +191,25 @@ def Printer.members(mut p : Printer, a : Ast, members : Vec Member, hi : u64) = 
 
 --- The functions of a group that ends at `hi`, and a layer's `steps` between them.
 def Printer.functions(mut p : Printer, a : Ast, members : Vec Member, steps : Vec LayerStep, hi : u64) =
-  p.depth += 1
-  p.opening = true
-  for i in 0..members.len() + 1
-    for s in steps
-      if s.after != i then continue
-      p.begin(a.exprs[s.step.raw].span.lo)
-      p.step(a, s.step)
-      p.trailing(a.exprs[s.step.raw].span.hi)
-    if i == members.len() then break
-    let m = members[i]
-    -- Its attributes and its `fn` come before the name, but another may do too.
-    let name = m.sig.name.span.lo
-    let line = line_start(p.src, name)
-    p.begin(if p.src[line..name].contains(";") or p.src[line..name].contains("{") then name else line)
-    p.attrs_above(a, m.attrs)
-    if m.private then p.put("priv ")
-    p.def_(a, m.sig, m.body)
-    let end = if m.body is .Some(b) then a.exprs[b.raw].span.hi else promise_end(a, m.sig)
-    p.trailing(end + field_rest(p.src, end))
-  p.flush(hi)
-  p.depth -= 1
+  p.indented \(mut p) ->
+    for i in 0..members.len() + 1
+      for s in steps
+        if s.after != i then continue
+        p.begin(a.exprs[s.step.raw].span.lo)
+        p.step(a, s.step)
+        p.trailing(a.exprs[s.step.raw].span.hi)
+      if i == members.len() then break
+      let m = members[i]
+      -- Its attributes and its `fn` come before the name, but another may do too.
+      let name = m.sig.name.span.lo
+      let line = line_start(p.src, name)
+      p.begin(if p.src[line..name].contains(";") or p.src[line..name].contains("{") then name else line)
+      p.attrs_above(a, m.attrs)
+      if m.private then p.put("priv ")
+      p.def_(a, m.sig, m.body)
+      let end = if m.body is .Some(b) then a.exprs[b.raw].span.hi else promise_end(a, m.sig)
+      p.trailing(end + field_rest(p.src, end))
+    p.flush(hi)
 
 --- Somewhere on the last line of a function without a body.
 def promise_end(a : Ast, sig : Signature) -> u64 =
@@ -315,15 +297,9 @@ def Printer.params_with(mut p : Printer, a : Ast, params : Vec Param, gap : str)
     let end = i + 1
     while end < params.len() and not params[i].variadic and not params[end].variadic and params[i].default is .None and params[end].default is .None and params[i].attrs.is_empty() and params[end].attrs.is_empty() and p.type_text(a, params[end].ty) == ty
       end += 1
-    for k in i..end
-      if k > i then p.put(", ")
-      if params[k].variadic then p.put("...")
-      p.attrs(a, params[k].attrs)
-      p.put("${access_word(params[k].access)}${params[k].name.text}")
-    p.put(" : $ty")
-    if params[i].default is .Some(d) then
-      p.put(" = ")
-      p.expr(a, d, 0, false)
+    for k in i..end - 1
+      p.put("${access_word(params[k].access)}${params[k].name.text}, ")
+    p.param(a, params[end - 1])
     i = end
   if not gap.is_empty() then p.line()
   p.put(")")

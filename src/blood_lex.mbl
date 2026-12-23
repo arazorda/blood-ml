@@ -62,14 +62,14 @@ def blood_token(src : str, i, hi : u64, after_dot : bool) -> (Tok, u64)
   let next = if i + 1 < hi then src.byte(i + 1) else ' '
   if b == 'r' and next == '#' and i + 2 < hi and is_word_start(src.byte(i + 2)) then return (.Word, word_end(src, i + 2, hi))
   -- In `m.r"x"` the `r` is a name.
-  let raw = if after_dot then 0 else std.num.max(raw_text_end(src, i, hi)?, bytes_end(src, i, hi)?)
+  let raw = if after_dot then 0 else prefixed_text_end(src, i, hi)?
   if raw > 0 then return (.Text, raw)
   if is_word_start(b) then return (.Word, word_end(src, i, hi))
-  if is_digit(b) then return (.Number, blood_number_end(src, i, hi))
+  if is_digit(b) then return (.Number, number_end(src, i, hi, after_dot))
   if b == '"' then
     if next == '"' and i + 2 < hi and src.byte(i + 2) == '"' then
       return (.Text, block_text_end(src, i, hi)?)
-    return (.Text, blood_text_end(src, i, hi)?)
+    return (.Text, text_end(src, i, hi, true)?)
   if b == '\'' then
     let end = character_end(src, i, hi)
     if end == 0 then fail bad(Span { lo = i, hi = i + 1 }, "this character never ends", "")
@@ -78,25 +78,3 @@ def blood_token(src : str, i, hi : u64, after_dot : bool) -> (Tok, u64)
     if src[i..hi].starts_with(op) then return (.Op, i + op.len())
   if not BLOOD_SIGNS.contains(src[i..char_end(src, i, hi)]) then fail bad(Span { lo = i, hi = char_end(src, i, hi) }, "this character isn't part of Blood", "")
   (.Op, i + 1)
-
---- Like `text_end`, but Blood lets a string go on over a line break.
-def blood_text_end(src : str, at, end : u64) -> u64
-  fails Diag =
-  let i = at + 1
-  while i < end
-    let b = src.byte(i)
-    let next = if i + 1 < end then src.byte(i + 1) else ' '
-    if b == '"' then return i + 1
-    if b == '$' and next == '{' then i = hole_end(src, i + 2, end)? + 1
-    else i += if b == '\\' or b == '$' and next == '$' then 2 else 1
-  fail bad(Span { lo = at, hi = at + 1 }, "this string never ends", "")
-
-def word_end(src : str, i, hi : u64) -> u64 =
-  let end = i
-  while end < hi and is_word_byte(src.byte(end))
-    end += 1
-  end
-
---- After a dot a number is a field, so `t.0.1` is two of them; here `0.1` is told apart by what is before.
-def blood_number_end(src : str, i, hi : u64) -> u64 =
-  number_end(src, i, hi, i > 0 and src.byte(i - 1) == '.')

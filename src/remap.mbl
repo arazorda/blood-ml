@@ -92,19 +92,13 @@ pub def rewrite_places(out, root : str, made : Vec Made) -> str =
 
 def digit(s : str, i : u64) -> u64 = (s.byte(i) - '0').to_u64()
 
---- A refusal from `blood`, before translation.
-pub record Refusal
-  pub code    : str
-  pub message : str
-  pub hint    : str
-
 --- The refusal in blood-ml's words. The commonest get wording of their own; the rest keep Blood's,
 --- with types written side by side.
-pub def explain(m : Made, r : Refusal, span : Span) -> Diag =
-  let message = without_note(r.message, " (moved at expr ")
+pub def explain(m : Made, code, raw_message : str, span : Span) -> Diag =
+  let message = without_note(raw_message, " (moved at expr ")
   let q = quoted(message)
   let q = [if x.contains(".") or x.contains("<") then ml_type(m.known, x) else x.clone() for x in q]
-  case r.code of
+  case code of
     _ if message.starts_with("expected ") and message.contains(" argument") and message.contains(", got ") ->
       let want = between(message, "expected ", " argument")
       let got = between("$message:", ", got ", ":")
@@ -163,10 +157,7 @@ pub def explain(m : Made, r : Refusal, span : Span) -> Diag =
     "view_escapes" if message.contains("which its `from` does not name") ->
       bad(span, "this borrows from a parameter that `from` doesn't name", "name every one it may borrow from, as in `from (a, b)`, or add `.clone()` to keep a copy")
     "view_escapes" ->
-      let near = between(r.hint, "borrows ", "past its")
-      let lender = quoted(if near.is_empty() then between(r.hint, "a view of ", "past its") else near)
-      let whose = if lender.len() > 0 then "`${lender[0]}`" else "another value"
-      bad(span, "this borrows from $whose, so it can't be kept or handed back",
+      bad(span, "this borrows from another value, so it can't be kept or handed back",
         "add `.clone()` to keep a copy")
     "type_mismatch" if message.contains("type is still open") ->
       bad(span, "this needs a type", "write it on the binding or the argument, such as `let n : u64 = ..`")
@@ -253,7 +244,7 @@ pub def explain(m : Made, r : Refusal, span : Span) -> Diag =
     "non_exhaustive_match" ->
       bad(span, "this `case` misses ${variants(q)}", "add a branch for each, or `_ -> ...`")
     _ ->
-      bad(span, if message.is_empty() then "Blood refuses this: ${r.code}" else ml_types(m.known, message),
+      bad(span, if message.is_empty() then "Blood refuses this: $code" else ml_types(m.known, message),
         "")
 
 --- Whether `name` is only what a `where` helper is called in `m`'s Blood.

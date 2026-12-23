@@ -29,45 +29,43 @@ pub record Link
   pub to_  : Goal
 
 --- What `break` and `continue` would leave.
-pub data Frame = Steps | Named | Lambda | Tasks deriving Copy, Eq
+pub data Frame = Plain | Steps | Named deriving Copy, Eq
 
 pub record Emitter
-  pub text       : str = ""
-  pub segs       : Vec Seg = []
-  pub links      : Vec Link = []
+  pub text      : str = ""
+  pub segs      : Vec Seg = []
+  pub links     : Vec Link = []
   --- The definitions of this file, by full path.
-  pub defs       : Vec Name = []
-  pub errors     : Vec Diag = []
-  pub depth      : u64 = 0
-  pub scope      : Vec Bound = []
-  pub frames     : Vec Frame = []
+  pub defs      : Vec Name = []
+  pub known     : Vec Known = []
+  pub errors    : Vec Diag = []
+  pub depth     : u64 = 0
+  pub scope     : Vec Bound = []
+  pub frame     : Frame = .Plain
   --- The module being written.
-  pub home       : str = ""
+  pub home      : str = ""
   --- What the package defines.
-  pub names      : Names = Names {}
+  pub names     : Names = Names {}
   --- The `where` helpers in reach, and what the code written since they were set has used.
-  pub helpers    : Vec Helper = []
-  --- The parameters of the `def` being written that it may change, and those of them that the code
-  --- written since `seen` was set might.
-  pub changeable : Vec str = []
-  pub changed    : Vec str = []
-  pub seen       : Vec str = []
-  pub called     : Vec str = []
+  pub helpers   : Vec Helper = []
+  pub changed   : Vec str = []
+  pub seen      : Vec str = []
+  pub called    : Vec str = []
   --- Helper definitions, kept until the item above them is done.
-  pub side       : str = ""
-  pub side_segs  : Vec Seg = []
+  pub side      : str = ""
+  pub side_segs : Vec Seg = []
   --- What `Self` means in a helper, which is written outside its `impl`.
-  pub self_ty    : Option TypeId = .None
+  pub self_ty   : Option TypeId = .None
   --- Inside a refinement's rule, where `self` is the value being checked.
-  pub in_rule    : bool = false
+  pub in_rule   : bool = false
   --- Inside a `quote`, whose code is only written down here.
-  pub in_quote   : bool = false
+  pub in_quote  : bool = false
   --- What is in scope round that `quote`, for its splices.
-  pub host       : Vec Bound = []
+  pub host      : Vec Bound = []
   --- The modules in which code was left out for a mistake.
-  pub gaps       : Vec str = []
+  pub gaps      : Vec str = []
   --- Imported names and the full paths they stand for.
-  alias          : Map str str = Map.new()
+  alias         : Map str str = Map.new()
 
 --- `short` is what this file calls the thing whose full path is `full`.
 pub record Known
@@ -99,7 +97,7 @@ const BLOOD_WORDS : [str; 42] = [
   "buf", "simd", "String", "Substring", "dyn", "pub", "self"
 ]
 
-def escaped(word : str) -> str =
+pub def escaped(word : str) -> str =
   for w in BLOOD_WORDS
     if w == word then return "r#$word"
   word.clone()
@@ -151,19 +149,14 @@ def Names.add_method(mut n : Names, sig : Signature) =
 pub def emit(m : Module, file : str, mut names : Names) -> Emitted =
   let o = Emitter { home = m.name.text.clone(), names = std.mem.take(mut names) }
   o.put("$BANNER$file. Edit that file instead.\n")
-  let known = [Known { full = i.path.clone(), short = i.alias.text.clone() } for i in m.imports]
   o.section(m, 0, m.name.text, m.imports)
-  known.push(Known { full = m.name.text.clone(), short = "" })
   for i in 0..m.items.len()
     let it = m.items[i]
     if it.kind is .Section { name, imports } then
       o.put("\n")
       o.section(m, i + 1, name.text, imports)
-      known.push(Known { full = name.text.clone(), short = "" })
-      for x in imports
-        known.push(Known { full = x.path.clone(), short = x.alias.text.clone() })
     else o.item(m.ast, it)
-  let Emitter { text, segs, links, defs, errors, gaps, names = all_, .. } = move o
+  let Emitter { text, segs, links, defs, known, errors, gaps, names = all_, .. } = move o
   names = all_
   Emitted { gaps, text, segs, links, defs, known, errors }
 
@@ -171,10 +164,12 @@ pub def emit(m : Module, file : str, mut names : Names) -> Emitted =
 def Emitter.section(mut o : Emitter, m : Module, at : u64, home : str, imports : Vec Import) =
   o.home = home.clone()
   o.alias = Map.new()
+  o.known.push(Known { full = home.clone(), short = "" })
   for i in imports
     if o.alias.contains(i.alias.text) then
       o.errors.push(bad(i.alias.span, "`${i.alias.text}` is imported twice", "rename one with `as`"))
     o.alias.insert(i.alias.text.clone(), i.path.clone())
+    o.known.push(Known { full = i.path.clone(), short = i.alias.text.clone() })
     o.link(i.alias.span, i.alias.text, .Far(i.path.clone()))
   for i in at..m.items.len()
     if m.items[i].kind is .Section { .. } then break
@@ -235,7 +230,6 @@ pub def Emitter.bind_always(mut o : Emitter, n : Name) = o.bind_as(n.text, n.spa
 pub def Emitter.bind(mut o : Emitter, name : str, at : Span) = if name != "_" then o.bind_as(name, at, .Local)
 
 pub def Emitter.link(mut o : Emitter, at : Span, name : str, move to_ : Goal) = o.links.push(Link { at, name = name.clone(), to_ })
-pub def Emitter.unbind(mut o : Emitter, n : u64) = o.scope.truncate(o.scope.len() - n)
 
 --- Takes the names bound since `mark` out of scope, to put back with `rebind`.
 pub def Emitter.unbind_since(mut o : Emitter, mark : u64) -> Vec Bound =
@@ -248,8 +242,6 @@ pub def Emitter.unbind_since(mut o : Emitter, mark : u64) -> Vec Bound =
 pub def Emitter.rebind(mut o : Emitter, move names : Vec Bound) =
   for b in move names
     o.scope.push(b)
-
-pub def escape_name(name : str) -> str = escaped(name)
 
 --- Which entry of the scope `name` is now.
 def Emitter.nearest(o : Emitter, name : str) -> Option u64 =
@@ -315,15 +307,11 @@ pub def Emitter.type_path(o : Emitter, path : str) -> str =
   let dot = path.find(".") ?? path.len()
   let head = path[0..dot].clone()
   let rest = path[dot..path.len()].clone()
-  let full = case o.alias.get_cloned(head) of
-    .Some(p) -> p
-    .None    -> head.clone()
+  let full = o.alias.get_cloned(head) ?? head
   "${escaped_path(full)}${escaped_tail(rest)}"
 
 def escaped_tail(rest : str) -> str =
   if rest.is_empty() then "" else ".${escaped_path(rest[1..rest.len()].clone())}"
-
-def Emitter.leave(mut o : Emitter) = o.frames.truncate(o.frames.len() - 1)
 
 -- ---------- Types ----------
 
@@ -342,16 +330,12 @@ pub def Emitter.ty(mut o : Emitter, a : Ast, id : TypeId) =
         o.put(o.type_path(name))
       if args.len() > 0 then
         o.put("<")
-        for i in 0..args.len()
-          if i > 0 then o.put(", ")
-          o.ty(a, args[i])
+        o.types(a, args)
         o.put(">")
     .Unit -> o.put("()")
     .Tuple { items } ->
       o.put("(")
-      for i in 0..items.len()
-        if i > 0 then o.put(", ")
-        o.ty(a, items[i])
+      o.types(a, items)
       o.put(")")
     .Slice { elem } ->
       o.put("[")
@@ -423,7 +407,7 @@ pub def Emitter.pat(mut o : Emitter, a : Ast, id : PatId) =
       for i in 0..alts.len()
         if i > 0 then o.put(" | ")
         o.pat(a, alts[i])
-    .Variant { path, items } if items.len() == 1 and o.newtype_path(path) is .Some(_) ->
+    .Variant { path, items } if items.len() == 1 and o.is_newtype(path) ->
       o.put("${o.type_path(path)} { raw: ")
       o.pat(a, items[0])
       o.put(" }")
@@ -505,7 +489,7 @@ def Emitter.head_of(mut o : Emitter, a : Ast, id : ExprId) =
 
 --- Whether `id` names a newtype.
 def Emitter.wraps(o : Emitter, a : Ast, id : ExprId) -> bool =
-  o.helper_at(a, id) is .None and o.newtype_path(dotted(a, id)) is .Some(_)
+  o.helper_at(a, id) is .None and o.is_newtype(dotted(a, id))
 
 --- The function that wraps the newtype `id`: it is a record, so Blood has none of that name.
 def Emitter.wrapper(mut o : Emitter, a : Ast, id : ExprId) =
@@ -546,9 +530,28 @@ pub def Emitter.header(mut o : Emitter, a : Ast, id : ExprId) =
     o.put(")")
     o.mark(lo, a.exprs[id.raw].span)
 
---- One end of a loop's range, which is in its header too.
-def Emitter.bound(mut o : Emitter, a : Ast, id : ExprId) =
-  if is_term(a, id) then o.header(a, id) else o.operand(a, id)
+--- One end of a loop's range.
+def Emitter.range_end(mut o : Emitter, a : Ast, id : ExprId, before_brace : bool) =
+  if before_brace and is_term(a, id) then o.header(a, id) else o.operand(a, id)
+
+--- `for pat[: ty] in [access]start[..[=]end]`, leaving `pat`'s names in scope.
+def Emitter.range(mut o : Emitter, a : Ast, over : Range, mark : u64, before_brace : bool) =
+  let Range { pat, ty, access, start, end, inclusive } = over
+  if access is .Mut then o.touch(a, start)
+  o.put("for ")
+  o.pat(a, pat)
+  let bound = o.unbind_since(mark)
+  if ty is .Some(t) then
+    o.put(": ")
+    o.ty(a, t)
+  o.put(" in ${access_word(access)}")
+  case end of
+    .Some(x) ->
+      o.range_end(a, start, before_brace)
+      o.put(if inclusive then "..=" else "..")
+      o.range_end(a, x, before_brace)
+    .None -> if before_brace then o.header(a, start) else o.expr(a, start)
+  o.rebind(move bound)
 
 --- Calls the thing `id` names: a helper, with the parameters it reads; a newtype, which is a record
 --- in Blood; or anything else.
@@ -561,7 +564,7 @@ def Emitter.call(mut o : Emitter, a : Ast, id : ExprId, first : Option Arg, args
     o.call_helper(a, k, span, first, args)
     return
   let path = dotted(a, id)
-  if o.newtype_path(path) is .None then
+  if not o.is_newtype(path) then
     o.used_at(a, id)
     o.args(a, [], first, args)
     return
@@ -585,7 +588,7 @@ def Emitter.call(mut o : Emitter, a : Ast, id : ExprId, first : Option Arg, args
 def Emitter.refuses_types(mut o : Emitter, a : Ast, id : ExprId) -> bool =
   let .Applied { base, .. } = a.exprs[id.raw].kind else return false
   let path = dotted(a, base)
-  if o.helper_at(a, base) is .None and o.newtype_path(path) is .None then return false
+  if o.helper_at(a, base) is .None and not o.is_newtype(path) then return false
   o.errors.push(bad(a.exprs[id.raw].span, "`$path` can't be given its types with `@`", "leave them out, or write the type where its result is bound"))
   true
 
@@ -606,15 +609,14 @@ def Emitter.touch(mut o : Emitter, a : Ast, id : ExprId) =
     _ -> ()
 
 --- Whether `path` names a newtype of this package.
-def Emitter.newtype_path(o : Emitter, path : str) -> Option str =
+def Emitter.is_newtype(o : Emitter, path : str) -> bool =
   let dot = path.find(".") ?? path.len()
   let head = path[0..dot].clone()
-  if path.is_empty() or dot == 0 or o.lookup(head) is .Some(_) then return .None
+  if path.is_empty() or dot == 0 or o.lookup(head) is .Some(_) then return false
   let full = case o.alias.get_view(head) of
     .Some(p) -> "$p${path[dot..path.len()]}"
     .None    -> "${o.home}.$path"
-  if o.names.newtypes.contains(full) then return .Some(full)
-  if o.names.newtypes.contains(path) then .Some(path.clone()) else .None
+  o.names.newtypes.contains(full) or o.names.newtypes.contains(path)
 
 --- `a.b.C` as written, or "" when `id` is anything but names joined by dots.
 pub def dotted(a : Ast, id : ExprId) -> str =
@@ -639,7 +641,9 @@ pub def Emitter.args(mut o : Emitter, a : Ast, before : Vec str, first : Option 
     some = true
   -- After an argument with a name, Blood only takes a lambda behind the brackets.
   let named = args.any(\x -> a.exprs[x.value.raw].kind is .Labelled { .. })
-  let behind = named and o.as_lambda(a, args[args.len() - 1].value)
+  let last = if named then args[args.len() - 1].value else ExprId { raw = 0 }
+  let behind =
+    named and (a.exprs[last.raw].kind is .Lambda { .. } or o.helper_at(a, last) is .Some(_) or o.wraps(a, last))
   for i in 0..args.len()
     if behind and i + 1 == args.len() then break
     if some then o.put(", ")
@@ -649,10 +653,6 @@ pub def Emitter.args(mut o : Emitter, a : Ast, before : Vec str, first : Option 
   if behind then
     o.put(" ")
     o.arg(a, args[args.len() - 1])
-
---- Whether `id` is a lambda once it is Blood: one as written, a helper or a newtype.
-def Emitter.as_lambda(o : Emitter, a : Ast, id : ExprId) -> bool =
-  a.exprs[id.raw].kind is .Lambda { .. } or o.helper_at(a, id) is .Some(_) or o.wraps(a, id)
 
 --- A helper or newtype handed over by name becomes a lambda: neither is a function Blood knows.
 def Emitter.arg(mut o : Emitter, a : Ast, x : Arg) =
@@ -726,18 +726,11 @@ pub def Emitter.expr(mut o : Emitter, a : Ast, id : ExprId) =
       if bare then o.put(")")
       o.put("]")
     .Construct { head, fields, rest } -> o.construct(a, head, fields, rest)
-    .List { items } ->
-      o.put("[")
-      for i in 0..items.len()
-        if i > 0 then o.put(", ")
-        o.expr(a, items[i])
-      o.put("]")
-    .Tuple { items } ->
-      o.put("(")
-      for i in 0..items.len()
-        if i > 0 then o.put(", ")
-        o.expr(a, items[i])
-      o.put(")")
+    .List { items } | .Tuple { items } ->
+      let list = e.kind is .List { .. }
+      o.put(if list then "[" else "(")
+      o.exprs(a, items)
+      o.put(if list then "]" else ")")
     .Each { source, keep } -> o.each(a, source, keep)
     .Applied { base, types } ->
       -- Where nothing follows it, Blood takes the `<` of `Option.None<u64>` for a comparison.
@@ -764,7 +757,9 @@ pub def Emitter.expr(mut o : Emitter, a : Ast, id : ExprId) =
     .Default { value, fallback } ->
       o.operand(a, value)
       o.put(" ?? ")
-      o.fallback(a, fallback)
+      if a.exprs[fallback.raw].kind is (.Return { .. } | .Fail { .. } | .Break { .. } | .Continue { .. } | .Default { .. } | .Block { .. }) then
+        o.expr(a, fallback)
+      else o.operand(a, fallback)
     .Pipe { value, into } -> o.pipe(a, value, into)
     .Is { value, pat }    -> o.is_(a, value, pat)
     .Propagate { operand } ->
@@ -774,22 +769,12 @@ pub def Emitter.expr(mut o : Emitter, a : Ast, id : ExprId) =
       o.put("move ")
       o.operand(a, operand)
     .Lambda { params, ret, body } -> o.lambda(a, params, ret, body)
-    .If { cond, then_, else_ } ->
-      let mark = o.scope.len()
-      o.put("if ")
-      o.header(a, cond)
-      o.put(" ")
-      o.braces(a, then_)
-      o.scope.truncate(mark)
-      if else_ is .Some(x) then
-        o.put(" else ")
-        if a.exprs[x.raw].kind is .If { .. } then o.expr(a, x) else o.braces(a, x)
-      o.scope.truncate(mark)
+    .If { cond, then_, else_ }    -> o.if_expr(a, cond, then_, else_, .None)
     .Case { subject, arms } ->
       o.put("match ")
       o.header(a, subject)
       o.put(" ")
-      o.arms(a, arms)
+      o.arms(a, arms, .None)
     .Block { .. } -> o.braces(a, id)
     .Let { asserted, pat, ty, value, otherwise } ->
       -- The value can't see the names it is bound to, so they go in scope after it.
@@ -813,27 +798,10 @@ pub def Emitter.expr(mut o : Emitter, a : Ast, id : ExprId) =
       o.put(" $op ")
       o.expr(a, value)
     .For { over, body, otherwise } ->
-      let Range { pat, ty, access, start, end, inclusive } = over
       let mark = o.scope.len()
-      if access is .Mut then o.touch(a, start)
-      o.put("for ")
-      o.pat(a, pat)
-      let bound = o.unbind_since(mark)
-      if ty is .Some(t) then
-        o.put(": ")
-        o.ty(a, t)
-      o.put(" in ${access_word(access)}")
-      case end of
-        .Some(x) ->
-          o.bound(a, start)
-          o.put(if inclusive then "..=" else "..")
-          o.bound(a, x)
-        .None -> o.header(a, start)
-      o.rebind(move bound)
+      o.range(a, over, mark, true)
       o.put(" ")
-      o.frames.push(.Steps)
-      o.braces(a, body)
-      o.leave()
+      o.braces_in(a, body, .Steps)
       o.scope.truncate(mark)
       if otherwise is .Some(x) then
         o.put(" else ")
@@ -843,36 +811,22 @@ pub def Emitter.expr(mut o : Emitter, a : Ast, id : ExprId) =
       o.put("while ")
       o.header(a, cond)
       o.put(" ")
-      o.frames.push(.Steps)
-      o.braces(a, body)
-      o.leave()
+      o.braces_in(a, body, .Steps)
       o.scope.truncate(mark)
-    .Loop { name, state, body } -> o.named_loop(a, name, state, body)
-    .Cycle { state, body } ->
-      let mark = o.scope.len()
-      o.put("loop ")
-      o.loop_state(a, state)
-      for s in state
-        o.bind(s.name.text, s.name.span)
-      o.frames.push(.Steps)
-      o.braces(a, body)
-      o.leave()
-      o.scope.truncate(mark)
+    .Loop { name, state, body } -> o.loop_(a, .Some(name.clone()), state, body)
+    .Cycle { state, body }      -> o.loop_(a, .None, state, body)
     .Break { .. } | .Continue { .. } ->
       let word = if e.kind is .Break { .. } then "break" else "continue"
-      if o.frames.len() == 0 or o.frames[o.frames.len() - 1] != .Steps then
-        let named = o.frames.len() > 0 and o.frames[o.frames.len() - 1] == .Named
+      if o.frame != .Steps then
         o.errors.push(bad(e.span, "`$word` only works inside `for`, `while` and `loop`",
-          if named then "a named loop ends when its last step is a value" else ""))
+          if o.frame == .Named then "a named loop ends when its last step is a value" else ""))
       o.put(word)
       if e.kind is .Break { value = .Some(x) } then
         o.put(" ")
         o.expr(a, x)
       if e.kind is .Continue { args } and not args.is_empty() then
         o.put("(")
-        for i in 0..args.len()
-          if i > 0 then o.put(", ")
-          o.expr(a, args[i])
+        o.exprs(a, args)
         o.put(")")
     .Repeat { value, len } ->
       o.put("[")
@@ -897,28 +851,26 @@ pub def Emitter.expr(mut o : Emitter, a : Ast, id : ExprId) =
       o.expr(a, action)
     .Provide { layers, body } ->
       o.put("provide { ")
-      for i in 0..layers.len()
-        if i > 0 then o.put(", ")
-        o.expr(a, layers[i])
+      o.exprs(a, layers)
       o.put(" } ")
       o.braces(a, body)
     .TryCatch { body, arms } ->
       o.put("try ")
       o.braces(a, body)
       o.put(" catch ")
-      o.arms(a, arms)
+      o.arms(a, arms, .None)
     .TryResult { operand } ->
       o.put("try ")
       o.expr(a, operand)
     .Together { word, branches } ->
       o.put("$word {")
       o.depth += 1
-      o.frames.push(.Tasks)
+      let outer = std.mem.replace(mut o.frame, .Plain)
       for i in 0..branches.len()
         o.line()
         o.expr(a, branches[i])
         if i + 1 < branches.len() then o.put(",")
-      o.leave()
+      o.frame = outer
       o.depth -= 1
       o.line()
       o.put("}")
@@ -929,15 +881,15 @@ pub def Emitter.expr(mut o : Emitter, a : Ast, id : ExprId) =
         o.expr(a, x)
         o.put(")")
       o.put(" ")
-      o.tasks(a, body)
+      o.braces_in(a, body, .Plain)
     .Fork { body } ->
       o.put("fork ")
-      o.tasks(a, body)
+      o.braces_in(a, body, .Plain)
     .WithTimeout { limit, body } ->
       o.put("with_timeout(")
       o.expr(a, limit)
       o.put(") ")
-      o.tasks(a, body)
+      o.braces_in(a, body, .Plain)
     .Rethrow -> o.put("?")
     .Tagged { tag, text } ->
       o.operand(a, tag)
@@ -953,10 +905,10 @@ pub def Emitter.expr(mut o : Emitter, a : Ast, id : ExprId) =
       let outer = std.mem.replace(mut o.in_quote, true)
       -- The code in it runs somewhere else, so it sees nothing of the code round it.
       let around = std.mem.replace(mut o.host, std.mem.take(mut o.scope))
-      o.frames.push(.Steps)
+      let frame = std.mem.replace(mut o.frame, .Steps)
       -- `{ ..$$steps }` on one line would be a record.
       o.body(a, body, .None, a.exprs[body.raw].kind is .Splices { .. })
-      o.leave()
+      o.frame = frame
       o.scope = std.mem.replace(mut o.host, around)
       o.in_quote = outer
     .Splice { value } -> o.splice(a, value, false)
@@ -985,29 +937,20 @@ def Emitter.splice(mut o : Emitter, a : Ast, value : ExprId, bracketed : bool) =
   if outer then o.host = std.mem.replace(mut o.scope, move quoted)
   o.in_quote = outer
 
+def Emitter.exprs(mut o : Emitter, a : Ast, ids : Vec ExprId) =
+  for i in 0..ids.len()
+    if i > 0 then o.put(", ")
+    o.expr(a, ids[i])
+
 --- `[ item for pat in source if keep ]`. The item comes first in the text, but sees what `pat` binds, so
 --- the rest is written first and moved behind it.
 def Emitter.each(mut o : Emitter, a : Ast, source : ExprId, keep : Option ExprId) =
   let .For { over, body, .. } = a.exprs[source.raw].kind else return
-  let Range { pat, ty, access, start, end, inclusive } = over
   let mark = o.scope.len()
-  if access is .Mut then o.touch(a, start)
   o.put("[ ")
   let (text, segs) = (o.text.len(), o.segs.len())
-  o.put(" for ")
-  o.pat(a, pat)
-  let bound = o.unbind_since(mark)
-  if ty is .Some(t) then
-    o.put(": ")
-    o.ty(a, t)
-  o.put(" in ${access_word(access)}")
-  case end of
-    .Some(x) ->
-      o.operand(a, start)
-      o.put(if inclusive then "..=" else "..")
-      o.operand(a, x)
-    .None -> o.expr(a, start)
-  o.rebind(move bound)
+  o.put(" ")
+  o.range(a, over, mark, false)
   if keep is .Some(x) then
     o.put(" if ")
     o.expr(a, x)
@@ -1015,9 +958,9 @@ def Emitter.each(mut o : Emitter, a : Ast, source : ExprId, keep : Option ExprId
   let marks = [Seg { lo = g.lo - text, hi = g.hi - text, src = g.src } for g in o.segs[segs..o.segs.len()]]
   o.text = o.text[0..text].clone()
   o.segs.truncate(segs)
-  o.frames.push(.Lambda)
+  let frame = std.mem.replace(mut o.frame, .Plain)
   o.expr(a, body)
-  o.leave()
+  o.frame = frame
   let at = o.text.len()
   o.put(rest)
   for g in marks
@@ -1074,7 +1017,7 @@ def Emitter.always_fits(o : Emitter, a : Ast, id : PatId) -> bool =
   if o.newtype_inside(a, id) is .Some(sub) then return o.always_fits(a, sub)
   case a.pats[id.raw].kind of
     .Wild -> true
-    .Name { .. } -> not names_constant(a.pats[id.raw].kind)
+    .Name { name } -> not starts_upper(name)
     .Tuple { items } -> items.all(\x -> o.always_fits(a, x))
     _ -> false
 
@@ -1094,22 +1037,13 @@ def is_place(a : Ast, id : ExprId) -> bool =
 --- What `OrderId(..)` holds, when `id` is such a pattern.
 def Emitter.newtype_inside(o : Emitter, a : Ast, id : PatId) -> Option PatId =
   case a.pats[id.raw].kind of
-    .Variant { path, items } if items.len() == 1 and o.newtype_path(path) is .Some(_) -> .Some(items[0])
+    .Variant { path, items } if items.len() == 1 and o.is_newtype(path) -> .Some(items[0])
     _ -> .None
 
-def names_constant(k : PatKind) -> bool = k is .Name { name } and starts_upper(name)
-
---- The body of a task, which a `break` can't leave.
-def Emitter.tasks(mut o : Emitter, a : Ast, body : ExprId) =
-  o.frames.push(.Tasks)
+def Emitter.braces_in(mut o : Emitter, a : Ast, body : ExprId, frame : Frame) =
+  let outer = std.mem.replace(mut o.frame, frame)
   o.braces(a, body)
-  o.leave()
-
---- The right of `??`: leaving early needs no brackets, and Blood reads it better without.
-def Emitter.fallback(mut o : Emitter, a : Ast, id : ExprId) =
-  if a.exprs[id.raw].kind is (.Return { .. } | .Fail { .. } | .Break { .. } | .Continue { .. } | .Default { .. } | .Block { .. }) then
-    o.expr(a, id)
-  else o.operand(a, id)
+  o.frame = outer
 
 def Emitter.string(mut o : Emitter, a : Ast, parts : Vec StrPart, block : bool) =
   let edge = if block then "\"\"\"" else "\""
@@ -1182,7 +1116,7 @@ def Emitter.lambda(mut o : Emitter, a : Ast, params : Vec LambdaParam, ret : Opt
     o.put(") -> ")
     o.ty(a, t)
   o.put(if params.len() > 0 or ret is .Some(_) then " =>" else "=>")
-  o.frames.push(.Lambda)
+  let frame = std.mem.replace(mut o.frame, .Plain)
   if a.exprs[body.raw].kind is .Block { stmts } then
     o.depth += 1
     o.stmts(a, stmts, .None)
@@ -1193,7 +1127,7 @@ def Emitter.lambda(mut o : Emitter, a : Ast, params : Vec LambdaParam, ret : Opt
     o.put(" ")
     o.expr(a, body)
     o.put(" }")
-  o.leave()
+  o.frame = frame
   o.scope.truncate(mark)
 
 --- `{ .. }` round a body: one line for a single step, else one line each.
@@ -1203,19 +1137,11 @@ pub def Emitter.braces(mut o : Emitter, a : Ast, body : ExprId) = o.body(a, body
 pub def Emitter.body(mut o : Emitter, a : Ast, body : ExprId, tail : Option str, tall : bool) =
   let mark = o.scope.len()
   let lo = o.text.len()
-  if a.exprs[body.raw].kind is .Block { stmts } then
+  if tall and tail is .None and a.exprs[body.raw].kind is .Unit then o.put("{}")
+  else if tall or a.exprs[body.raw].kind is .Block { .. } then
     o.put("{")
     o.depth += 1
-    o.stmts(a, stmts, tail)
-    o.depth -= 1
-    o.line()
-    o.put("}")
-  else if tall and tail is .None and a.exprs[body.raw].kind is .Unit then
-    o.put("{}")
-  else if tall then
-    o.put("{")
-    o.depth += 1
-    o.stmts(a, [body], tail)
+    if a.exprs[body.raw].kind is .Block { stmts } then o.stmts(a, stmts, tail) else o.stmts(a, [body], tail)
     o.depth -= 1
     o.line()
     o.put("}")
@@ -1249,9 +1175,22 @@ def Emitter.stmts(mut o : Emitter, a : Ast, stmts : Vec ExprId, tail : Option st
       if b is ('(' | '[' | '.' | '-' | '{' | '$') then o.insert(before, ";")
   o.scope.truncate(mark)
 
-def Emitter.arms(mut o : Emitter, a : Ast, arms : Vec Arm) = o.arms_with(a, arms, .None)
+def Emitter.if_expr(mut o : Emitter, a : Ast, cond, then_ : ExprId, else_ : Option ExprId, tail : Option str) =
+  let mark = o.scope.len()
+  o.put("if ")
+  o.header(a, cond)
+  o.put(" ")
+  o.body(a, then_, tail, false)
+  o.scope.truncate(mark)
+  case else_ of
+    .Some(x) ->
+      o.put(" else ")
+      if a.exprs[x.raw].kind is .If { .. } then o.step(a, x, tail) else o.body(a, x, tail, false)
+    .None if tail is .Some(_) -> o.put(" else { break }")
+    .None -> ()
+  o.scope.truncate(mark)
 
-def Emitter.arms_with(mut o : Emitter, a : Ast, arms : Vec Arm, tail : Option str) =
+def Emitter.arms(mut o : Emitter, a : Ast, arms : Vec Arm, tail : Option str) =
   o.put("{")
   o.depth += 1
   for arm in arms
@@ -1277,10 +1216,11 @@ def Emitter.arms_with(mut o : Emitter, a : Ast, arms : Vec Arm, tail : Option st
   o.line()
   o.put("}")
 
--- ---------- Named loops ----------
+-- ---------- Loops ----------
 
---- `(i: u64 = 0, n = 1) `, or nothing.
-def Emitter.loop_state(mut o : Emitter, a : Ast, state : Vec LoopVar) =
+def Emitter.loop_(mut o : Emitter, a : Ast, name : Option Name, state : Vec LoopVar, body : ExprId) =
+  let mark = o.scope.len()
+  o.put("loop ")
   if state.len() > 0 then
     o.put("(")
     for i in 0..state.len()
@@ -1292,17 +1232,16 @@ def Emitter.loop_state(mut o : Emitter, a : Ast, state : Vec LoopVar) =
       o.put(" = ")
       o.expr(a, state[i].value)
     o.put(") ")
-
-def Emitter.named_loop(mut o : Emitter, a : Ast, name : Name, state : Vec LoopVar, body : ExprId) =
-  let mark = o.scope.len()
-  o.put("loop ")
-  o.loop_state(a, state)
   for s in state
     o.bind(s.name.text, s.name.span)
-  o.bind_as(name.text, name.span, .Loop)
-  o.frames.push(.Named)
-  o.body(a, body, .Some(name.text.clone()), true)
-  o.leave()
+  let tail : Option str = case name of
+    .Some(n) ->
+      o.bind_as(n.text, n.span, .Loop)
+      .Some(n.text.clone())
+    .None -> .None
+  let frame = std.mem.replace(mut o.frame, if tail is .Some(_) then .Named else .Steps)
+  o.body(a, body, tail, tail is .Some(_))
+  o.frame = frame
   o.scope.truncate(mark)
 
 --- `id` as the last step of the loop `name`: calling `name` goes round again, a value ends it.
@@ -1310,31 +1249,18 @@ def Emitter.tail(mut o : Emitter, a : Ast, id : ExprId, name : str) =
   let e = a.exprs[id.raw]
   let lo = o.text.len()
   case e.kind of
-    .If { cond, then_, else_ } ->
-      let mark = o.scope.len()
-      o.put("if ")
-      o.header(a, cond)
-      o.put(" ")
-      o.body(a, then_, .Some(name.clone()), false)
-      o.scope.truncate(mark)
-      o.put(" else ")
-      case else_ of
-        .Some(x) ->
-          if a.exprs[x.raw].kind is .If { .. } then o.tail(a, x, name)
-          else o.body(a, x, .Some(name.clone()), false)
-        .None -> o.put("{ break }")
-      o.scope.truncate(mark)
+    .If { cond, then_, else_ } -> o.if_expr(a, cond, then_, else_, .Some(name.clone()))
     .Case { subject, arms } ->
       o.put("match ")
       o.header(a, subject)
       o.put(" ")
-      o.arms_with(a, arms, .Some(name.clone()))
+      o.arms(a, arms, .Some(name.clone()))
     .Block { .. } -> o.body(a, id, .Some(name.clone()), false)
     .Call { callee, args } if o.calls_loop(a, callee, name) ->
       if o.nearest(name) is .Some(i) then o.link(a.exprs[callee.raw].span, name, .Here(o.scope[i].at))
       o.put("continue")
       if args.len() > 0 then o.args(a, [], .None, args)
-    .Pipe { value, into } if o.pipes_on(a, into, name) ->
+    .Pipe { value, into } if o.calls_loop(a, if a.exprs[into.raw].kind is .Call { callee, .. } then callee else into, name) ->
       let more = if a.exprs[into.raw].kind is .Call { args, .. } then args.clone() else []
       o.put("continue")
       o.args(a, [], .Some(piped_arg(a, value)), more)
@@ -1348,10 +1274,6 @@ def Emitter.tail(mut o : Emitter, a : Ast, id : ExprId, name : str) =
       o.put("break ")
       o.expr(a, id)
   o.mark(lo, e.span)
-
---- Whether `x |> into` goes round the loop `name` again.
-def Emitter.pipes_on(o : Emitter, a : Ast, into : ExprId, name : str) -> bool =
-  o.calls_loop(a, if a.exprs[into.raw].kind is .Call { callee, .. } then callee else into, name)
 
 def Emitter.calls_loop(o : Emitter, a : Ast, callee : ExprId, name : str) -> bool =
   a.exprs[callee.raw].kind is .Name { name = n } and n == name and o.lookup(name) == .Some(.Loop)

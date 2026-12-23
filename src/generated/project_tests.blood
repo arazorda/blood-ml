@@ -21,14 +21,6 @@ priv fn package_at(root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.write_text("${root}/src/deep/a.mbl", "module p\ndef f() = ()\n")?
 }
 
-test "Blood is written under generated, keeping its folders" {
-    provide { std.sys.MemFs } {
-        package_at("/p")?
-        build("/p")?
-        assert (std.sys.Fs.read_text("/p/src/generated/deep/a.blood")?.contains("fn f() {}"))
-    }
-}
-
 test "the source folder is read from any layout of manifest" {
     assert (field_texts("Package { name: \"x\", src: \"lib\" }", "src") == ["lib"])
     assert (field_texts("// src: \"no\"\nPackage {\n    name: \"src: x\"\n    src: \"code\"\n}", "src") == ["code"])

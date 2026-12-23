@@ -3,6 +3,14 @@ namespace blood_ml
 
 priv const WIDTH: u64 = 110
 
+/// Whether we are laying out across lines (`Tall`), trying one line (`Flat`), or had to give up on one line (`Broke`).
+@derive(Copy, Eq)
+pub enum Layout {
+    Tall
+    Flat
+    Broke
+}
+
 pub struct Printer {
     /// The Blood file, which the tree's spans are in.
     priv src: str
@@ -11,9 +19,7 @@ pub struct Printer {
     priv next: u64 = 0
     priv text: str = ""
     priv depth: u64 = 0
-    /// Writing on one line, and whether something turned out not to go there.
-    priv flat: bool = false
-    priv failed: bool = false
+    priv layout: Layout = .Tall
     /// What comes next may be a step although more follows it, as in `if a then x = 1 else ..`.
     priv step_here: bool = false
     /// Right after a line that opens a block, where no blank line goes.
@@ -112,20 +118,28 @@ pub fn Printer.has_note(p: Printer, s: Span) -> bool {
     p.notes.any({ n => n.at > s.lo && n.at < s.hi })
 }
 
+/// Runs `body` one level further in, with no blank line before its first line.
+pub fn Printer.indented(mut p: Printer, body: (mut Printer) -> ()) {
+    p.depth += 1
+    p.opening = true
+    body(mut p)
+    p.depth -= 1
+    p.opening = false
+}
+
 /// Writes `id` on the rest of this line if it goes there, and otherwise nothing.
 priv fn Printer.tries(mut p: Printer, a: Ast, id: ExprId, least: u64, last: bool) -> bool {
-    if p.flat {
+    if p.layout != .Tall {
         p.expr(a, id, least, last)
         return true
     }
     if p.has_note(a.exprs[id.raw].span) { return false }
     let before = p.text.len()
-    p.flat = true
-    p.failed = false
+    p.layout = .Flat
     p.expr(a, id, least, last)
-    p.flat = false
-    if !p.failed && p.width() <= WIDTH { return true }
-    p.failed = false
+    let ok = p.layout == .Flat && p.width() <= WIDTH
+    p.layout = .Tall
+    if ok { return true }
     p.text = p.text[0..before].clone()
     false
 }
@@ -137,30 +151,28 @@ pub fn Printer.step(mut p: Printer, a: Ast, id: ExprId) {
 
 /// The steps of a body, one level further in.
 pub fn Printer.nest(mut p: Printer, a: Ast, id: ExprId) {
-    if p.flat {
-        p.failed = true
+    if p.layout != .Tall {
+        p.layout = .Broke
         return
     }
-    p.depth += 1
-    p.opening = true
-    let e = a.exprs[id.raw]
-    if (e.kind is .Block { stmts }) {
-        for s in stmts {
-            p.begin(a.exprs[s.raw].span.lo)
-            p.step(a, s)
-            p.trailing(a.exprs[s.raw].span.hi)
+    p.indented({ mut p =>
+        let e = a.exprs[id.raw]
+        if (e.kind is .Block { stmts }) {
+            for s in stmts {
+                p.begin(a.exprs[s.raw].span.lo)
+                p.step(a, s)
+                p.trailing(a.exprs[s.raw].span.hi)
+            }
+            p.flush(e.span.hi)
+            if stmts.is_empty() {
+                p.line()
+                p.put("()")
+            }
+        } else {
+            p.begin(e.span.lo)
+            p.step(a, id)
         }
-        p.flush(e.span.hi)
-        if stmts.is_empty() {
-            p.line()
-            p.put("()")
-        }
-    } else {
-        p.begin(e.span.lo)
-        p.step(a, id)
-    }
-    p.depth -= 1
-    p.opening = false
+    })
 }
 
 /// What follows a `=`, `then` or `->`: on this line if it goes there, or starting there if it reads well.
@@ -212,23 +224,21 @@ pub fn Printer.closing(p: Printer, at: u64) -> u64 {
 pub fn Printer.row(mut p: Printer, open: str, close: str, spans: Vec<Span>, hi: u64, one: (mut Printer, u64) -> ()) {
     let n = spans.len()
     p.put(open)
-    if p.flat || n < 2 && !p.has_loose_note(spans, hi) {
+    if p.layout != .Tall || n < 2 && !p.has_loose_note(spans, hi) {
         for i in 0..n {
             if i > 0 { p.put(", ") }
             one(mut p, i)
         }
     } else {
-        p.depth += 1
-        p.opening = true
-        for i in 0..n {
-            p.begin(spans[i].lo)
-            one(mut p, i)
-            if i + 1 < n { p.put(",") }
-            p.trailing(spans[i].hi)
-        }
-        p.flush(hi)
-        p.depth -= 1
-        p.opening = false
+        p.indented({ mut p =>
+            for i in 0..n {
+                p.begin(spans[i].lo)
+                one(mut p, i)
+                if i + 1 < n { p.put(",") }
+                p.trailing(spans[i].hi)
+            }
+            p.flush(hi)
+        })
         p.line()
     }
     p.put(close)
@@ -238,35 +248,28 @@ priv fn spans_of(a: Ast, ids: Vec<ExprId>) -> Vec<Span> {
     [ a.exprs[x.raw].span for x in ids ]
 }
 
+priv fn op_word(op: str) -> view str from { op } {
+    match op {
+        "&&" => "and",
+        "||" => "or",
+        _ => op,
+    }
+}
+
 /// How tightly `id` holds together, as blood-ml reads it. 0 is for what takes everything after it.
 priv fn tight(a: Ast, id: ExprId) -> u64 {
     match a.exprs[id.raw].kind {
         .Default { .. } => 1,
         .Unary { op, .. } if op == "!" => 4,
         .Unary { .. } | .Move { .. } => 13,
-        .Binary { op, .. } => ml_power(op),
+        .Binary { op, .. } => power(op_word(op)),
         .Is { .. } => 5,
-        .Quote { .. } => 0,
         .Call { callee, args } => if gives_unit(a, callee, args) { 14 } else { 16 },
         .Applied { .. } => 14,
-        .If { .. } | .Case { .. } | .Lambda { .. } | .Return { .. } | .Fail { .. } | .TryCatch { .. } | .TryResult { .. } => 0,
+        .If { .. } | .Case { .. } | .Lambda { .. } | .Return { .. } | .Fail { .. } | .TryCatch { .. } | .TryResult { .. } | .Quote { .. } => 0,
         .Block { .. } | .Let { .. } | .Assign { .. } | .For { .. } | .While { .. } | .Assert { .. } | .Defer { .. } => 0,
-        .Provide { .. } | .Together { .. } | .Scope { .. } | .Fork { .. } | .WithTimeout { .. } | .Loop { .. } | .Cycle { .. } | .Break { .. } | .Labelled { .. } => 0,
+        .Provide { .. } | .Together { .. } | .Scope { .. } | .Fork { .. } | .WithTimeout { .. } | .Cycle { .. } | .Break { .. } | .Labelled { .. } => 0,
         _ => 16,
-    }
-}
-
-priv fn ml_power(op: str) -> u64 {
-    match op {
-        "||" => 2,
-        "&&" => 3,
-        "|" => 7,
-        "^" => 8,
-        "&" => 9,
-        "<<" | ">>" => 10,
-        "+" | "-" => 11,
-        "*" | "/" | "%" => 12,
-        _ => 5,
     }
 }
 
@@ -279,7 +282,7 @@ priv fn gives_unit(a: Ast, callee: ExprId, args: Vec<Arg>) -> bool {
 /// comes after it in this step.
 pub fn Printer.expr(mut p: Printer, a: Ast, id: ExprId, least: u64, last: bool) {
     let here = p.step_here
-    if !p.flat && p.tries(a, id, least, last) { return }
+    if p.layout == .Tall && p.tries(a, id, least, last) { return }
     p.step_here = here
     if tight(a, id) < least {
         p.put("(")
@@ -391,7 +394,7 @@ pub fn Printer.expr(mut p: Printer, a: Ast, id: ExprId, least: u64, last: bool) 
         }
         .Construct { head, fields, rest } => p.construct(a, head, fields, rest, e.span.hi),
         .List { items } => {
-            if (!p.flat && !p.has_note(e.span) && items.r#all({ x => a.exprs[x.raw].kind is .Lit { .. } | .Str { .. } | .Variant { .. } | .Name { .. } })) { p.filled(a, items) } else { p.row("[", "]", spans_of(a, items), e.span.hi, { mut p, i => p.expr(a, items[i], 0, false) }) }
+            if (p.layout == .Tall && !p.has_note(e.span) && items.r#all({ x => a.exprs[x.raw].kind is .Lit { .. } | .Str { .. } | .Variant { .. } | .Name { .. } })) { p.filled(a, items) } else { p.row("[", "]", spans_of(a, items), e.span.hi, { mut p, i => p.expr(a, items[i], 0, false) }) }
         }
         .Each { source, keep } => p.each(a, source, keep),
         .Tuple { items } => p.row("(", ")", spans_of(a, items), e.span.hi, { mut p, i => p.expr(a, items[i], 0, false) }),
@@ -500,7 +503,7 @@ pub fn Printer.expr(mut p: Printer, a: Ast, id: ExprId, least: u64, last: bool) 
             p.nest(a, body)
         }
         .TryCatch { body, arms } => {
-            if p.flat { p.failed = true }
+            if p.layout != .Tall { p.layout = .Broke }
             p.put("try")
             p.body(a, body, false)
             p.line()
@@ -517,15 +520,14 @@ pub fn Printer.expr(mut p: Printer, a: Ast, id: ExprId, least: u64, last: bool) 
             p.expr(a, operand, 2, last)
         }
         .Together { word, branches } => {
-            if p.flat { p.failed = true }
+            if p.layout != .Tall { p.layout = .Broke }
             p.put(word)
-            p.depth += 1
-            p.opening = true
-            for x in branches {
-                p.begin(a.exprs[x.raw].span.lo)
-                p.step(a, x)
-            }
-            p.depth -= 1
+            p.indented({ mut p =>
+                for x in branches {
+                    p.begin(a.exprs[x.raw].span.lo)
+                    p.step(a, x)
+                }
+            })
         }
         .Scope { limit, body } => {
             p.put("scope")
@@ -565,10 +567,6 @@ priv fn Printer.splice(mut p: Printer, a: Ast, value: ExprId) {
     p.put(")")
 }
 
-priv fn Printer.refuse(mut p: Printer, span: Span, what: str, help: str) {
-    p.errors.push(bad(span, "blood-ml has no way to write ${what}", help))
-}
-
 /// What `full` is called with the imports: `Fs.exists` for `std.sys.Fs.exists`.
 pub fn Printer.short(p: Printer, full: str) -> str {
     for (path, name) in p.shorts {
@@ -580,8 +578,7 @@ pub fn Printer.short(p: Printer, full: str) -> str {
 
 priv fn Printer.string(mut p: Printer, a: Ast, parts: Vec<StrPart>, block: bool, span: Span) {
     let edge = if block { "\"\"\"" } else { "\"" }
-    let flat = std.mem.replace(mut p.flat, true)
-    let failed = std.mem.replace(mut p.failed, false)
+    let outer = std.mem.replace(mut p.layout, .Flat)
     p.put(edge)
     for part in parts {
         match part {
@@ -595,14 +592,15 @@ priv fn Printer.string(mut p: Printer, a: Ast, parts: Vec<StrPart>, block: bool,
         }
     }
     p.put(edge)
-    if p.failed { p.refuse(span, "a string with a whole block in it", "name that value with `let` first") }
-    p.flat = flat
-    p.failed = failed
+    if p.layout == .Broke {
+        p.errors.push(bad(span, "blood-ml has no way to write a string with a whole block in it", "name that value with `let` first"))
+    }
+    p.layout = outer
 }
 
 priv fn Printer.call(mut p: Printer, a: Ast, id: ExprId, callee: ExprId, args: Vec<Arg>, last: bool) {
     p.expr(a, callee, if (a.exprs[callee.raw].kind is .Applied { .. }) { 14 } else { 15 }, false)
-    if gives_unit(a, callee, args) && (p.flat || !p.has_loose_note([a.exprs[args[0].value.raw].span], a.exprs[id.raw].span.hi)) {
+    if gives_unit(a, callee, args) && (p.layout != .Tall || !p.has_loose_note([a.exprs[args[0].value.raw].span], a.exprs[id.raw].span.hi)) {
         p.put(" ()")
         return
     }
@@ -619,7 +617,7 @@ priv fn Printer.call(mut p: Printer, a: Ast, id: ExprId, callee: ExprId, args: V
 
 priv fn Printer.arguments(mut p: Printer, a: Ast, args: Vec<Arg>, n: u64, hi: u64) {
     let spans = [ a.exprs[args[i].value.raw].span for i in 0..n ]
-    if !p.flat && p.has_loose_note(spans, hi) {
+    if p.layout == .Tall && p.has_loose_note(spans, hi) {
         p.row("(", ")", spans, hi, { mut p, i =>
             p.put(access_word(args[i].access))
             p.expr(a, args[i].value, 0, false)
@@ -633,10 +631,7 @@ priv fn Printer.arguments(mut p: Printer, a: Ast, args: Vec<Arg>, n: u64, hi: u6
         let before = p.text.len()
         if i > 0 { p.put(" ") }
         p.put(access_word(args[i].access))
-        if p.flat || p.tries(a, args[i].value, 0, false) {
-            if p.flat { p.expr(a, args[i].value, 0, false) }
-            continue
-        }
+        if p.tries(a, args[i].value, 0, false) { continue }
         if (i > 0 && !hangs(a, args[i].value) && !(a.exprs[args[i].value.raw].kind is .Lambda { .. })) {
             p.text = p.text[0..before].clone()
             p.line()
@@ -661,7 +656,7 @@ priv fn Printer.construct(mut p: Printer, a: Ast, head: ExprId, fields: Vec<Fiel
     if rest is .Some(r) { spans.push(a.exprs[r.raw].span) }
     let n = spans.len()
     let gap = if ((a.exprs[head.raw].kind is .Variant { name }) && name.is_empty()) { "" } else { " " }
-    let tall = !p.flat && (n > 1 || p.has_loose_note(spans, hi))
+    let tall = p.layout == .Tall && (n > 1 || p.has_loose_note(spans, hi))
     if n == 0 && !tall {
         p.put("${gap}{}")
         return
@@ -711,12 +706,13 @@ priv fn Printer.filled(mut p: Printer, a: Ast, items: Vec<ExprId>) {
 priv fn Printer.each(mut p: Printer, a: Ast, source: ExprId, keep: Option<ExprId>) {
     let .For { over, body, .. } = a.exprs[source.raw].kind else { return }
     p.put("[")
-    let long = !p.flat && tight(a, body) == 0 && !p.tries(a, body, 0, false)
-    if long {
-        p.put("(")
-        p.expr(a, body, 0, true)
-        p.put(")")
-    } else if p.flat { p.expr(a, body, 0, false) } else if tight(a, body) > 0 { p.expr(a, body, 0, false) }
+    if p.layout == .Tall && tight(a, body) == 0 {
+        if !p.tries(a, body, 0, false) {
+            p.put("(")
+            p.expr(a, body, 0, true)
+            p.put(")")
+        }
+    } else { p.expr(a, body, 0, false) }
     p.put(" for ")
     p.source(a, over)
     if keep is .Some(x) {
@@ -751,29 +747,24 @@ priv fn starts_with_number(a: Ast, id: ExprId) -> bool {
 }
 
 priv fn Printer.binary(mut p: Printer, a: Ast, op: str, lhs: ExprId, rhs: ExprId, last: bool) {
-    let power = ml_power(op)
-    let bits = power > 6 && power < 11
-    let word = match op {
-        "&&" => "and",
-        "||" => "or",
-        _ => op,
-    }
-    let mixed = power == 12 && (a.exprs[lhs.raw].kind is .Binary { op: inner, .. }) && ml_power(inner) == 12 && (op != "*" || inner != "*")
-    p.expr(a, lhs, if bits || mixed { 13 } else if power == 5 { 6 } else { power }, false)
+    let word = op_word(op)
+    let bind = power(word)
+    let bits = bind > 6 && bind < 11
+    let mixed = bind == 12 && (a.exprs[lhs.raw].kind is .Binary { op: inner, .. }) && power(op_word(inner)) == 12 && (op != "*" || inner != "*")
+    p.expr(a, lhs, if bits || mixed { 13 } else if bind == 5 { 6 } else { bind }, false)
     let (above, below) = (a.exprs[lhs.raw].span.hi, a.exprs[rhs.raw].span.lo)
     let noted = p.next < p.notes.len() && p.notes[p.next].at >= above && p.notes[p.next].at < below
-    if p.flat || !noted && !(op is "&&" | "||") { p.put(" ${word} ") } else {
+    if p.layout != .Tall || !noted && !(op is "&&" | "||") { p.put(" ${word} ") } else {
         if noted && !p.src[above..p.notes[p.next].at].contains("\n") {
             p.put(" ")
             p.put_note()
         }
-        p.depth += 1
-        p.opening = true
-        p.begin(a.exprs[rhs.raw].span.lo)
-        p.put("${word} ")
-        p.depth -= 1
+        p.indented({ mut p =>
+            p.begin(a.exprs[rhs.raw].span.lo)
+            p.put("${word} ")
+        })
     }
-    p.expr(a, rhs, if bits { 13 } else { power + 1 }, last)
+    p.expr(a, rhs, if bits { 13 } else { bind + 1 }, last)
 }
 
 priv fn Printer.lambda(mut p: Printer, a: Ast, params: Vec<LambdaParam>, ret: Option<TypeId>, body: ExprId, last: bool) {
@@ -803,9 +794,9 @@ priv fn Printer.if_(mut p: Printer, a: Ast, cond: ExprId, then_: ExprId, else_: 
     p.put(" then")
     if (else_ is .Some(_)) && ends_open(a, then_) { p.nest(a, then_) } else { p.body(a, then_, (else_ is .None) && last) }
     let .Some(x) = else_ else { return }
-    if p.flat { p.put(" ") } else { p.line() }
+    if p.layout != .Tall { p.put(" ") } else { p.line() }
     p.put("else")
-    if ((a.exprs[x.raw].kind is .If { cond: c, then_: t, else_: e }) && !p.flat) {
+    if ((a.exprs[x.raw].kind is .If { cond: c, then_: t, else_: e }) && p.layout == .Tall) {
         p.put(" ")
         p.if_(a, c, t, e, last)
     } else { p.body(a, x, last) }
@@ -822,27 +813,25 @@ priv fn ends_open(a: Ast, id: ExprId) -> bool {
 
 /// The cases, which end at `hi` in the Blood.
 priv fn Printer.arms(mut p: Printer, a: Ast, arms: Vec<Arm>, hi: u64) {
-    if p.flat {
-        p.failed = true
+    if p.layout != .Tall {
+        p.layout = .Broke
         return
     }
-    p.depth += 1
-    p.opening = true
-    for arm in arms {
-        p.begin(a.pats[arm.pat.raw].span.lo)
-        p.pat(a, arm.pat)
-        if (a.pats[arm.pat.raw].kind is .Splices { .. }) { continue }
-        if arm.guard is .Some(g) {
-            p.put(" if ")
-            p.expr(a, g, 0, false)
+    p.indented({ mut p =>
+        for arm in arms {
+            p.begin(a.pats[arm.pat.raw].span.lo)
+            p.pat(a, arm.pat)
+            if (a.pats[arm.pat.raw].kind is .Splices { .. }) { continue }
+            if arm.guard is .Some(g) {
+                p.put(" if ")
+                p.expr(a, g, 0, false)
+            }
+            p.put(" ->")
+            p.body(a, arm.body, true)
+            p.trailing(a.exprs[arm.body.raw].span.hi)
         }
-        p.put(" ->")
-        p.body(a, arm.body, true)
-        p.trailing(a.exprs[arm.body.raw].span.hi)
-    }
-    p.flush(hi)
-    p.depth -= 1
-    p.opening = false
+        p.flush(hi)
+    })
 }
 
 /// `@inline @overflow(wrap) `, with a space after each.

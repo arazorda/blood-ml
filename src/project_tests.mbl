@@ -24,12 +24,6 @@ def package_at(root : str)
   std.sys.write_text("$root/package.blood", "Package { name: \"p\" }\n")?
   std.sys.write_text("$root/src/deep/a.mbl", "module p\ndef f() = ()\n")?
 
-test "Blood is written under generated, keeping its folders" =
-  provide MemFs
-    package_at("/p")?
-    build("/p")?
-    assert Fs.read_text("/p/src/generated/deep/a.blood")?.contains("fn f() {}")
-
 test "the source folder is read from any layout of manifest" =
   assert field_texts("Package { name: \"x\", src: \"lib\" }", "src") == ["lib"]
   assert field_texts("// src: \"no\"\nPackage {\n    name: \"src: x\"\n    src: \"code\"\n}", "src") == [

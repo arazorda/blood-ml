@@ -45,9 +45,7 @@ pub def Emitter.item(mut o : Emitter, a : Ast, it : Item) =
           .Bare -> ()
           .Items { types } ->
             o.put("(")
-            for i in 0..types.len()
-              if i > 0 then o.put(", ")
-              o.ty(a, types[i])
+            o.types(a, types)
             o.put(")")
           .Fields { fields } ->
             o.put(" { ")

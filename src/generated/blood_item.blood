@@ -31,35 +31,56 @@ priv fn BloodReader.item(mut p: BloodReader) -> Item fails { Diag } {
     let attrs = p.attrs(mut deriving_)?
     let public = p.eat("pub") || !p.eat("priv")
     let linear_ = p.eat("linear")
-    if p.at("impl") && !attrs.is_empty() && attrs[attrs.len() - 1].name.text == "derive" {
-        if !public { fail p.beyond("a `priv` impl that `@derive` makes", "leave the `priv` out first") }
-        attrs.truncate(attrs.len() - 1)
-        p.take()
-        let kind = p.impl_(true)?
-        p.eat(";")
-        return Item { docs: [], attrs, public, span: p.span_from(lo), kind }
-    }
+    let derived = p.at("impl") && !attrs.is_empty() && attrs[attrs.len() - 1].name.text == "derive"
     if !deriving_.is_empty() && !(p.word(p.pos) is "struct" | "enum" | "fn" | "service" | "shareable" | "extern") { fail p.beyond("`@derive` on a `${p.word(p.pos)}`", "leave this definition in a `.blood` file") }
     let word = p.take()
     let kind: ItemKind = match word {
-        "fn" => p.fn_(move deriving_)?,
-        "struct" => p.struct_(public, linear_, move deriving_)?,
+        "fn" => {
+            let sig = p.signature(false)?
+            sig.deriving_ = deriving_
+            let body = p.fn_body()? ?? fail p.unexpected("the function's body");
+            .Def { sig, body, helpers: [] }
+        }
+        "struct" => {
+            let name = p.path()?
+            let (params, given_, linear_vars) = p.generics()?
+            let fields = p.fields(public, false)?;
+            .Record { name, linear_, params, asked: Asked { given_, linear_vars }, fields, deriving_ }
+        }
         "enum" => p.enum_(linear_, move deriving_)?,
-        "const" => p.const_()?,
+        "const" => {
+            let name = p.path()?
+            p.expect(":")?
+            let ty = p.ty()?
+            p.expect("=")?;
+            .Const { name, ty, value: p.expression()? }
+        }
         "type" => p.refined()?,
-        "test" => p.r#test()?,
+        "test" => {
+            if p.here().kind != .Text { fail p.unexpected("the test's name") }
+            let title = p.take()
+            let params = if p.eat("(") { p.params()? } else { [] }
+            let body = if p.at("provide") { p.headed(p.here().span.lo)? } else { p.braces()? };
+            .Test { title, params, body }
+        }
         "trait" => {
             let name = p.path()?
             let (params, given_, linear_vars) = p.generics()?;
             .Trait { name, params, asked: Asked { given_, linear_vars }, members: p.functions()? }
         }
-        "impl" => p.impl_(false)?,
+        "impl" => {
+            if derived {
+                if !public { fail p.beyond("a `priv` impl that `@derive` makes", "leave the `priv` out first") }
+                attrs.truncate(attrs.len() - 1)
+            }
+            p.impl_(derived)?
+        }
         "service" | "shareable" | "extern" => p.service(word == "shareable", word, move deriving_)?,
         "layer" => p.layer()?,
         "bundle" => {
             let name = p.path()?
             p.expect("=")?;
-            .Bundle { name, layer_: false, layers: p.braced_types()? }
+            .Bundle { name, layer_: false, layers: p.type_list("{", "}")? }
         }
         _ => {
             p.pos -= 1
@@ -159,17 +180,7 @@ priv fn BloodReader.says(p: BloodReader, end: u64, name: str) -> bool {
 
 /// Whether no other type variable is called `name`, and nothing in the package or this file.
 priv fn BloodReader.is_free(p: BloodReader, name: str) -> bool {
-    for i in 1..p.toks.len() {
-        if p.word(i) == name && (p.word(i - 1) is "struct" | "enum" | "type") { return false }
-    }
     !p.vars.any({ v => v.1 == name }) && !p.taken.contains(name)
-}
-
-priv fn BloodReader.struct_(mut p: BloodReader, public: bool, linear_: bool, move deriving_: Vec<TypeId>) -> ItemKind fails { Diag } {
-    let name = p.path()?
-    let (params, given_, linear_vars) = p.generics()?
-    let fields = p.fields(public, false)?;
-    .Record { name, linear_, params, asked: Asked { given_, linear_vars }, fields, deriving_ }
 }
 
 /// `{ pub x: T, .. }`. In a type others can't see, whether a field is `pub` makes no difference.
@@ -195,18 +206,10 @@ priv fn BloodReader.enum_(mut p: BloodReader, linear_: bool, move deriving_: Vec
         let attrs = p.plain_attrs()?
         let private = p.eat("priv")
         let name = p.plain()?
-        let shape: VariantShape = if (p.at("{")) { .Fields { fields: p.fields(false, true)? } } else if p.eat("(") { .Items { types: p.listed(")", { mut p => p.ty()? })? } } else { .Bare }
+        let shape: VariantShape = if (p.at("{")) { .Fields { fields: p.fields(false, true)? } } else if p.at("(") { .Items { types: p.type_list("(", ")")? } } else { .Bare }
         VariantDecl { docs: [], attrs, private, name, shape }
     })?;
     .Data { name, linear_, params, asked: Asked { given_, linear_vars }, variants, deriving_ }
-}
-
-priv fn BloodReader.const_(mut p: BloodReader) -> ItemKind fails { Diag } {
-    let name = p.path()?
-    p.expect(":")?
-    let ty = p.ty()?
-    p.expect("=")?;
-    .Const { name, ty, value: p.expression()? }
 }
 
 priv fn BloodReader.refined(mut p: BloodReader) -> ItemKind fails { Diag } {
@@ -216,37 +219,6 @@ priv fn BloodReader.refined(mut p: BloodReader) -> ItemKind fails { Diag } {
     let base = p.ty()?
     if !p.eat("where") { fail bad(name.span, "a `type` needs a rule in blood-ml", "use the other name directly first") };
     .Refined { name, base, rule: p.expression()? }
-}
-
-priv fn BloodReader.r#test(mut p: BloodReader) -> ItemKind fails { Diag } {
-    if p.here().kind != .Text { fail p.unexpected("the test's name") }
-    let title = p.take()
-    let params = if p.eat("(") { p.params()? } else { [] }
-    if !p.at("provide") { return .Test { title, params, body: p.braces()? } }
-    let lo = p.here().span.lo
-    p.take();
-    .Test { title, params, body: p.headed_provide(lo)? }
-}
-
-priv fn BloodReader.headed_provide(mut p: BloodReader, lo: u64) -> ExprId fails { Diag } {
-    p.expect("{")?
-    let layers = p.listed("}", { mut p => p.layer_value()? })?
-    let body = p.braces()?
-    p.ast.expr(p.span_from(lo), .Provide { layers, body })
-}
-
-/// `{ A, B }`, after `needs` and the like.
-priv fn BloodReader.braced_types(mut p: BloodReader) -> Vec<TypeId> fails { Diag } {
-    p.expect("{")?
-    p.listed("}", { mut p => p.ty()? })?
-}
-
-priv fn BloodReader.fn_(mut p: BloodReader, move deriving_: Vec<TypeId>) -> ItemKind fails { Diag } {
-    let sig = p.signature(false)?
-    sig.deriving_ = deriving_
-    let body = p.fn_body()? ?? fail p.unexpected("the function's body")
-    p.answer = "";
-    .Def { sig, body, helpers: [] }
 }
 
 /// Marks where nothing can be derived.
@@ -291,9 +263,9 @@ priv fn BloodReader.signature(mut p: BloodReader, member: bool) -> Signature fai
     }
     if ret is .Some(t) { type_vars(p.ast, t, vars, .None, mut found) }
     let plain = vars.r#all({ v => is_type_var(v) }) && [ v.clone() for v in found if vars.contains(v) ] == vars
-    let sig = Signature { name, params, ret, forall_: if plain { [] } else { vars }, given_, linear_vars, needs_: [], fails_: [], requires_: [], ensures_: [] }
+    let sig = Signature { name, params, ret, forall_: if plain { [] } else { vars }, given_, linear_vars }
     while true {
-        if p.eat("needs") { sig.needs_ = p.braced_types()? } else if p.at("fails") { sig.fails_ = p.errors()? } else if p.eat("requires") { sig.requires_.push(p.before_braces()?) } else if p.eat("ensures") { sig.ensures_.push(p.promise()?) } else if p.at("from") { sig.from_ = p.from_(true)? } else { return sig }
+        if p.eat("needs") { sig.needs_ = p.type_list("{", "}")? } else if p.at("fails") { sig.fails_ = p.errors()? } else if p.eat("requires") { sig.requires_.push(p.before_braces()?) } else if p.eat("ensures") { sig.ensures_.push(p.promise()?) } else if p.at("from") { sig.from_ = p.from_(true)? } else { return sig }
     }
     sig
 }
@@ -389,14 +361,14 @@ priv fn BloodReader.service(mut p: BloodReader, shareable: bool, word: str, move
 
 priv fn BloodReader.layer(mut p: BloodReader) -> ItemKind fails { Diag } {
     let name = p.path()?
-    if p.eat("=") { return .Bundle { name, layer_: true, layers: p.braced_types()? } }
+    if p.eat("=") { return .Bundle { name, layer_: true, layers: p.type_list("{", "}")? } }
     let params = if p.eat("(") { p.params()? } else { [] }
     p.expect(":")?
     let provides: Vec<TypeId> = [p.type_one()?]
     while p.eat(",") {
         provides.push(p.type_one()?)
     }
-    let needs_ = if p.eat("needs") { p.braced_types()? } else { [] }
+    let needs_ = if p.eat("needs") { p.type_list("{", "}")? } else { [] }
     p.passes = false
     let fails_ = if p.at("fails") { p.errors()? } else { [] }
     let steps: Vec<LayerStep> = []

@@ -95,7 +95,7 @@ pub fn field_texts(manifest: str, field: str) -> Vec<str> {
             continue
         }
         if b == '"' {
-            let end = text_end(manifest, i, manifest.len()) ?? return out
+            let end = text_end(manifest, i, manifest.len(), false) ?? return out
             if word == field && depth == 1 { out.push(manifest[(i + 1)..(end - 1)].clone()) }
             i = end
             continue
@@ -297,20 +297,16 @@ pub fn translate_one(from_: str, src: str, to_: str, parsed: Parsed, mut names: 
     Draft { made: Made { from_: from_.clone(), src: src.clone(), to_: to_.clone(), text, segs, known, links, defs }, gaps, errors, lost: parsed.lost.clone(), home: parsed.module.name.text.clone(), items: [ it.span for it in parsed.module.items ] }
 }
 
-priv fn find_generated(root: str, src: str, mut out: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let folder = joined(src, FOLDER)
-    if (std.sys.Fs.exists("${root}/${folder}")?) { find_files(root, folder, ".blood", mut out)? }
-}
-
 /// Writes what changed, and deletes generated files whose source is gone. A file is only ever
 /// replaced or deleted when it carries our first line.
 pub fn write_build(p: Project, b: Build) needs { std.sys.Fs } fails { std.sys.IoError, Malformed, Occupied } {
     stays_home(p)?
     let old: Vec<str> = []
     for src in p.srcs {
-        if (std.sys.Fs.exists("${p.root}/${joined(src, FOLDER)}")?) {
-            no_link(p.root, joined(src, FOLDER))?
-            find_generated(p.root, src, mut old)?
+        let folder = joined(src, FOLDER)
+        if (std.sys.Fs.exists("${p.root}/${folder}")?) {
+            no_link(p.root, folder)?
+            find_files(p.root, folder, ".blood", mut old)?
         }
     }
     for m in b.made {
@@ -321,7 +317,7 @@ pub fn write_build(p: Project, b: Build) needs { std.sys.Fs } fails { std.sys.Io
         if (std.sys.Fs.exists("${p.root}/${folder}")?) { no_link(p.root, folder)? }
     }
     for f in old {
-        if any_made(b, f) { continue }
+        if (b.made.any({ m => m.to_ == f })) { continue }
         if (std.sys.Fs.read_text("${p.root}/${f}")?.starts_with(BANNER)) { std.sys.Fs.remove("${p.root}/${f}")? }
     }
     for m in b.made {
@@ -360,13 +356,6 @@ priv fn no_link(root: str, rel: str) needs { std.sys.Fs } fails { std.sys.IoErro
 /// Something else is where the generated files would go.
 pub struct Occupied {
     pub message: str
-}
-
-priv fn any_made(b: Build, f: str) -> bool {
-    for m in b.made {
-        if m.to_ == f { return true }
-    }
-    false
 }
 
 /// `blood VERB ARGS..`, with its output kept.

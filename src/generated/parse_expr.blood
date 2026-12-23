@@ -15,7 +15,7 @@ priv fn Parser.no_do(p: Parser) fails { Diag } {
 pub fn Parser.block(mut p: Parser) -> ExprId fails { Diag } {
     let lo = p.here().span.lo
     let stmts = p.lines("the body", { mut p =>
-        let step = p.step_or_gap()
+        let step = p.or_gap({ mut p => try p.step() })
         let t = p.here()
         let ends = {
             p.at(")") || p.at("]") || p.at("}") || p.at(",") || p.at("then") || p.at("else") || p.at("of") || p.at("catch")
@@ -31,14 +31,13 @@ pub fn Parser.block(mut p: Parser) -> ExprId fails { Diag } {
         }
         step
     })?
-    let span = p.span_from(lo)
-    p.ast.expr(span, .Block { stmts })
+    p.expr(lo, .Block { stmts })
 }
 
-priv fn Parser.step_or_gap(mut p: Parser) -> ExprId {
+priv fn Parser.or_gap(mut p: Parser, one: (mut Parser) -> Result<ExprId, Diag>) -> ExprId {
     let at = p.here().span
     let m = p.mark()
-    match (try p.step()) {
+    match one(mut p) {
         .Ok(e) => e,
         .Err(d) => {
             p.recover(m, d)
@@ -49,15 +48,7 @@ priv fn Parser.step_or_gap(mut p: Parser) -> ExprId {
 
 /// A body that is a whole definition's or arm's, so that a mistake in it stays in it.
 pub fn Parser.body_or_gap(mut p: Parser) -> ExprId {
-    let at = p.here().span
-    let m = p.mark()
-    match (try p.body()) {
-        .Ok(e) => e,
-        .Err(d) => {
-            p.recover(m, d)
-            p.ast.expr(at, .Gap)
-        }
-    }
+    p.or_gap({ mut p => try p.body() })
 }
 
 priv fn Parser.step(mut p: Parser) -> ExprId fails { Diag } {
@@ -116,28 +107,24 @@ priv fn Parser.statement_here(mut p: Parser) -> ExprId fails { Diag } {
     if p.eat("while") {
         let cond = p.expression()?
         let body = p.block()?
-        let span = p.span_from(lo)
-        return p.ast.expr(span, .While { cond, body })
+        return p.expr(lo, .While { cond, body })
     }
     if p.at("defer") || p.at("errdefer") {
         let on_failure = p.at("errdefer")
         let _ = p.take()
         let action = p.body()?
-        let span = p.span_from(lo)
-        return p.ast.expr(span, .Defer { on_failure, action })
+        return p.expr(lo, .Defer { on_failure, action })
     }
     if p.eat("assert") {
         let cond = p.expression()?
-        let span = p.span_from(lo)
-        return p.ast.expr(span, .Assert { cond })
+        return p.expr(lo, .Assert { cond })
     }
     let left = p.expression()?
     for op in ["=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>="] {
         if p.at(op) {
             let _ = p.take()
             let value = p.body()?
-            let span = p.span_from(lo)
-            return p.ast.expr(span, .Assign { place: left, op: op.clone(), value })
+            return p.expr(lo, .Assign { place: left, op: op.clone(), value })
         }
     }
     left
@@ -158,23 +145,14 @@ priv fn Parser.let_(mut p: Parser) -> ExprId fails { Diag } {
         fail bad(p.here().span, "`let assert` stops the program when the value doesn't fit, so it has no `else`", "drop the `assert` or the `else`")
     }
     let otherwise: Option<ExprId> = if p.eat("else") { .Some(p.body()?) } else { .None }
-    let span = p.span_from(lo)
-    p.ast.expr(span, .Let { asserted, pat, ty, value, otherwise })
+    p.expr(lo, .Let { asserted, pat, ty, value, otherwise })
 }
 
 priv fn Parser.for_(mut p: Parser, lo: u64) -> ExprId fails { Diag } {
     let over = p.range()?
     let body = p.block()?
     let otherwise: Option<ExprId> = if !p.in_branch && p.eat("else") { .Some(p.body()?) } else { .None }
-    let span = p.span_from(lo)
-    p.ast.expr(span, .For { over, body, otherwise })
-}
-
-/// The `for x in xs` of a list, whose items are `item`.
-priv fn Parser.source(mut p: Parser, lo: u64, item: ExprId) -> ExprId fails { Diag } {
-    let over = p.range()?
-    let span = p.span_from(lo)
-    p.ast.expr(span, .For { over, body: item, otherwise: .None })
+    p.expr(lo, .For { over, body, otherwise })
 }
 
 /// `x in xs` or `i in a..b`.
@@ -190,7 +168,7 @@ priv fn Parser.range(mut p: Parser) -> Range fails { Diag } {
 }
 
 /// How tightly an infix operator binds; 0 for a token that isn't one.
-priv fn power(op: str) -> u64 {
+pub fn power(op: str) -> u64 {
     if op == "??" { 1 } else if op == "or" { 2 } else if op == "and" { 3 } else if op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=" || op == "is" { 5 } else if op == "|>" { 6 } else if op == "|" { 7 } else if op == "^" { 8 } else if op == "&" { 9 } else if op == "<<" || op == ">>" { 10 } else if op == "+" || op == "-" { 11 } else if op == "*" || op == "/" || op == "%" { 12 } else { 0 }
 }
 
@@ -214,8 +192,7 @@ priv fn Parser.infix(mut p: Parser, min: u64) -> ExprId fails { Diag } {
         if p.at("not") {
             let _ = p.take()
             let operand = p.infix(4)?
-            let span = p.span_from(lo)
-            p.ast.expr(span, .Unary { op: "!", operand })
+            p.expr(lo, .Unary { op: "!", operand })
         } else { p.prefix()? }
     }
     let all_ = p.operators(lo, left, min)?
@@ -241,8 +218,7 @@ priv fn Parser.operators(mut p: Parser, lo: u64, first: ExprId, min: u64) -> Exp
         let _ = p.take()
         if op == "is" {
             let pat = p.pattern()?
-            let span = p.span_from(lo)
-            left = p.ast.expr(span, .Is { value: left, pat })
+            left = p.expr(lo, .Is { value: left, pat })
             continue
         }
         let right = {
@@ -297,8 +273,7 @@ priv fn Parser.prefix(mut p: Parser) -> ExprId fails { Diag } {
     }
     if p.eat("move") {
         let operand = p.applied()?
-        let span = p.span_from(lo)
-        return p.ast.expr(span, .Move { operand })
+        return p.expr(lo, .Move { operand })
     }
     if p.at("mut") {
         fail bad(p.here().span, "`mut` belongs on an argument", "write `f(mut x)`; a value before a dot needs no `mut`")
@@ -310,13 +285,12 @@ priv fn Parser.prefix(mut p: Parser) -> ExprId fails { Diag } {
 /// `f a`: one simple argument side by side. Everything else uses brackets.
 priv fn Parser.applied(mut p: Parser) -> ExprId fails { Diag } {
     let lo = p.here().span.lo
-    let head = p.postfix()?
+    let head = p.postfix(true)?
     if (p.at("\\") && !p.here().line_start && (p.ast.exprs[head.raw].kind is .Call { callee, args: written })) {
         let args = written.clone()
         let to = callee
         args.push(Arg { access: .Read, value: p.lambda(true)? })
-        let span = p.span_from(lo)
-        return p.ast.expr(span, .Call { callee: to, args })
+        return p.expr(lo, .Call { callee: to, args })
     }
     if !p.callable(head) || !p.starts_argument() { return head }
     let first = p.here()
@@ -324,7 +298,7 @@ priv fn Parser.applied(mut p: Parser) -> ExprId fails { Diag } {
         let name = p.src[lo..p.last_end()].clone()
         fail bad(Span { lo, hi: first.span.hi }, "a call has no space before its brackets", "write `${name}(..)`")
     }
-    let value = if p.at("\\") { p.lambda(true)? } else { p.postfix_plain()? }
+    let value = if p.at("\\") { p.lambda(true)? } else { p.postfix(false)? }
     if p.at_tight("?") {
         let name = p.span_text(Span { lo, hi: first.span.lo }).trim()
         let arg = p.span_text(Span { lo: first.span.lo, hi: p.last_end() })
@@ -335,7 +309,7 @@ priv fn Parser.applied(mut p: Parser) -> ExprId fails { Diag } {
         fail bad(Span { lo, hi: p.here().span.hi }, "only one argument can go without brackets", "write `${name}(a, b)`; Blood functions aren't curried")
     }
     let span = p.span_from(lo)
-    if (p.ast.exprs[value.raw].kind is .Unit) && !p.constructs(head) {
+    if (p.ast.exprs[value.raw].kind is .Unit) && !builds(p.ast, head) {
         let name = p.span_text(Span { lo, hi: first.span.lo }).trim()
         fail bad(span, "a call with nothing in it has no space", "write `${name}()`, or `${name}(())` to hand over the value `()`")
     }
@@ -348,10 +322,6 @@ priv fn Parser.callable(p: Parser, id: ExprId) -> bool {
         .Name { .. } | .Field { .. } | .Variant { .. } | .Applied { .. } | .Splice { .. } | .SpliceField { .. } => true,
         _ => false,
     }
-}
-
-pub fn Parser.constructs(p: Parser, id: ExprId) -> bool {
-    builds(p.ast, id)
 }
 
 /// Whether `id` looks like something that builds a value: `.Ok`, `Result.Ok` or `OrderId`, but not `xs.len`.
@@ -379,48 +349,35 @@ priv fn Parser.starts_argument(p: Parser) -> bool {
     }
 }
 
-/// A primary with its tight postfixes, `?` included.
-priv fn Parser.postfix(mut p: Parser) -> ExprId fails { Diag } {
-    let lo = p.here().span.lo
-    let left = p.postfix_plain()?
-    while p.at_tight("?") {
-        let _ = p.take()
-        let span = p.span_from(lo)
-        left = p.ast.expr(span, .Propagate { operand: left })
-        left = p.tail(lo, left)?
-    }
-    if p.at("?") { fail bad(p.here().span, "`?` goes straight after the call", "delete the space before it") }
-    left
-}
-
-priv fn Parser.postfix_plain(mut p: Parser) -> ExprId fails { Diag } {
+/// A primary with its tight postfixes, and `?` when `propagate`.
+priv fn Parser.postfix(mut p: Parser, propagate: bool) -> ExprId fails { Diag } {
     let lo = p.here().span.lo
     let first = p.primary()?
-    p.tail(lo, first)?
+    p.tail(lo, first, propagate)?
 }
 
-/// `.name`, `(args)`, `[i]` and `{ field = .. }`, as many as follow.
-priv fn Parser.tail(mut p: Parser, lo: u64, first: ExprId) -> ExprId fails { Diag } {
+/// `.name`, `(args)`, `[i]`, `{ field = .. }`, and `?` when `propagate`, as many as follow.
+priv fn Parser.tail(mut p: Parser, lo: u64, first: ExprId, propagate: bool) -> ExprId fails { Diag } {
     let left = first
     let nest = p.nest
     while true {
         p.deeper()?
-        if p.at_tight(".") && p.next_is("$$") && !p.toks[p.pos + 1].space_before {
+        if p.at_tight(".") {
             let _ = p.take()
-            let name = p.splice()?
-            left = p.ast.expr(p.span_from(lo), .SpliceField { base: left, name })
-        } else if p.at_kind(.Text) && !p.here().space_before && !p.here().line_start && p.tags(left) {
-            let text = p.text_literal()?
-            left = p.ast.expr(p.span_from(lo), .Tagged { tag: left, text })
-        } else if p.at_tight(".") {
-            let _ = p.take()
-            if !(p.at_kind(.Word) || p.at_kind(.Number)) || p.here().space_before {
-                fail p.unexpected("a name straight after the dot")
+            if p.at_tight("$$") {
+                let name = p.splice()?
+                left = p.expr(lo, .SpliceField { base: left, name })
+            } else {
+                if !(p.at_kind(.Word) || p.at_kind(.Number)) || p.here().space_before {
+                    fail p.unexpected("a name straight after the dot")
+                }
+                let name = p.here_text()
+                let _ = p.take()
+                left = p.expr(lo, .Field { base: left, name })
             }
-            let name = p.here_text()
-            let _ = p.take()
-            let span = p.span_from(lo)
-            left = p.ast.expr(span, .Field { base: left, name })
+        } else if (p.at_kind(.Text) && !p.here().space_before && !p.here().line_start && (p.ast.exprs[left.raw].kind is .Name { .. } | .Field { .. })) {
+            let text = p.text_literal()?
+            left = p.expr(lo, .Tagged { tag: left, text })
         } else if p.at_tight("(") {
             let _ = p.take()
             let args = p.listed(")", { mut p => p.argument()? })?
@@ -440,14 +397,17 @@ priv fn Parser.tail(mut p: Parser, lo: u64, first: ExprId) -> ExprId fails { Dia
                 }
                 types.push(p.type_atom()?)
             }
-            let span = p.span_from(lo)
-            left = p.ast.expr(span, .Applied { base: left, types })
-        } else if (p.at("{") && !p.here().line_start && (p.names_type(left) || p.callable(left) && p.fills_fields())) {
+            left = p.expr(lo, .Applied { base: left, types })
+        } else if (p.at("{") && !p.here().line_start && (builds(p.ast, left) || (p.ast.exprs[left.raw].kind is .Splice { .. } | .SpliceField { .. }) || p.callable(left) && p.fills_fields())) {
             let _ = p.take()
             left = p.construct(lo, left)?
+        } else if propagate && p.at_tight("?") {
+            let _ = p.take()
+            left = p.expr(lo, .Propagate { operand: left })
         } else { break }
     }
     p.nest = nest
+    if propagate && p.at("?") { fail bad(p.here().span, "`?` goes straight after the call", "delete the space before it") }
     left
 }
 
@@ -456,77 +416,53 @@ priv fn Parser.fills_fields(p: Parser) -> bool {
     p.next_is("}") || p.next_is("..") || p.toks[p.pos + 1].kind == .Word && (p.text_at(p.pos + 2) is "=" | "," | "}")
 }
 
-/// Whether a string right after `id` is `id`'s: `sql"SELECT $x"`.
-priv fn Parser.tags(p: Parser, id: ExprId) -> bool {
-    p.ast.exprs[id.raw].kind is .Name { .. } | .Field { .. }
-}
-
-/// Whether `{` after `id` opens a record: `Line`, `shop.Line`, `.Paid`.
-priv fn Parser.names_type(p: Parser, id: ExprId) -> bool {
-    match p.ast.exprs[id.raw].kind {
-        .Splice { .. } | .SpliceField { .. } => true,
-        .Name { name } | .Field { name, .. } | .Variant { name } => starts_upper(name),
-        .Applied { base, .. } => p.names_type(base),
-        _ => false,
-    }
-}
-
 pub fn Parser.argument(mut p: Parser) -> Arg fails { Diag } {
     if p.at_kind(.Word) && p.next_is("=") {
         let lo = p.here().span.lo
         let name = p.foreign_name("a name")?
         let _ = p.take()
         let value = p.expression()?
-        let span = p.span_from(lo)
-        return Arg { access: .Read, value: p.ast.expr(span, .Labelled { name, value }) }
+        return Arg { access: .Read, value: p.expr(lo, .Labelled { name, value }) }
     }
     let access = p.access()
     Arg { access, value: p.expression()? }
 }
 
 priv fn Parser.index(mut p: Parser, lo: u64, base: ExprId) -> ExprId fails { Diag } {
-    let saved = p.limit
-    let branch = std.mem.replace(mut p.in_branch, false)
-    p.limit = 0
-    let first: Option<ExprId> = if p.at("..") { .None } else { .Some(p.expression()?) }
-    let sliced = p.eat("..")
-    let last: Option<ExprId> = if sliced && !p.at("]") { .Some(p.expression()?) } else { .None }
-    let _ = p.expect("]")?
-    p.limit = saved
-    p.in_branch = branch
-    let span = p.span_from(lo)
-    if (first is .Some(index)) && !sliced { return p.ast.expr(span, .Index { base, index }) }
-    p.ast.expr(span, .Slice { base, lo: first, hi: last })
+    let (first, sliced, last) = p.inside("]", { mut p =>
+        let first: Option<ExprId> = if p.at("..") { .None } else { .Some(p.expression()?) }
+        let sliced = p.eat("..")
+        let last: Option<ExprId> = if sliced && !p.at("]") { .Some(p.expression()?) } else { .None };
+        (first, sliced, last)
+    })?
+    if (first is .Some(index)) && !sliced { return p.expr(lo, .Index { base, index }) }
+    p.expr(lo, .Slice { base, lo: first, hi: last })
 }
 
 priv fn Parser.construct(mut p: Parser, lo: u64, head: ExprId) -> ExprId fails { Diag } {
-    let saved = p.limit
-    let branch = std.mem.replace(mut p.in_branch, false)
-    p.limit = 0
-    let fields: Vec<FieldInit> = []
-    let rest: Option<ExprId> = .None
-    while !p.at("}") {
-        if p.at("..") && p.next_is("$$") {
-            rest = .Some(p.splices()?)
-            break
-        }
-        if p.eat("..") {
-            rest = .Some(p.expression()?)
-            break
-        }
-        let name = p.field_name()?
-        if p.at(":") {
-            fail bad(p.here().span, "`:` gives a type; a value uses `=`", "write `${name.text} = ..`")
-        }
-        let value: Option<ExprId> = if p.eat("=") { .Some(if p.at_block() { p.block()? } else { p.expression()? }) } else { .None }
-        fields.push(FieldInit { name, value })
-        if !p.eat(",") { break }
-    }
-    let _ = p.expect("}")?
-    p.limit = saved
-    p.in_branch = branch
-    let span = p.span_from(lo)
-    p.ast.expr(span, .Construct { head, fields, rest })
+    let (fields, rest) = p.inside("}", { mut p =>
+        let fields: Vec<FieldInit> = []
+        let rest: Option<ExprId> = .None
+        while !p.at("}") {
+            if p.at("..") && p.next_is("$$") {
+                rest = .Some(p.splices()?)
+                break
+            }
+            if p.eat("..") {
+                rest = .Some(p.expression()?)
+                break
+            }
+            let name = p.field_name()?
+            if p.at(":") {
+                fail bad(p.here().span, "`:` gives a type; a value uses `=`", "write `${name.text} = ..`")
+            }
+            let value: Option<ExprId> = if p.eat("=") { .Some(if p.at_block() { p.block()? } else { p.expression()? }) } else { .None }
+            fields.push(FieldInit { name, value })
+            if !p.eat(",") { break }
+        };
+        (fields, rest)
+    })?
+    p.expr(lo, .Construct { head, fields, rest })
 }
 
 priv fn Parser.primary(mut p: Parser) -> ExprId fails { Diag } {
@@ -546,7 +482,10 @@ priv fn Parser.primary(mut p: Parser) -> ExprId fails { Diag } {
     if p.at("\\") {
         fail bad(t.span, "a lambda takes everything after it, so here it goes in brackets", "write `(\\x -> ..)`")
     }
-    if p.at("$$") { return p.splice_value(lo)? }
+    if p.at("$$") {
+        let value = p.splice()?
+        return p.expr(lo, .Splice { value })
+    }
     if p.at("..") && p.next_is("$$") { return p.splices()? }
     if p.eat(".") {
         if (p.at_tight("{")) {
@@ -555,15 +494,13 @@ priv fn Parser.primary(mut p: Parser) -> ExprId fails { Diag } {
             return p.construct(lo, head)?
         }
         let name = if p.next_is("(") { p.foreign_name("a function after the dot")? } else { p.name("a variant after the dot")? }
-        let span = p.span_from(lo)
-        return p.ast.expr(span, .Variant { name: name.text.clone() })
+        return p.expr(lo, .Variant { name: name.text.clone() })
     }
     if p.eat("(") {
         let items = p.listed(")", { mut p => p.expression()? })?
-        let span = p.span_from(lo)
-        if items.len() == 0 { return p.ast.expr(span, .Unit) }
+        if items.len() == 0 { return p.expr(lo, .Unit) }
         if items.len() == 1 { return items[0] }
-        return p.ast.expr(span, .Tuple { items })
+        return p.expr(lo, .Tuple { items })
     }
     if p.eat("[") {
         let source: Option<ExprId> = .None
@@ -577,7 +514,8 @@ priv fn Parser.primary(mut p: Parser) -> ExprId fails { Diag } {
                 let _ = p.take()
             }
             if p.eat("for") {
-                source = .Some(p.source(lo, item)?)
+                let over = p.range()?
+                source = .Some(p.expr(lo, .For { over, body: item, otherwise: .None }))
                 if p.eat("if") { keep = .Some(p.expression()?) }
                 if p.at(",") {
                     fail bad(p.here().span, "a list made with `for` holds nothing else", "join two lists with `+`, or push the rest")
@@ -618,16 +556,11 @@ pub fn Parser.splice(mut p: Parser) -> ExprId fails { Diag } {
     items[0]
 }
 
-priv fn Parser.splice_value(mut p: Parser, lo: u64) -> ExprId fails { Diag } {
-    let value = p.splice()?
-    p.ast.expr(p.span_from(lo), .Splice { value })
-}
-
 /// `..$xs`
 pub fn Parser.splices(mut p: Parser) -> ExprId fails { Diag } {
     let lo = p.take().span.lo
     let value = p.splice()?
-    p.ast.expr(p.span_from(lo), .Splices { value })
+    p.expr(lo, .Splices { value })
 }
 
 /// `quote` and its code.
@@ -638,7 +571,7 @@ priv fn Parser.quote_(mut p: Parser, lo: u64) -> ExprId fails { Diag } {
     let got = try p.branch()
     p.in_quote = false
     let body = got?
-    p.ast.expr(p.span_from(lo), .Quote { body })
+    p.expr(lo, .Quote { body })
 }
 
 priv fn Parser.word(mut p: Parser) -> ExprId fails { Diag } {
@@ -655,8 +588,7 @@ priv fn Parser.word(mut p: Parser) -> ExprId fails { Diag } {
     }
     if p.eat("break") {
         let value: Option<ExprId> = if p.at_value() { .Some(p.expression()?) } else { .None }
-        let span = p.span_from(lo)
-        return p.ast.expr(span, .Break { value })
+        return p.expr(lo, .Break { value })
     }
     if p.eat("continue") {
         let args: Vec<ExprId> = []
@@ -664,8 +596,7 @@ priv fn Parser.word(mut p: Parser) -> ExprId fails { Diag } {
             let _ = p.take()
             args = p.listed(")", { mut p => p.expression()? })?
         }
-        let span = p.span_from(lo)
-        return p.ast.expr(span, .Continue { args })
+        return p.expr(lo, .Continue { args })
     }
     if word == "rethrow" {
         let _ = p.take()
@@ -676,32 +607,24 @@ priv fn Parser.word(mut p: Parser) -> ExprId fails { Diag } {
         let _ = p.expect("then")?
         let then_ = p.branch()?
         let else_: Option<ExprId> = if p.eat("else") { .Some(p.branch()?) } else { .None }
-        let span = p.span_from(lo)
-        return p.ast.expr(span, .If { cond, then_, else_ })
+        return p.expr(lo, .If { cond, then_, else_ })
     }
     if p.eat("case") {
         let subject = p.expression()?
         let _ = p.expect("of")?
         let arms = p.arms()?
-        let span = p.span_from(lo)
-        return p.ast.expr(span, .Case { subject, arms })
+        return p.expr(lo, .Case { subject, arms })
     }
     if p.eat("loop") { return p.loop_(lo)? }
     if word == "quote" { return p.quote_(lo)? }
     if word == "all" || word == "race" || word == "race_ok" || word == "scope" || word == "fork" || word == "with_timeout" { return p.tasks(lo, word)? }
     if p.eat("fail") {
         let value = p.expression()?
-        let span = p.span_from(lo)
-        return p.ast.expr(span, .Fail { value })
+        return p.expr(lo, .Fail { value })
     }
     if p.eat("return") {
-        let value: Option<ExprId> = {
-            if p.visible() && !p.here().line_start && !p.at(")") && !p.at("]") && !p.at("}") && !p.at("else") && !p.at(",") {
-                .Some(p.expression()?)
-            } else { .None }
-        }
-        let span = p.span_from(lo)
-        return p.ast.expr(span, .Return { value })
+        let value: Option<ExprId> = if p.at_value() { .Some(p.expression()?) } else { .None }
+        return p.expr(lo, .Return { value })
     }
     if p.eat("do") {
         if !p.at_block() { fail bad(t.span, "`do` has nothing to run", "indent its steps on the next lines") }
@@ -713,18 +636,15 @@ priv fn Parser.word(mut p: Parser) -> ExprId fails { Diag } {
             layers.push(p.provided()?)
         }
         let body = p.block()?
-        let span = p.span_from(lo)
-        return p.ast.expr(span, .Provide { layers, body })
+        return p.expr(lo, .Provide { layers, body })
     }
     if p.eat("try") {
         let body = p.branch()?
         if p.eat("catch") {
             let arms = p.arms()?
-            let span = p.span_from(lo)
-            return p.ast.expr(span, .TryCatch { body, arms })
+            return p.expr(lo, .TryCatch { body, arms })
         }
-        let span = p.span_from(lo)
-        return p.ast.expr(span, .TryResult { operand: body })
+        return p.expr(lo, .TryResult { operand: body })
     }
     if word == "let" || word == "for" || word == "while" || word == "defer" || word == "assert" || word == "errdefer" {
         fail bad(t.span, "`${word}` is a step, not a value", "put it on its own line")
@@ -767,8 +687,7 @@ priv fn Parser.tasks(mut p: Parser, lo: u64, word: str) -> ExprId fails { Diag }
             })? }
         }
     }
-    let span = p.span_from(lo)
-    p.ast.expr(span, move kind)
+    p.expr(lo, move kind)
 }
 
 priv fn Parser.task_block(mut p: Parser, at: Span, word: str) -> ExprId fails { Diag } {
@@ -785,12 +704,12 @@ priv fn Parser.arms(mut p: Parser) -> Vec<Arm> fails { Diag } {
         if p.at("..") && p.next_is("$$") {
             let lo = p.here().span.lo
             let value = p.splices()?
-            let pat = p.ast.pat(p.span_from(lo), .Splices { value })
+            let pat = p.pat(lo, .Splices { value })
             return Arm { pat, guard: .None, body: value }
         }
         let pat = p.pattern()?
         let guard: Option<ExprId> = if p.eat("if") { .Some(p.expression()?) } else { .None }
-        if p.at("=>") || p.at("=") && p.next_is(">") { fail bad(p.here().span, "cases use `->`", "") }
+        if p.at("=") && p.next_is(">") { fail bad(p.here().span, "cases use `->`", "") }
         let _ = p.expect("->")?
         Arm { pat, guard, body: p.body_or_gap() }
     })?
@@ -802,8 +721,7 @@ priv fn Parser.provided(mut p: Parser) -> ExprId fails { Diag } {
     let place = p.expression()?
     if !p.eat("=") { return place }
     let value = p.expression()?
-    let span = p.span_from(lo)
-    p.ast.expr(span, .Assign { place, op: "=", value })
+    p.expr(lo, .Assign { place, op: "=", value })
 }
 
 /// `i = 0, acc : u64 = 1)`. The `(` is taken.
@@ -826,16 +744,14 @@ priv fn Parser.loop_(mut p: Parser, lo: u64) -> ExprId fails { Diag } {
         let state = if p.eat("(") { p.loop_state()? } else { [] }
         if p.at("=") { fail bad(p.here().span, "only a loop with a name has a `=`", "name it, as in `loop go(i = 0) =`, or delete this") }
         let body = p.block()?
-        let span = p.span_from(lo)
-        return p.ast.expr(span, .Cycle { state, body })
+        return p.expr(lo, .Cycle { state, body })
     }
     let name = p.name("the loop's name, as in `loop go(i = 0) =`")?
     let _ = p.expect("(")?
     let state = p.loop_state()?
     let _ = p.expect("=")?
     let body = p.body()?
-    let span = p.span_from(lo)
-    p.ast.expr(span, .Loop { name, state, body })
+    p.expr(lo, .Loop { name, state, body })
 }
 
 /// `\x -> ..`, `\(a, mut b : T) -> ..` or `\() -> ..`. One that is `bare`, with no brackets of the call
@@ -853,8 +769,7 @@ priv fn Parser.lambda(mut p: Parser, bare: bool) -> ExprId fails { Diag } {
     }
     let _ = p.expect("->")?
     let body = if bare { p.branch()? } else { p.body()? }
-    let span = p.span_from(lo)
-    p.ast.expr(span, .Lambda { params, ret, body })
+    p.expr(lo, .Lambda { params, ret, body })
 }
 
 priv fn Parser.lambda_param(mut p: Parser) -> LambdaParam fails { Diag } {
@@ -899,10 +814,7 @@ priv fn Parser.text_literal(mut p: Parser) -> ExprId fails { Diag } {
             parts.push(.Hole { expr })
             i = close + 1
         } else {
-            let e = i + 1
-            while e < end && is_word_byte(p.src.byte(e)) {
-                e += 1
-            }
+            let e = word_end(p.src, i + 1, end)
             parts.push(.Name { name: p.src[(i + 1)..e].clone(), at: Span { lo: i + 1, hi: e } })
             i = e
         }
@@ -921,17 +833,15 @@ priv fn Parser.hole(mut p: Parser, lo: u64, hi: u64) -> ExprId fails { Diag } {
     p.limit = 0
     p.start = 0
     p.in_branch = false
-    let got: Result<ExprId, Diag> = try p.whole_hole()
+    let got: Result<ExprId, Diag> = try {
+        let expr = p.expression()?
+        if p.here().kind != .End { fail p.unexpected("the end of this `$${`") }
+        expr
+    }
     p.toks = move outer
     p.pos = pos
     p.limit = limit
     p.start = start
     p.in_branch = branch
     got?
-}
-
-priv fn Parser.whole_hole(mut p: Parser) -> ExprId fails { Diag } {
-    let expr = p.expression()?
-    if p.here().kind != .End { fail p.unexpected("the end of this `$${`") }
-    expr
 }

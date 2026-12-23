@@ -24,11 +24,10 @@ pub def parse_item(mut p : Parser) -> Item
     else if p.at("test") then parse_test(mut p)?
     else if p.at("newtype") then parse_newtype(mut p)?
     else if p.at("trait") then parse_trait(mut p)?
-    else if p.at("impl") then parse_impl(mut p, public)?
+    else if p.at("impl") or p.at("deriving") then parse_impl(mut p, public)?
     else if p.at("service") or p.at("shareable") or p.at("extern") then parse_service(mut p)?
     else if p.at("layer") then parse_layer(mut p)?
     else if p.at("bundle") then parse_bundle(mut p)?
-    else if p.at("deriving") then parse_deriving_for(mut p, public)?
     else if later(word) is .Some(help) then fail bad(p.here().span, "`$word` isn't part of blood-ml", help)
     else
       fail bad(p.here().span, "expected a definition, found ${p.found()}",
@@ -105,29 +104,8 @@ def parse_deriving(mut p : Parser) -> Vec TypeId
   fails Diag =
   let out : Vec TypeId = []
   while p.eat("deriving")
-    for t in move p.type_row()?
-      out.push(t)
+    p.type_row(mut out)?
   out
-
---- `deriving Pack for Line`, away from the type itself.
-def parse_deriving_for(mut p : Parser, public : bool) -> ItemKind
-  fails Diag =
-  let word = p.take()
-  if public then fail bad(word.span, "a `deriving` has no `pub`", "it is as visible as its trait and type")
-  let trait_ = p.plain_type()?
-  if not p.eat("for") then fail p.unexpected("`for` and a type, as in `deriving Eq for Line`")
-  let for_ = p.plain_type()?
-  let forall_ : Vec str = []
-  let asked = parse_asked(mut p)?
-  while p.eat("forall")
-    for v in move p.forall()?
-      forall_.push(v)
-    let more = parse_asked(mut p)?
-    for g in move more.given_
-      asked.given_.push(g)
-    for v in move more.linear_vars
-      asked.linear_vars.push(v)
-  .Impl { derived = true, trait_, for_, forall_, given_ = asked.given_, linear_vars = asked.linear_vars, members = [] }
 
 --- `given Ord a` and `allows linear b` after the name of a type or trait, on its line or the next ones.
 pub def parse_asked(mut p : Parser) -> Asked
@@ -179,8 +157,8 @@ def parse_record(mut p : Parser, linear_ : bool) -> ItemKind
   if p.at_block() and (not p.at("deriving") or p.next_is(":")) then
     let rows = p.lines("the record's fields", \(mut p) ->
       if p.at("deriving") and not p.next_is(":") then
-        for t in move parse_deriving(mut p)?
-          deriving_.push(t)
+        while p.eat("deriving")
+          p.type_row(mut deriving_)?
         Option.None @FieldDecl
       else Option.Some @FieldDecl(parse_field(mut p)?))?
     for row in move rows
@@ -251,41 +229,37 @@ def parse_test(mut p : Parser) -> ItemKind
 --- `x, y : u64` and `mut xs : Vec a`: names before one `:` share its type.
 pub def parse_params(mut p : Parser) -> Vec Param
   fails Diag =
-  let out : Vec Param = []
-  let saved = p.limit
-  p.limit = 0
-  while not p.at(")")
-    let group : Vec (Name, Access, Vec Attr) = []
-    let variadic = false
-    while true
-      let ignored : Vec str = []
-      if p.eat("...") then
-        if not group.is_empty() then fail bad(p.toks[p.pos - 1].span, "what follows `...` needs a type of its own", "write `a : u64, ...b : u64`")
-        variadic = true
-      let attrs = p.attrs(mut ignored)?
-      if p.at("...") then fail bad(p.here().span, "`...` comes first", "write `...@ptr x : [u8]`")
-      let access = p.access()
-      group.push((p.name("a parameter")?, access, attrs))
+  p.inside(")", \(mut p) ->
+    let out : Vec Param = []
+    while not p.at(")")
+      let group : Vec (Name, Access, Vec Attr) = []
+      let variadic = false
+      while true
+        let ignored : Vec str = []
+        if p.eat("...") then
+          if not group.is_empty() then fail bad(p.toks[p.pos - 1].span, "what follows `...` needs a type of its own", "write `a : u64, ...b : u64`")
+          variadic = true
+        let attrs = p.attrs(mut ignored)?
+        if p.at("...") then fail bad(p.here().span, "`...` comes first", "write `...@ptr x : [u8]`")
+        let access = p.access()
+        group.push((p.name("a parameter")?, access, attrs))
+        if not p.eat(",") then break
+      if not p.at(":") then
+        let (last, _, _) = group[group.len() - 1]
+        fail bad(last.span, "`${last.text}` has no type",
+          "write `${last.text} : u64`, with the type it should have")
+      let _ = p.take()
+      let ty = p.full_type()?
+      let default : Option ExprId = if p.eat("=") then .Some(p.expression()?) else .None
+      for (name, access, attrs) in move group
+        out.push(Param { attrs, variadic, name, access, ty, default })
+        variadic = false
       if not p.eat(",") then break
-    if not p.at(":") then
-      let (last, _, _) = group[group.len() - 1]
-      fail bad(last.span, "`${last.text}` has no type",
-        "write `${last.text} : u64`, with the type it should have")
-    let _ = p.take()
-    let ty = p.full_type()?
-    let default : Option ExprId = if p.eat("=") then .Some(p.expression()?) else .None
-    for (name, access, attrs) in move group
-      out.push(Param { attrs, variadic, name, access, ty, default })
-      variadic = false
-    if not p.eat(",") then break
-  let _ = p.expect(")")?
-  p.limit = saved
-  out
+    out)?
 
 def parse_def(mut p : Parser) -> ItemKind
   fails Diag =
-  let (sig, col) = parse_signature(mut p)?
-  if is_reserved(sig.name.text) then fail bad(sig.name.span, "`${sig.name.text}` is a keyword, so it can't be a function name", "choose another name")
+  let (sig, col) = parse_signature(mut p, false)?
   let body = p.def_body(col)? ?? fail p.unexpected("`=` and the function's body")
   .Def { sig, body, helpers = parse_helpers(mut p)? }
 
@@ -294,23 +268,16 @@ pub def parse_helpers(mut p : Parser) -> Vec Member
   fails Diag =
   if not p.at_where() then return []
   let _ = p.take()
-  p.members("the helpers", \(mut p) ->
-    let m = p.mark()
-    let got = try parse_helper(mut p)
-    p.kept(m, move got))?
-
-def parse_helper(mut p : Parser) -> Option Member
-  fails Diag =
-  let docs = p.docs_here()
-  let attrs = p.attrs(mut docs)?
-  if not p.at("def") then fail p.unexpected("a helper's `def`")
-  let (sig, col) = parse_signature(mut p)?
-  if sig.name.text.contains(".") then fail bad(sig.name.span, "a helper has a plain name", "")
-  if is_reserved(sig.name.text) then fail bad(sig.name.span, "`${sig.name.text}` is a keyword, so it can't be a helper's name", "choose another name")
-  let body = p.def_body(col)? ?? fail p.unexpected("`=` and the helper's body")
-  if p.at_where() then
-    fail bad(p.here().span, "a helper can't have helpers of its own", "put them all under one `where`")
-  .Some(Member { docs, attrs, sig, body = .Some(body), helpers = [] })
+  p.members("the helpers", \(mut p) -> try
+    let docs = p.docs_here()
+    let attrs = p.attrs(mut docs)?
+    if not p.at("def") then fail p.unexpected("a helper's `def`")
+    let (sig, col) = parse_signature(mut p, false)?
+    if sig.name.text.contains(".") then fail bad(sig.name.span, "a helper has a plain name", "")
+    let body = p.def_body(col)? ?? fail p.unexpected("`=` and the helper's body")
+    if p.at_where() then
+      fail bad(p.here().span, "a helper can't have helpers of its own", "put them all under one `where`")
+    .Some(Member { docs, attrs, sig, body = .Some(body), helpers = [] }))?
 
 --- What a `def` does, if it says: what follows the `=` that ends its last line. `col` is the column of
 --- the lines under it, such as `needs`, or 0. The body lines up with them.
@@ -323,25 +290,25 @@ pub def Parser.def_body(mut p : Parser, col : u64) -> Option ExprId
   if p.here().line_start then
     fail bad(p.here().span, "a line can't start with this `=`", "put it at the end of the line above")
   let _ = p.take()
-  if p.at("@") then return .Some(p.marked()?)
+  if p.at("@") then
+    let at = p.here().span
+    let mark = p.attr()?
+    if mark.name.text != "intrinsic" then
+      fail bad(at, "only `@intrinsic(..)` can stand for a body", "a mark for this `def` goes on the line above it")
+    return .Some(p.expr(at.lo, .Marked { mark }))
   if col > 0 and p.at_block() and p.here().col != col then
     fail bad(p.here().span, "the body doesn't line up with the lines above it",
       "start it in the same column as they do")
   .Some(p.body_or_gap())
 
---- `@intrinsic("name")`, for what the compiler itself fills in.
-def Parser.marked(mut p : Parser) -> ExprId
-  fails Diag =
-  let at = p.here().span
-  let mark = p.attr()?
-  if mark.name.text != "intrinsic" then fail bad(at, "only `@intrinsic(..)` can stand for a body", "a mark for this `def` goes on the line above it")
-  p.ast.expr(p.span_from(at.lo), .Marked { mark })
-
 --- A `def` without its body, and the column of the lines under it that say what it needs, or 0.
-pub def parse_signature(mut p : Parser) -> (Signature, u64)
+pub def parse_signature(mut p : Parser, member : bool) -> (Signature, u64)
   fails Diag =
   let _ = p.take()
-  let name = p.member_name("a function name")?
+  let name =
+    if member and p.at_kind(.Word) and is_reserved(p.here_text()) and p.next_is("(") then
+      p.foreign_name("a function name")?
+    else p.path("a function name")?
   if not p.at("(") then
     fail bad(p.here().span, "`${name.text}` needs its parameters in brackets",
       "write `def ${name.text}(x : u64) -> ..`, or `()` for none")
@@ -351,18 +318,7 @@ pub def parse_signature(mut p : Parser) -> (Signature, u64)
   let ret : Option TypeId = if p.eat("->") then .Some(p.result_type()?) else .None
   let from_ = p.from_()?
   if p.at(",") then fail bad(p.here().span, "several names after `from` go in brackets", "write `from (a, b)`")
-  let sig = Signature {
-    name,
-    params,
-    ret,
-    from_,
-    given_ = [],
-    linear_vars = [],
-    needs_ = [],
-    fails_ = [],
-    requires_ = [],
-    ensures_ = []
-  }
+  let sig = Signature { name, params, ret, from_ }
   let col : u64 = 0
   let limit = p.limit
   while p.visible() and not p.at("=")
@@ -374,39 +330,26 @@ pub def parse_signature(mut p : Parser) -> (Signature, u64)
       col = p.here().col
       p.limit = col
       p.start = p.pos
-    if p.eat("needs") then
-      for t in move p.type_row()?
-        sig.needs_.push(t)
-    else if p.eat("fails") then
-      for t in move p.type_row()?
-        sig.fails_.push(t)
+    if p.eat("needs") then p.type_row(mut sig.needs_)?
+    else if p.eat("fails") then p.type_row(mut sig.fails_)?
     else if p.at("from") then
       if sig.from_ is .Some(_) then fail bad(p.here().span, "`from` is here twice", "put the names in one: `from (a, b)`")
       sig.from_ = p.from_()?
-    else if p.eat("deriving") then
-      for t in move p.type_row()?
-        sig.deriving_.push(t)
+    else if p.eat("deriving") then p.type_row(mut sig.deriving_)?
     else if p.eat("requires") then sig.requires_.push(p.contract()?)
     else if p.eat("ensures") then sig.ensures_.push(p.contract()?)
     else if p.eat("given") then parse_given(mut p, mut sig.given_)?
-    else if p.eat("forall") then
-      for v in p.forall()?
-        sig.forall_.push(v.clone())
+    else if p.eat("forall") then p.forall(mut sig.forall_)?
     else if p.at("allows") then parse_allows(mut p, mut sig.linear_vars)?
     else if p.at("where") then
       fail bad(p.here().span, "`where` comes after the body",
         "for a type's requirements, write `given Ord a`")
     else fail p.unexpected("`=` and the function's body")
     p.limit = limit
-  if sig.from_ is .Some(names) and names.is_empty() then
-    p.no_nothing(sig)?
-  else if sig.params.any(\x -> borrows_nothing(p.ast, x.ty)) then p.no_nothing(sig)?
+  if sig.from_ is .Some(names) and names.is_empty() or sig.params.any(\x -> borrows_nothing(p.ast, x.ty)) then
+    for x in sig.params
+      if x.name.text == "nothing" then fail bad(x.name.span, "`from nothing` means no parameter, so none can be called `nothing`", "give it another name")
   (sig, col)
-
-def Parser.no_nothing(p : Parser, sig : Signature)
-  fails Diag =
-  for x in sig.params
-    if x.name.text == "nothing" then fail bad(x.name.span, "`from nothing` means no parameter, so none can be called `nothing`", "give it another name")
 
 --- Whether some function type in `id` says `from nothing`.
 def borrows_nothing(a : Ast, id : TypeId) -> bool =
@@ -418,11 +361,12 @@ def borrows_nothing(a : Ast, id : TypeId) -> bool =
     .Unit | .Splice { .. } -> false
 
 --- `key val`, after `forall`.
-pub def Parser.forall(mut p : Parser) -> Vec str
+pub def Parser.forall(mut p : Parser, mut out : Vec str)
   fails Diag =
-  let out = type_params(mut p)
-  if out.is_empty() then fail p.unexpected("a type variable, such as `key`")
-  out
+  let vars = type_params(mut p)
+  if vars.is_empty() then fail p.unexpected("a type variable, such as `key`")
+  for v in move vars
+    out.push(v)
 
 def Parser.contract(mut p : Parser) -> ExprId
   fails Diag =

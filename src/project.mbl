@@ -106,7 +106,7 @@ pub def field_texts(manifest, field : str) -> Vec str =
       i = line_end(manifest, i)
       continue
     if b == '"' then
-      let end = text_end(manifest, i, manifest.len()) ?? return out
+      let end = text_end(manifest, i, manifest.len(), false) ?? return out
       if word == field and depth == 1 then out.push(manifest[i + 1..end - 1].clone())
       i = end
       continue
@@ -290,12 +290,6 @@ pub def translate_one(from_, src, to_ : str, parsed : Parsed, mut names : Names)
     items = [it.span for it in parsed.module.items]
   }
 
-def find_generated(root, src : str, mut out : Vec str)
-  needs Fs
-  fails IoError =
-  let folder = joined(src, FOLDER)
-  if Fs.exists("$root/$folder")? then find_files(root, folder, ".blood", mut out)?
-
 --- Writes what changed, and deletes generated files whose source is gone. A file is only ever
 --- replaced or deleted when it carries our first line.
 pub def write_build(p : Project, b : Build)
@@ -305,16 +299,17 @@ pub def write_build(p : Project, b : Build)
   stays_home(p)?
   let old : Vec str = []
   for src in p.srcs
-    if Fs.exists("${p.root}/${joined(src, FOLDER)}")? then
-      no_link(p.root, joined(src, FOLDER))?
-      find_generated(p.root, src, mut old)?
+    let folder = joined(src, FOLDER)
+    if Fs.exists("${p.root}/$folder")? then
+      no_link(p.root, folder)?
+      find_files(p.root, folder, ".blood", mut old)?
   for m in b.made
     let folder = m.to_[0..m.to_.rfind("/") ?? 0].clone()
     while folder.contains("/") and not Fs.exists("${p.root}/$folder")?
       folder = folder[0..folder.rfind("/") ?? 0].clone()
     if Fs.exists("${p.root}/$folder")? then no_link(p.root, folder)?
   for f in old
-    if any_made(b, f) then continue
+    if b.made.any(\m -> m.to_ == f) then continue
     if Fs.read_text("${p.root}/$f")?.starts_with(BANNER) then Fs.remove("${p.root}/$f")?
   for m in b.made
     let path = "${p.root}/${m.to_}"
@@ -348,11 +343,6 @@ def no_link(root, rel : str)
 --- Something else is where the generated files would go.
 pub record Occupied
   pub message : str
-
-def any_made(b : Build, f : str) -> bool =
-  for m in b.made
-    if m.to_ == f then return true
-  false
 
 --- `blood VERB ARGS..`, with its output kept.
 pub def blood(p : Project, words : Vec str) -> std.sys.Output

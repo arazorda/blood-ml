@@ -4,15 +4,15 @@
 --- it serves. The parameters of that `def` which it reads are passed to it first.
 module blood_ml
 
---- What a trait or impl already gives the functions in it.
+pub data AroundKind = Header | Impl TypeId | Helper | Extern deriving Copy, Eq
+
+--- What a trait, impl, outer `def` or `extern service` already gives the functions in it.
 pub record Around
   --- Type variables declared by the header.
   pub vars        : Vec str = []
   pub given_      : Vec Given = []
   pub linear_vars : Vec str = []
-  pub self_ty     : Option TypeId = .None
-  --- In an `extern service`, a body is the name of a symbol.
-  pub extern_     : bool = false
+  pub kind        : AroundKind = .Header
 
 pub record Helper
   pub name    : str
@@ -23,7 +23,6 @@ pub record Helper
   pub reads   : Vec str
   --- Those of them that it might change.
   pub changes : Vec str
-  pub calls   : Vec str
   pub inputs  : Vec (str, Access)
   pub fails_  : bool
 
@@ -38,22 +37,20 @@ pub def Emitter.define(
   owner : str
 ) =
   let mark = o.scope.len()
-  o.changeable = [p.name.text.clone() for p in sig.params if not (p.access is .Read)]
   let hidden = if helpers.is_empty() then [] else o.plan_helpers(a, sig, body, helpers, owner)
   o.put("fn ")
   o.signature(a, sig, around, sig.params.len())
-  if body is .Some(b) and a.exprs[b.raw].kind is .Marked { .. } then
-    o.put(" = ")
-    o.expr(a, b)
-  else if body is .Some(b) and around.extern_ then
-    let name = if a.exprs[b.raw].kind is .Block { stmts } and stmts.len() == 1 then stmts[0] else b
-    if not a.exprs[name.raw].kind is .Str { .. } then
-      o.errors.push(bad(sig.name.span, "in an `extern service`, `${sig.name.text}` can only be the name of a symbol", "write it as `= \"symbol\"`"))
-    o.put(" = ")
-    o.expr(a, name)
-  else if body is .Some(b) then
-    o.put(" ")
-    o.body(a, b, .None, true)
+  if body is .Some(b) then
+    if a.exprs[b.raw].kind is .Marked { .. } or around.kind is .Extern then
+      let val =
+        if around.kind is .Extern and a.exprs[b.raw].kind is .Block { stmts } and stmts.len() == 1 then stmts[0] else b
+      if around.kind is .Extern and not (a.exprs[val.raw].kind is .Str { .. }) then
+        o.errors.push(bad(sig.name.span, "in an `extern service`, `${sig.name.text}` can only be the name of a symbol", "write it as `= \"symbol\"`"))
+      o.put(" = ")
+      o.expr(a, val)
+    else
+      o.put(" ")
+      o.body(a, b, .None, true)
   o.scope.truncate(mark)
   if not helpers.is_empty() then o.write_helpers(a, sig, helpers, around, move hidden)
   o.helpers = []
@@ -94,11 +91,10 @@ def Emitter.plan_helpers(
       at = h.sig.name.span,
       reads = [],
       changes = [],
-      calls = [],
       inputs = [(p.name.text.clone(), p.access) for p in h.sig.params],
       fails_ = h.sig.fails_.len() > 0
     })
-  let frames = std.mem.take(mut o.frames)
+  let calls : Vec (Vec str) = []
   for k in 0..helpers.len()
     let (text, segs, links, errors) = (o.text.len(), o.segs.len(), o.links.len(), o.errors.len())
     o.scope = hidden.clone()
@@ -118,24 +114,18 @@ def Emitter.plan_helpers(
       o.expr(a, r)
     if helpers[k].body is .Some(b) then o.braces(a, b)
     o.helpers[k].reads = [p.name.text.clone() for p in sig.params if o.seen.contains(p.name.text)]
-    o.helpers[k].changes = [n.clone() for n in o.changed if o.changeable.contains(n)]
-    o.helpers[k].calls = o.called.clone()
+    o.helpers[k].changes = [p.name.text.clone() for p in sig.params if not (p.access is .Read) and o.changed.contains(p.name.text)]
+    calls.push(o.called.clone())
     o.text = o.text[0..text].clone()
     o.segs.truncate(segs)
     o.links.truncate(links)
     o.errors.truncate(errors)
-  o.share_reads(sig, helpers)
-  o.frames = move frames
-  o.scope = move kept
-  hidden
-
---- Gives every helper the reads and changes of those it calls, until nothing is new.
-def Emitter.share_reads(mut o : Emitter, sig : Signature, helpers : Vec Member) =
+  -- Give every helper the reads and changes of those it calls, until nothing is new.
   for _ in 0..helpers.len()
     for k in 0..helpers.len()
       let more = o.helpers[k].reads.clone()
       let changes = o.helpers[k].changes.clone()
-      for c in o.helpers[k].calls
+      for c in calls[k]
         for h in o.helpers
           if h.name != c then continue
           for r in h.reads
@@ -149,6 +139,8 @@ def Emitter.share_reads(mut o : Emitter, sig : Signature, helpers : Vec Member) 
       if o.helpers[k].reads.contains(p.name.text) then
         o.errors.push(bad(p.name.span, "this `${p.name.text}` hides the one a helper called here reads",
           "rename it"))
+  o.scope = move kept
+  hidden
 
 --- Adds the names `pat` binds to `out`.
 pub def pat_names(a : Ast, pat : PatId, mut out : Vec Name) =
@@ -157,13 +149,10 @@ pub def pat_names(a : Ast, pat : PatId, mut out : Vec Name) =
     .Tuple { items } | .Or { alts = items } | .Variant { items, .. } ->
       for x in items
         pat_names(a, x, mut out)
-    .Record { fields, .. } -> field_names(a, fields, mut out)
-    .Spliced { fields, .. } -> if fields is .Some(fields) then field_names(a, fields, mut out)
-    .Wild | .Lit { .. } | .Splice { .. } | .Splices { .. } -> ()
-
-def field_names(a : Ast, fields : Vec PatField, mut out : Vec Name) =
-  for f in fields
-    if f.pat is .Some(sub) then pat_names(a, sub, mut out) else out.push(f.name.clone())
+    .Record { fields, .. } | .Spliced { fields = .Some(fields), .. } ->
+      for f in fields
+        if f.pat is .Some(sub) then pat_names(a, sub, mut out) else out.push(f.name.clone())
+    .Wild | .Lit { .. } | .Splice { .. } | .Splices { .. } | .Spliced { .. } -> ()
 
 def Emitter.write_helpers(
   mut o : Emitter,
@@ -178,7 +167,19 @@ def Emitter.write_helpers(
   let segs = std.mem.take(mut o.segs)
   let depth = o.depth
   o.depth = 0
-  o.self_ty = around.self_ty
+  o.self_ty = if around.kind is .Impl(t) then .Some(t) else .None
+  let parent = Around {
+    vars = around.vars.clone(),
+    given_ = outer.given_.clone(),
+    linear_vars = outer.linear_vars.clone(),
+    kind = .Helper
+  }
+  for v in outer.forall_
+    parent.vars.push(v.clone())
+  for g in around.given_
+    parent.given_.push(g.clone())
+  for v in around.linear_vars
+    parent.linear_vars.push(v.clone())
   for k in 0..helpers.len()
     let h = helpers[k]
     o.no_deriving(a, h.sig)
@@ -190,7 +191,18 @@ def Emitter.write_helpers(
     o.attrs(a, h.attrs)
     let lo = o.text.len()
     o.put("priv fn ")
-    o.signature(a, o.whole_signature(outer, h.sig, k, around), Around {}, reads)
+    let s = h.sig.clone()
+    s.name = Name { text = o.helpers[k].full.clone(), span = h.sig.name.span }
+    s.params =
+      [Param {
+        name = p.name.clone(),
+        access = if o.helpers[k].changes.contains(p.name.text) then .Mut else .Read,
+        ty = p.ty,
+        default = .None
+      } for p in outer.params if o.helpers[k].reads.contains(p.name.text)]
+    for p in h.sig.params
+      s.params.push(p.clone())
+    o.signature(a, s, parent, reads)
     if h.body is .Some(b) then
       o.put(" ")
       o.body(a, b, .None, true)
@@ -206,36 +218,9 @@ def Emitter.write_helpers(
   o.segs = move segs
   o.scope = move kept
 
---- Helper `k`'s signature with the parameters it reads in front, and what is known of their types.
-def Emitter.whole_signature(o : Emitter, outer, own : Signature, k : u64, around : Around) -> Signature =
-  let s = own.clone()
-  s.name = Name { text = o.helpers[k].full.clone(), span = own.name.span }
-  s.params =
-    [Param {
-      name = p.name.clone(),
-      access = if o.helpers[k].changes.contains(p.name.text) then .Mut else .Read,
-      ty = p.ty,
-      default = .None
-    } for p in outer.params if o.helpers[k].reads.contains(p.name.text)]
-  for p in own.params
-    s.params.push(p.clone())
-  for g in outer.given_
-    s.inherited.push(g.clone())
-  for g in around.given_
-    s.inherited.push(g.clone())
-  for v in outer.forall_
-    s.lent.push(v.clone())
-  for v in around.vars
-    s.lent.push(v.clone())
-  for v in outer.linear_vars
-    s.lent_linear.push(v.clone())
-  for v in around.linear_vars
-    s.lent_linear.push(v.clone())
-  s
-
 --- What `h` reads, as arguments: lent, and to change only if it might.
 def lent_names(h : Helper) -> Vec str =
-  ["${if h.changes.contains(r) then "mut " else ""}${escape_name(r)}" for r in h.reads]
+  ["${if h.changes.contains(r) then "mut " else ""}${escaped(r)}" for r in h.reads]
 
 --- Puts the finished helpers after the item they came from.
 pub def Emitter.flush_side(mut o : Emitter) =
@@ -268,7 +253,7 @@ def Emitter.reach(mut o : Emitter, k : u64, span : Span) -> Helper =
     if o.lookup(r) != .Some(.Outer) then
       o.errors.push(bad(span, "`${h.name}` reads the parameter `$r`, which another `$r` hides here",
         "rename one of them"))
-  o.put(escape_name(h.full))
+  o.put(escaped(h.full))
   h
 
 pub def Emitter.call_helper(
@@ -287,7 +272,7 @@ pub def Emitter.call_helper(
 --- `cost` handed over by name: `{ line => invoice_cost(off, line) }`.
 pub def Emitter.helper_lambda(mut o : Emitter, a : Ast, k : u64, span : Span) =
   let lo = o.text.len()
-  let words = ["${access_word(x)}${escape_name(n)}" for (n, x) in o.helpers[k].inputs]
+  let words = ["${access_word(x)}${escaped(n)}" for (n, x) in o.helpers[k].inputs]
   let names = std.text.join(words, ", ")
   o.put(if names.is_empty() then "{ => " else "{ $names => ")
   let h = o.reach(k, span)
@@ -423,12 +408,8 @@ pub def Emitter.effects(mut o : Emitter, a : Ast, needs_, fails_ : Vec TypeId) =
 --- Everything between `fn` and the body. Leaves the parameters in scope, the first `outer` of them
 --- as ones helpers may read.
 pub def Emitter.signature(mut o : Emitter, a : Ast, sig : Signature, around : Around, outer : u64) =
-  let lo = o.text.len()
-  o.put(o.def_name(sig.name.text))
-  o.mark(lo, sig.name.span)
+  o.named(sig.name)
   let named = sig.forall_.clone()
-  for v in sig.lent
-    named.push(v.clone())
   for v in around.vars
     named.push(v.clone())
   let found : Vec str = []
@@ -440,17 +421,19 @@ pub def Emitter.signature(mut o : Emitter, a : Ast, sig : Signature, around : Ar
   let vars = sig.forall_.clone()
   for v in found
     if not vars.contains(v) then vars.push(v.clone())
-  o.check_own(a, sig, around)
+  let helper = around.kind is .Helper
+  if not helper then o.check_own(a, sig, around)
   o.check_rows(a, sig, vars)
-  let own = [v.clone() for v in vars if not around.vars.contains(v)]
-  o.check_given(a, own, [g.clone() for g in sig.given_ if not around.vars.contains(g.var_)])
+  let own = if helper then vars.clone() else [v.clone() for v in vars if not around.vars.contains(v)]
+  o.check_given(a, own, if helper then sig.given_ else [g.clone() for g in sig.given_ if not around.vars.contains(g.var_)])
   o.check_linear(vars, sig.linear_vars, sig.name.span)
   let given_ = sig.given_.clone()
-  for g in sig.inherited
-    if not same_bound(a, given_, g) then given_.push(g.clone())
   let linear_vars = sig.linear_vars.clone()
-  for v in sig.lent_linear
-    linear_vars.push(v.clone())
+  if helper then
+    for g in around.given_
+      if not same_bound(a, given_, g) then given_.push(g.clone())
+    for v in around.linear_vars
+      linear_vars.push(v.clone())
   o.generics(a, own, given_, linear_vars)
   o.params(a, sig.params)
   for i in 0..sig.params.len()
@@ -468,7 +451,7 @@ pub def Emitter.signature(mut o : Emitter, a : Ast, sig : Signature, around : Ar
     o.put(" ensures { result => ")
     o.bind("result", if sig.ret is .Some(r) then a.types[r.raw].span else sig.name.span)
     o.header(a, x)
-    o.unbind(1)
+    o.scope.truncate(o.scope.len() - 1)
     o.put(" }")
 
 --- Blood has one variable for errors, `E`, which can't also be a type.
@@ -480,9 +463,8 @@ def Emitter.check_rows(mut o : Emitter, a : Ast, sig : Signature, vars : Vec str
       for e in errors
         all_.push(e)
   for id in all_
-    if not (a.types[id.raw].kind is .Path { .. }) then continue
     let t = a.types[id.raw]
-    let name = if t.kind is .Path { name, .. } then name.clone() else ""
+    let .Path { name, .. } = t.kind else continue
     if not is_type_var(name) then continue
     if vars.contains(name) then
       o.errors.push(bad(t.span, "`$name` stands for a type here, so it can't also be the errors",
@@ -492,11 +474,11 @@ def Emitter.check_rows(mut o : Emitter, a : Ast, sig : Signature, vars : Vec str
       o.errors.push(bad(t.span, "Blood allows one variable for errors, and `$row` is already it",
         "use `$row` for both"))
       return
-    row = name
+    row = name.clone()
 
 --- Refuses what a member asks of its header's type variables: Blood has nowhere to write that.
 def Emitter.check_own(mut o : Emitter, a : Ast, sig : Signature, around : Around) =
-  let in_impl = around.self_ty is .Some(_)
+  let in_impl = around.kind is .Impl(_)
   let place = if in_impl then "`impl`" else "trait"
   for g in sig.given_
     if not around.vars.contains(g.var_) or same_bound(a, around.given_, g) then continue
@@ -512,17 +494,12 @@ def Emitter.check_own(mut o : Emitter, a : Ast, sig : Signature, around : Around
       if in_impl then "move `allows linear $v` up, under the `impl` line" else ""))
 
 def same_bound(a : Ast, have : Vec Given, g : Given) -> bool =
-  if not (a.types[g.bound.raw].kind is .Path { .. }) then return false
-  for h in have
-    if h.var_ == g.var_ and a.types[h.bound.raw].kind is .Path { name = x, .. }
-      and a.types[g.bound.raw].kind is .Path { name = y, args }
-      and x == y
-      and args.is_empty() then return true
-  false
+  let .Path { name = y, args } = a.types[g.bound.raw].kind else return false
+  args.is_empty() and have.any(\h -> h.var_ == g.var_ and a.types[h.bound.raw].kind is .Path { name = x, .. } and x == y)
 
 --- `Line.total` keeps its owner; an imported owner is spelled in full.
 pub def Emitter.def_name(o : Emitter, name : str) -> str =
-  if name.contains(".") then o.type_path(name) else escape_name(name)
+  if name.contains(".") then o.type_path(name) else escaped(name)
 
 --- Adds the type variables in `id` to `out`, in reading order. A callback's `fails e` isn't one.
 --- `named` are those with longer names, and `self_ty` is what `Self` stands for, where it stands for

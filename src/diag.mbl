@@ -7,8 +7,6 @@ pub record Span
   pub hi : u64
   deriving Copy, Eq
 
-pub def Span.to(a, b : Span) -> Span = Span { lo = a.lo, hi = if b.hi > a.hi then b.hi else a.hi }
-
 --- One problem in one file. `help` says what to write instead, or is empty.
 pub record Diag
   pub span    : Span

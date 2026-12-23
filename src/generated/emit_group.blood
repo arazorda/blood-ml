@@ -42,19 +42,16 @@ pub fn Emitter.group(mut o: Emitter, a: Ast, it: Item) {
             o.ty(a, trait_)
             o.put(" for ")
             o.ty(a, for_)
-            if derived {
-                o.put(";")
-                o.mark(lo, a.types[trait_.raw].span)
-                return
+            if derived { o.put(";") } else {
+                let owner = if (a.types[for_.raw].kind is .Path { name, .. }) { name.clone() } else { "impl" }
+                o.members(a, members, [], .None, Around { vars, given_: given_.clone(), linear_vars: linear_vars.clone(), kind: .Impl(for_) }, owner)
             }
-            let owner = if (a.types[for_.raw].kind is .Path { name, .. }) { name.clone() } else { "impl" }
-            o.members(a, members, [], .None, Around { vars, given_: given_.clone(), linear_vars: linear_vars.clone(), self_ty: .Some(for_) }, owner)
             o.mark(lo, a.types[trait_.raw].span)
         }
         .Service { name, shareable, extern_, fallback, members, deriving_ } => {
             o.deriving(a, deriving_)
             o.put("${vis(it.public)}${if shareable { "shareable " } else { "" }}${if extern_ { "extern " } else { "" }}service ")
-            o.path_name(name)
+            o.named(name)
             if fallback is .Some(t) {
                 o.put(" default ")
                 o.ty(a, t)
@@ -65,13 +62,13 @@ pub fn Emitter.group(mut o: Emitter, a: Ast, it: Item) {
                     o.errors.push(bad(m.sig.name.span, "`${m.sig.name.text}` doesn't say what it is called in C", "add ` = \"${m.sig.name.text}\"`"))
                 }
             }
-            o.members(a, members, [], .None, Around { extern_ }, name.text)
+            o.members(a, members, [], .None, Around { kind: if extern_ { .Extern } else { .Header } }, name.text)
             o.mark(lo, name.span)
         }
         .Layer { name, params, provides, needs_, fails_, steps, members, rest } => {
             let mark = o.r#scope.len()
             o.put("${vis(it.public)}layer ")
-            o.path_name(name)
+            o.named(name)
             if params.len() > 0 { o.params(a, params) }
             o.put(": ")
             o.types(a, provides)
@@ -85,23 +82,13 @@ pub fn Emitter.group(mut o: Emitter, a: Ast, it: Item) {
         }
         .Bundle { name, layer_, layers } => {
             o.put("${vis(it.public)}${if layer_ { "layer" } else { "bundle" }} ")
-            o.path_name(name)
+            o.named(name)
             o.put(" = { ")
             o.types(a, layers)
             o.put(" }")
             o.mark(lo, name.span)
         }
         _ => (),
-    }
-}
-
-/// Puts the names of a `let` in scope.
-priv fn Emitter.bind_let(mut o: Emitter, a: Ast, step: ExprId) {
-    let .Let { pat, .. } = a.exprs[step.raw].kind else { return }
-    let names: Vec<Name> = []
-    pat_names(a, pat, mut names)
-    for n in names {
-        o.bind(n.text, n.span)
     }
 }
 
@@ -112,12 +99,6 @@ priv fn Emitter.check_promise(mut o: Emitter, a: Ast, sig: Signature, place: str
             o.errors.push(bad(a.types[id.raw].span, "a ${place}'s functions can't pass on whatever a callback fails with", "name the errors, or make this a `def` of its own"))
         }
     }
-}
-
-priv fn Emitter.path_name(mut o: Emitter, name: Name) {
-    let lo = o.text.len()
-    o.put(o.def_name(name.text))
-    o.mark(lo, name.span)
 }
 
 /// `{ .. }` round a group: its functions, a layer's `steps` between them, and the `..` of one that passes
@@ -149,8 +130,12 @@ priv fn Emitter.members(mut o: Emitter, a: Ast, members: Vec<Member>, steps: Vec
         if m.private { o.put("priv ") }
         let lo = o.text.len()
         let mark = o.r#scope.len()
+        let names: Vec<Name> = []
         for s in steps {
-            if s.after > i { o.bind_let(a, s.step) }
+            if (s.after > i && (a.exprs[s.step.raw].kind is .Let { pat, .. })) { pat_names(a, pat, mut names) }
+        }
+        for n in names {
+            o.bind(n.text, n.span)
         }
         o.define(a, m.sig, m.body, m.helpers, around, "${owner}.${m.sig.name.text}")
         o.r#scope.truncate(mark)

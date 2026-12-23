@@ -35,7 +35,7 @@ test "types are shown as the file would write them" =
 test "refusals are read out of a report" =
   let found =
     read_report("[check] rejected type_mismatch: expected `str`, found `u64` (m.f) at src/a.blood:3:14 (expr 1)\n --> src/a.blood:3:14\n[check] rejected privacy_violation: priv struct pattern (b.h (x)) (in b.blood:12:1)\n[load] rejected dup: x (first at a.blood:1:2, second at a.blood:3:4) (a.blood) at a.blood:3:4\nerror: 3 definition(s) refused")
-  let shown = ["${r.path} ${r.line} ${r.col} ${r.refusal.code}: ${r.refusal.message}" for r in found]
+  let shown = ["${r.path} ${r.line} ${r.col} ${r.code}: ${r.message}" for r in found]
   assert shown[0] == "src/a.blood 3 14 type_mismatch: expected `str`, found `u64`"
   assert shown[1] == "b.blood 12 1 privacy_violation: priv struct pattern"
   assert shown[2] == "a.blood 3 4 dup: x (first at a.blood:1:2, second at a.blood:3:4)"
@@ -240,38 +240,21 @@ test "the whole of what is wrong is pointed at" =
   let src = "module m\ndef f(n : u64) -> str = g(n).x + h(n)\ndef k() -> P = P { a = 1 }\n"
   let m = translate_one("a.mbl", src, "a.blood", parse(src), mut Names {}).made
   let g = place_of(m.text, m.text.find("g(n)")?)
-  let there = Refused {
-    path = "a.blood",
-    line = g.line,
-    col = g.col,
-    refusal = Refusal { code = "type_mismatch", message = "", hint = "" }
-  }
+  let there = Refused { path = "a.blood", line = g.line, col = g.col, code = "type_mismatch", message = "" }
   let s = spot(m, there)
   assert src[s.lo..s.hi] == "g(n).x"
   let p = place_of(m.text, m.text.find("P { a")?)
-  let s =
-    spot(m, Refused {
-      path = "a.blood",
-      line = p.line,
-      col = p.col,
-      refusal = Refusal { code = "x", message = "", hint = "" }
-    })
+  let s = spot(m, Refused { path = "a.blood", line = p.line, col = p.col, code = "x", message = "" })
   assert src[s.lo..s.hi] == "P { a = 1 }"
 
 test "terse refusals are explained" =
   let m = sample()
   let clone =
-    explain(m, Refusal {
-      code = "derive_attr",
-      message = "remove Clone; non-linear types implement Clone automatically by their fields",
-      hint = ""
-    }, Span { lo = 0, hi = 6 })
+    explain(m, "derive_attr",
+      "remove Clone; non-linear types implement Clone automatically by their fields",
+      Span { lo = 0, hi = 6 })
   assert clone.message == "`Clone` can't be derived"
-  let private =
-    explain(m, Refusal { code = "privacy_violation", message = "priv struct literal", hint = "" }, Span {
-      lo = 0,
-      hi = 6
-    })
+  let private = explain(m, "privacy_violation", "priv struct literal", Span { lo = 0, hi = 6 })
   assert private.message == "a record can't be built here, because not all of its fields are public"
 
 test "a name is as short as the file has it" =
@@ -307,5 +290,5 @@ test "what a `quote`, a layer and named arguments can't do" =
     ("x", "duplicate member `n`, first declared at byte 158", "`n` is here twice")
   ]
   for (code, message, ours) in said
-    let got = explain(m, Refusal { code = code.clone(), message = message.clone(), hint = "" }, Span { lo = 0, hi = 6 })
+    let got = explain(m, code, message, Span { lo = 0, hi = 6 })
     assert got.message == ours
