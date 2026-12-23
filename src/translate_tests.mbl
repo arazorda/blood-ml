@@ -609,9 +609,44 @@ test "trait helpers preserve the trait's parameters and allow linear receivers" 
 test "only one input is taken apart by a tuple pattern" =
   assert blood_of("def f() = g(\\(a, b) -> a)").contains("g({ a, b => a })")
   assert blood_of("def f() = g(\\((a, b)) -> a)").contains("let (a, b) = _input_0;")
+  assert blood_of("def f() = g(\\(move (a, b)) -> a)").contains("move _input_0 =>")
+  assert blood_of("def f() = g(\\(move x) -> x)").contains("g({ move x => x })")
   assert complaint("def f() = g(\\(mut (a, b)) -> a)").contains("mutable input")
   assert complaint("def f() = g(\\(a, (a, b)) -> a)").contains("two lambda inputs")
   assert complaint("def f() = g(\\{ sku, price } -> sku)").contains("needs its name")
+
+test "`move` and `mut` inside a pattern are refused with a clear message" =
+  let cases : Vec (str, str) = [
+    ("def f(move x : Option str) -> str =\n  case move x of\n    .Some(move w) -> w\n    .None -> \"\"", "4: `move` goes on the value being matched, not inside a pattern"),
+    ("def f(move x : Option str) -> str =\n  case move x of\n    .Some move w -> w\n    .None -> \"\"", "4: `move` goes on the value being matched, not inside a pattern"),
+    ("def f(move x : R) -> str =\n  case move x of\n    .Paid { move at } -> at", "4: `move` goes on the value being matched, not inside a pattern"),
+    ("def f(move x : (str, str)) -> str =\n  let (move a, b) = move x\n  a", "3: `move` goes on the value being matched, not inside a pattern"),
+    ("def f() = g(\\(move (move a, b)) -> a)", "2: `move` goes on the value being matched, not inside a pattern"),
+    ("def f(x : Option str) -> str =\n  case x of\n    .Some(mut w) -> w\n    .None -> \"\"", "4: `mut` isn't used in patterns"),
+    ("def f(x : (u64, u64)) -> u64 =\n  let (mut a, b) = x\n  a", "3: `mut` isn't used in patterns"),
+    ("def f() = g(\\((mut a, b)) -> a)", "2: `mut` isn't used in patterns"),
+    ("def f(x : R) -> u64 =\n  case x of\n    .Paid { mut at } -> at", "4: `mut` isn't used in patterns"),
+    ("def f(x : u64) -> u64 =\n  let mut y = x\n  y", "3: `let` names can always change")
+  ]
+  provide std.test.RecordAsserts
+    for (body, want) in cases
+      std.test.assert_eq(body, complaint(body), want)
+
+test "single-line `catch` handles one case and refuses extra or ambiguous ones" =
+  assert blood_of("def f() -> str = try Fs.read_text(\"x\")? catch IoError { .. } -> \"\"").contains("try { Fs.read_text(\"x\")? } catch {\n        IoError { .. } => \"\",\n    }")
+  assert blood_of("def f() =\n  try\n    let _ = Fs.read_text(\"x\")?\n  catch IoError { .. } -> ()\n  g()").contains("try {\n        let _ = Fs.read_text(\"x\")?\n    } catch {\n        IoError { .. } => (),\n    }\n    g()")
+  assert blood_of("def f() -> str =\n  try\n    Fs.read_text(\"x\")?\n  catch IoError { code } if code == 2 ->\n    log(code)\n    \"\"").contains("IoError { code } if code == 2 => {\n            log(code)\n            \"\"\n        }")
+  assert blood_of("def f(c : bool) -> u64 = if c then try g()? catch E -> 0 else 1").contains("if c { try { g()? } catch {\n        E => 0,\n    } } else { 1 }")
+  assert blood_of("def f() -> u64 =\n  try g()? catch E -> 0\n  |> h").contains("h(try { g()? } catch {\n        E => 0,\n    })")
+  assert blood_of("def f() -> u64 = try g()? catch E -> 0 |> h").contains("E => h(0),")
+  assert blood_of("def f() -> u64 = h(try g()? catch E -> 0, 1)").contains("h(try { g()? } catch {\n        E => 0,\n    }, 1)")
+  assert blood_of("def f() -> str = \"$${try g()? catch E -> \"\"}\"").contains("\"$${try { g()? } catch {\n        E => \"\",\n    }}\"")
+  assert blood_of("def f() -> u64 = try g()? catch E -> 1\n  where\n    def g() -> u64 = 2").contains("priv fn f_g()")
+  assert complaint("def f() -> u64 =\n  try g()? catch E -> 0\n    |> h") == "4: it isn't clear whether this `|>` is for the whole `try` or only for its last part"
+  assert complaint("def f() -> u64 =\n  try\n    g()?\n  catch A -> 1\n    B -> 2") == "6: a single-line `catch` only holds one case"
+  assert complaint("def f() -> u64 = try g()? catch A -> 1, B -> 2") == "2: a single-line `catch` only holds one case"
+  assert complaint("def f() -> u64 = try g()? catch A -> 1 | B -> 2") == "2: a single-line `catch` only holds one case"
+  assert complaint("def f() -> u64 =\n  try g()?\n  catch\ndef h() = ()").contains("expected a case, or the cases indented on the next line")
 
 test "newtype alternatives must test the same wrapper without binding names" =
   let pre = "newtype A = u64\nnewtype B = u64\ndef f(x : A) -> bool = x is "

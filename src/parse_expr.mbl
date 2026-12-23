@@ -64,18 +64,19 @@ def Parser.piped(mut p : Parser, lo : u64, above : ExprId, in_step : bool) -> Ex
       fail bad(p.here().span, "the step above gives nothing to pipe",
         "to pipe the value in it, indent this line further")
     if p.dangles(lo, left) then
-      fail bad(p.here().span, "it isn't clear whether this `|>` is for the whole `if` or only for its last part",
-        "for what either part gives, start this line in the column of the `if`; for the last part alone, write the `|>` on its line")
+      let word = if p.ast.exprs[left.raw].kind is .If { .. } then "if" else "try"
+      fail bad(p.here().span, "it isn't clear whether this `|>` is for the whole `$word` or only for its last part",
+        "for what either part gives, start this line in the column of the `$word`; for the last part alone, write the `|>` on its line")
     p.start = p.pos
     left = p.operators(lo, left, 1)?
   p.nest = nest
   left
 
---- Whether the next line hangs under an `if` that began at `lo`, further in than it, and so looks like
---- part of what is after the `else`.
+--- Whether the next line hangs under an `if` or `try` that began at `lo`, further in than it, and so
+--- looks like part of what is after the `else` or `catch`.
 def Parser.dangles(p : Parser, lo : u64, above : ExprId) -> bool =
   let e = p.ast.exprs[above.raw]
-  e.kind is .If { .. } and e.span.lo == lo and p.here().col > lo - line_start(p.src, lo) + 1
+  e.kind is (.If { .. } | .TryCatch { .. }) and e.span.lo == lo and p.here().col > lo - line_start(p.src, lo) + 1
 
 --- A body that is only part of a value, so a `|>` on a later line is for the whole of it.
 def Parser.branch(mut p : Parser) -> ExprId
@@ -589,7 +590,7 @@ def Parser.word(mut p : Parser) -> ExprId
   if p.eat("try") then
     let body = p.branch()?
     if p.eat("catch") then
-      let arms = p.arms()?
+      let arms = p.catch_arms()?
       return p.expr(lo, .TryCatch { body, arms })
     return p.expr(lo, .TryResult { operand = body })
   if word == "let" or word == "for" or word == "while" or word == "defer" or word == "assert"
@@ -641,19 +642,39 @@ def no_tasks(at : Span, word : str) -> Diag =
   bad(at, "`$word` has nothing to run",
     "indent its steps on the next lines; `$word` is a keyword, so it can't be a name")
 
+def Parser.arm(mut p : Parser, inline : bool) -> Arm
+  fails Diag =
+  if p.at("..") and p.next_is("$$") then
+    let lo = p.here().span.lo
+    let value = p.splices()?
+    let pat = p.pat(lo, .Splices { value })
+    return Arm { pat, guard = .None, body = value }
+  let pat = p.pattern()?
+  let guard : Option ExprId = if p.eat("if") then .Some(p.expression()?) else .None
+  if p.at("=") and p.next_is(">") then fail bad(p.here().span, "cases use `->`", "")
+  let _ = p.expect("->")?
+  Arm { pat, guard, body = if inline then p.branch()? else p.body_or_gap() }
+
 def Parser.arms(mut p : Parser) -> Vec Arm
   fails Diag =
-  p.lines("the cases", \(mut p) ->
-    if p.at("..") and p.next_is("$$") then
-      let lo = p.here().span.lo
-      let value = p.splices()?
-      let pat = p.pat(lo, .Splices { value })
-      return Arm { pat, guard = .None, body = value }
-    let pat = p.pattern()?
-    let guard : Option ExprId = if p.eat("if") then .Some(p.expression()?) else .None
-    if p.at("=") and p.next_is(">") then fail bad(p.here().span, "cases use `->`", "")
-    let _ = p.expect("->")?
-    Arm { pat, guard, body = p.body_or_gap() })?
+  p.lines("the cases", \(mut p) -> p.arm(false)?)?
+
+--- Either an indented block of cases, or one inline case on the line of `catch`.
+def Parser.catch_arms(mut p : Parser) -> Vec Arm
+  fails Diag =
+  if p.at_block() then return p.arms()?
+  if not p.visible() or p.here().line_start then
+    fail p.unexpected("a case, or the cases indented on the next line")
+  let arm = p.arm(true)?
+  let more_indented =
+    p.limit > 0 and p.at_block() and not p.at_where()
+      and not (p.at("|>") or p.at("else") or p.at("then") or p.at("catch") or p.at(")") or p.at("]") or p.at("}"))
+  let trailing_sep =
+    not p.here().line_start and (p.at("->") or p.limit > 0 and (p.at(",") or p.at(";")))
+  if more_indented or trailing_sep then
+    fail bad(p.here().span, "a single-line `catch` only holds one case",
+      "put `catch` on its own line and indent each case below it")
+  [arm]
 
 --- A layer, or `Service = layer` to have it stand in for another service.
 def Parser.provided(mut p : Parser) -> ExprId

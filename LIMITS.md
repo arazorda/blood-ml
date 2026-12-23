@@ -30,6 +30,8 @@ These hold in hand-written `.blood` files too.
 | Names from `is` end with their line: `let ok = o is .Some(n)`, then `n`, is refused. Those in the `if` of a `case` branch don't reach its body either. | Use `case`, or use `n` in the same condition. |
 | Passing `view Vec a` or `view std.bytes.Bytes` to a generic expecting `[a]` is refused (`expected [T0], found view std.Vec<..>`). | Pass `.view_of()`, or call a method directly. |
 | Calling a function that returns a `view str` directly on `x ?? ""`, `if`, `case` or another such call is refused ("a view into this value outlives the copy of it made here"). | Name it with `let` first, or take the part inside each branch. |
+| Passing a `view str` slice (inline or in a `let`) to a function taking `str` that has any `s.clone()` return path is refused with `view_escapes`, even with `-> str from nothing`. Reported in [anomalyco/blood#363](https://github.com/anomalyco/blood/issues/363) and [anomalyco/blood#1610](https://github.com/anomalyco/blood/issues/1610) (fixed on `dev`). | Take `view str` on the callee, avoid `s.clone()`, or pass `(text, start, end)`. |
+| An unannotated `let` with an `if` mixing `[item]` and `Vec a` fails in both branch orders (`expected [T; 1], found Vec<T>` and vice versa). Reported as [anomalyco/blood#2928](https://github.com/anomalyco/blood/issues/2928). | Annotate the binding: `let base : Vec a = if .. then [item] else xs.clone()`. |
 
 ### Functions
 
@@ -74,6 +76,15 @@ These hold in hand-written `.blood` files too.
 |---|---|
 | An `@indirect` op in an `extern service` refuses `std.ffi.CFn<fn(...) -> ...>` (and `std.ffi.Ptr<T>`) during lowering with `[lower] unsupported effects`. Reported as [anomalyco/blood#567](https://github.com/anomalyco/blood/issues/567). | Pass the function pointer as a raw `u64` (e.g. `fp.raw()`). |
 | When `[lower] unsupported effects` fires after an `if ... { return ... }`, the error points at an unrelated earlier expression instead of the failing call. Reported as [anomalyco/blood#568](https://github.com/anomalyco/blood/issues/568). | Check the `extern service` calls later in the function. |
+
+### Packages and `tui`
+
+| What happens | Do this |
+|---|---|
+| `entry: "my_app.main"` in `package.blood` looks for `main` in `module my_app`; writing `module my_app.main` defines `my_app.main.main` and refuses `provide std.sys.Host` as a non-root. Related: [anomalyco/blood#2412](https://github.com/anomalyco/blood/issues/2412). | Use `module my_app` with `pub def main()`, or set `entry: "my_app.main.main"`. |
+| In `workspace.blood`, listing two `Grant`s for the same transitive package along different `via` paths (as two `blood pkg add` runs print) fails `blood pkg lock` with `'grants' names '<pkg>' twice`. Reported as [anomalyco/blood#2926](https://github.com/anomalyco/blood/issues/2926). | Keep a single `Grant` for that package; it covers every transitive path. |
+| Calling `tui.run` fails `blood check` with `cannot provide std.os.Libc: package does not declare capability .Ffi`, even when `Dep { name: "tui", allow_ffi: true }` is set. Reported as [anomalyco/blood#2927](https://github.com/anomalyco/blood/issues/2927). | Add `ffi: Ffi {}` to the app's `package.blood`. |
+| `tui.run` hardcodes fds `0` and `1` while `tui.run_with_host` is `priv` and `std.os.Libc` has no `dup2`, so piped-stdin TUI apps can't pass a `/dev/tty` host. Reported as [anomalyco/blood#2929](https://github.com/anomalyco/blood/issues/2929). | On POSIX, drain stdin, close fd `0`, and `Libc.open("/dev/tty", 2, 0)` before `tui.run`, or drive `tui.Runtime` manually. |
 
 ## blood-ml's limits
 

@@ -58,6 +58,10 @@ test "a branch goes back to the line it belongs to" {
     assert tidy("def f() =\n  let x = if a then\n              1\n            else\n              2\n  x\n") == want
     assert tidy("def f() =\n  g(if a then\n      1\n    else\n      2)\n") == "def f() =\n  g(if a then\n    1\n  else\n    2)\n"
     assert tidy("def f() =\n  let x = try\n        g()?\n      catch\n        E.A -> 1\n        E.Bcd -> 2\n  x\n") == "def f() =\n  let x = try\n    g()?\n  catch\n    E.A   -> 1\n    E.Bcd -> 2\n  x\n"
+    assert (tidy("def f() =\n  try   g()?   catch   IoError{..}->\"\"\n") == "def f() =\n  try g()? catch IoError { .. } -> \"\"\n")
+    assert (tidy("def f() =\n  let x = try\n        g()?\n      catch IoError{..}->\"\"\n  x\n") == "def f() =\n  let x = try\n    g()?\n  catch IoError { .. } -> \"\"\n  x\n")
+    assert (tidy("def f() =\n  try\n    g()?\n  catch IoError { .. } ->\n    log()\n    ()\n") == "def f() =\n  try\n    g()?\n  catch IoError { .. } ->\n    log()\n    ()\n")
+    assert tidy("def f(x : Option str) -> str =\n  case x of\n    .Some(p) -> try\n      g(p)?\n    catch E -> \"\"\n    .None -> \"\"\n") == "def f(x : Option str) -> str =\n  case x of\n    .Some(p) -> try\n      g(p)?\n    catch E -> \"\"\n    .None -> \"\"\n"
 }
 
 test "cases line up inside brackets too" {

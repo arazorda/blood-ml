@@ -162,7 +162,7 @@ priv fn rows_of(src: str, toks: Vec<Token>, lines: Vec<Line>) -> Vec<Row> {
         if top { in_record = starts_record(src, toks, l) }
         let (text, arrow, colon) = spaced(src, toks, l)
         let (kind, mark): (RowKind, u64) = {
-            if level.cases && arrow > 0 && !text.ends_with("->") { (.Case, arrow) } else if in_record && !top && !inside && colon > 0 { (.Field, colon) } else { (.Other, 0) }
+            if level.cases && word != "catch" && arrow > 0 && !text.ends_with("->") { (.Case, arrow) } else if in_record && !top && !inside && colon > 0 { (.Field, colon) } else { (.Other, 0) }
         }
         rows.push(Row { col, text, comment: l.comment.clone(), mark, kind, blank: blank && (!deeper || !waiting.is_empty()), top, leads })
         waiting = []

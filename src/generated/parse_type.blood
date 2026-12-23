@@ -225,6 +225,7 @@ priv fn Parser.pattern_here(mut p: Parser) -> PatId fails { Diag } {
     let t = p.here()
     let lo = t.span.lo
     if p.at("$$") { return p.pattern_splice(lo)? }
+    if p.at("move") || p.at("mut") { fail bad_pattern_access(t.span, p.here_text()) }
     if p.at("_") {
         let _ = p.take()
         return p.ast.pat(t.span, .Wild)
@@ -292,6 +293,9 @@ priv fn Parser.pattern_fields(mut p: Parser) -> (Vec<PatField>, bool) fails { Di
                 rest = true
                 break
             }
+            if (p.at("move") || p.at("mut")) && !p.next_is("=") && p.toks[p.pos + 1].kind == .Word {
+                fail bad_pattern_access(p.here().span, p.here_text())
+            }
             let name = p.field_name()?
             let pat: Option<PatId> = if p.eat("=") { .Some(p.pattern()?) } else { .None }
             fields.push(PatField { name, pat })
@@ -320,13 +324,21 @@ priv fn Parser.pattern_splice(mut p: Parser, lo: u64) -> PatId fails { Diag } {
     p.pat(lo, .Spliced { owner, variant, name, fields, rest })
 }
 
+priv fn bad_pattern_access(span: Span, word: str) -> Diag {
+    if word == "move" {
+        bad(span, "`move` goes on the value being matched, not inside a pattern", "write `case move x of` or `let Pat = move x`")
+    } else {
+        bad(span, "`mut` isn't used in patterns", "delete this `mut`: bindings in a pattern need no `mut`")
+    }
+}
+
 /// Whether `.Some` is followed by its one payload, side by side: `.Some x`.
 priv fn Parser.at_pattern_atom(p: Parser) -> bool {
     if !p.visible() || p.here().line_start { return false }
     match p.here().kind {
         .Word => {
             let w = p.here_text()
-            !is_reserved(w) || w == "true" || w == "false"
+            !is_reserved(w) || (w is "true" | "false" | "move" | "mut")
         }
         .Number | .Char | .Text => true,
         .Op => p.at(".") && p.toks[p.pos + 1].kind == .Word || p.at("$$"),
