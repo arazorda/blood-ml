@@ -1,0 +1,77 @@
+--- A copy of a project where unsaved text is checked, so that nothing in the project itself changes and
+--- `blood` can keep what it has already worked out.
+module blood_ml
+
+import std.sys (Env, Fs, IoError, Process)
+
+--- Where the copy of the project at `root` is kept.
+pub def shadow_folder(root : str) -> str
+  needs Env =
+  let cache = Env.var("XDG_CACHE_HOME") ?? ""
+  let home = Env.var("HOME") ?? "/tmp"
+  let name = root[(root.rfind("/") ?? return "$home/.cache/blood-ml/root") + 1..root.len()].clone()
+  "${if cache.is_empty() then "$home/.cache" else cache}/blood-ml/$name-${std.hash.fnv1a(std.bytes.of_str(root))}"
+
+def put(folder, rel, text : str, mut kept : Set str)
+  needs Fs
+  fails IoError =
+  let _ = kept.insert(rel.clone())
+  let path = "$folder/$rel"
+  if (Fs.read_text(path) ?? "") == text and Fs.exists(path)? then return
+  Fs.make_dir_all(path[0..path.rfind("/") ?? 0].clone())?
+  std.sys.write_text(path, text)?
+
+--- Makes the copy in `folder` match `p`, with `drafts` as its generated files. A module with a gap in it
+--- gets the function that fills gaps.
+pub def mirror(p : Project, folder : str, drafts : Vec Draft)
+  needs Fs, Process
+  fails IoError, Malformed =
+  let kept : Set str = Set.new()
+  let folders = [joined(q, "") for q in p.packages]
+  folders.push("")
+  for dir in folders
+    for name in ["package.blood", "package.lock", "workspace.blood", "workspace.lock"]
+      if Fs.exists("${p.root}/$dir$name")? then
+        put(folder, "$dir$name", Fs.read_text("${p.root}/$dir$name")?, mut kept)?
+  for src in p.srcs
+    for f in written_by_hand(p, src)?
+      put(folder, f, Fs.read_text("${p.root}/$f")?, mut kept)?
+  let filled : Vec str = []
+  for d in drafts
+    -- Without its `module` line there is nowhere to put it.
+    if d.home.is_empty() then continue
+    let fill = d.gaps and not filled.contains(d.home)
+    if fill then filled.push(d.home.clone())
+    put(folder, d.made.to_, if fill then "${d.made.text}$GAP_DEF" else d.made.text, mut kept)?
+  -- A package that moved would otherwise be there twice.
+  for old in all_files(folder, "")?
+    if not kept.contains(old) then Fs.remove("$folder/$old")?
+  copy_packages(p.root, folder)?
+
+--- Every file under `folder/rel` but those in hidden folders, which are `blood`'s own.
+def all_files(folder, rel : str) -> Vec str
+  needs Fs
+  fails IoError =
+  let out : Vec str = []
+  for e in Fs.list(joined(folder, rel))?
+    if e.name.starts_with(".") then continue
+    if e.kind is .Dir then
+      for f in move all_files(folder, joined(rel, e.name))?
+        out.push(f)
+    else out.push(joined(rel, e.name))
+  out
+
+--- Copies the packages `blood pkg` fetched, once for each change of the lock.
+def copy_packages(root, folder : str)
+  needs Fs, Process
+  fails IoError, Malformed =
+  if not Fs.exists("$root/package.lock")? or not Fs.exists("$root/.blood/pkgs")? then return
+  let lock = Fs.read_text("$root/package.lock")?
+  let note = "$folder/.blood/copied.lock"
+  if (Fs.read_text(note) ?? "") == lock then return
+  Fs.make_dir_all("$folder/.blood/pkgs")?
+  let cmd = std.sys.command("cp")
+  for w in ["-R", "$root/.blood/pkgs/.", "$folder/.blood/pkgs"]
+    std.sys.arg(mut cmd, w)
+  let ran = Process.run_status(cmd)?
+  if exit_code(ran.status) == 0 then std.sys.write_text(note, lock)?

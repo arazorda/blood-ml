@@ -1,0 +1,346 @@
+--- Carries positions and wording from generated Blood back to the `.mbl` source.
+module blood_ml
+
+--- One generated file and where its text came from.
+pub record Made
+  --- The `.mbl` file, as shown to the user.
+  pub from_ : str
+  pub src   : str
+  --- The generated file, relative to the package root.
+  pub to_   : str
+  pub text  : str
+  pub segs  : Vec Seg
+  pub known : Vec Known = []
+
+--- The source of the smallest piece that holds all of `text[lo..hi]`.
+pub def source_of(m : Made, lo, hi : u64) -> Option Span =
+  let best : Option Seg = .None
+  for s in m.segs
+    if s.lo > lo or s.hi < hi then continue
+    if best is .Some(b) and b.hi - b.lo <= s.hi - s.lo then continue
+    best = .Some(s)
+  case best of
+    .Some(b) -> .Some(b.src)
+    .None    -> .None
+
+--- The source of 1-based line `line`: that of the longest piece starting at its first word, or
+--- failing that of whatever holds the word.
+def source_of_line(m : Made, line : u64) -> Option Span =
+  let lo = offset_of(m.text, line - 1, 0)
+  let end = line_end(m.text, lo)
+  while lo < end and m.text.byte(lo) == ' '
+    lo += 1
+  source_of(m, lo, if lo < end then lo + 1 else lo)
+
+--- Where `text` next names `m`'s generated file, as `PATH:`, from the path's first byte to past the
+--- colon. In a workspace Blood writes paths from the workspace's folder, so another member's file of
+--- the same name isn't a match.
+pub def place_in(text, root : str, m : Made) -> Option Span =
+  let want = "${m.to_}:"
+  let full = "$root/$want"
+  let from_ : u64 = 0
+  while true
+    let at = from_ + (text[from_..text.len()].find(want) ?? return .None)
+    let lo = at
+    while lo > 0 and is_path_byte(text.byte(lo - 1))
+      lo -= 1
+    let hi = at + want.len()
+    if full == text[lo..hi] or full.ends_with("/${text[lo..hi]}") then return .Some(Span { lo, hi })
+    from_ = hi
+  .None
+
+def is_path_byte(b : u8) -> bool = is_word_byte(b) or b == '/' or b == '.' or b == '-' or b >= 128
+
+--- `out` with every `GENERATED:line[:col]` replaced by its place in the `.mbl` file.
+pub def rewrite_places(out, root : str, made : Vec Made) -> str =
+  let text = out.clone()
+  for m in made
+    let done = ""
+    let rest = text.clone()
+    while place_in(rest, root, m) is .Some(found)
+      let Span { lo = at, hi = i } = found
+      let line : u64 = 0
+      while i < rest.len() and is_digit(rest.byte(i))
+        line = line * 10 + digit(rest, i)
+        i += 1
+      let col : u64 = 0
+      if line > 0 and i + 1 < rest.len() and rest.byte(i) == ':' and is_digit(rest.byte(i + 1)) then
+        i += 1
+        while i < rest.len() and is_digit(rest.byte(i))
+          col = col * 10 + digit(rest, i)
+          i += 1
+      let span : Option Span =
+        if line == 0 then .None
+        else if col == 0 then source_of_line(m, line)
+        else
+          let lo = offset_of(m.text, line - 1, col - 1)
+          source_of(m, lo, lo)
+      done.push(rest[0..at])
+      case span of
+        .Some(s) ->
+          let p = place_of(m.src, s.lo)
+          done.push("${m.from_}:${p.line}")
+          if col > 0 then done.push(":${p.col}")
+        .None -> done.push(rest[at..i])
+      rest = rest[i..rest.len()].clone()
+    done.push(rest)
+    text = done
+  text
+
+def digit(s : str, i : u64) -> u64 = (s.byte(i) - '0').to_u64()
+
+--- A refusal from `blood`, before translation.
+pub record Refusal
+  pub code    : str
+  pub message : str
+  pub hint    : str
+
+--- The refusal in blood-ml's words. The commonest get wording of their own; the rest keep Blood's,
+--- with types written side by side.
+pub def explain(m : Made, r : Refusal, span : Span) -> Diag =
+  let message = without_note(r.message, " (moved at expr ")
+  let q = quoted(message)
+  let q = [if x.contains(".") or x.contains("<") then ml_type(m.known, x) else x.clone() for x in q]
+  case r.code of
+    _ if message.starts_with("expected ") and message.contains(" argument") and message.contains(", got ") ->
+      let want = between(message, "expected ", " argument")
+      let got = between("$message:", ", got ", ":")
+      bad(span, "this takes $want argument${if want == "1" then "" else "s"}, but gets $got", "")
+    "moved_read_param" if q.len() > 0 ->
+      let x = q[0]
+      -- A newtype handed over by name becomes a lambda whose `raw` the user never wrote.
+      let wrote = m.src[span.lo..span.hi].clone()
+      if x == "raw" and not wrote.contains("raw") then
+        return bad(span, "`$wrote` would keep its value, but here it is only borrowed",
+          "write `\\x -> $wrote(x.clone())`")
+      bad(span, "`$x` is only borrowed here, so it can't be given away",
+        "plain parameters are borrows: write `move $x : ...` in the parameters to take it over, or use `$x.clone()` here")
+    "type_mismatch" if q.len() > 1 and message.starts_with("expected ") ->
+      let want = q[0].clone()
+      let got = q[1].clone()
+      if message.contains("cannot prove this value") then
+        let rule = between(message, "this value is in ", " on this path")
+        let limit = if rule.is_empty() then "" else " (it must be in $rule)"
+        return bad(span, "this `$got` might not be a `$want`$limit",
+          "check it first with `if`, use `$want(x)` to stop the program when it isn't, or `$want.check(x)` for an `Option`")
+      bad(span, "this should be `$want`, but it is `$got`", "")
+    "unbound_name" ->
+      let name = if q.len() > 0 then q[0].clone() else message[0..message.find(" ") ?? message.len()].clone()
+      bad(span, "`$name` isn't defined here",
+        advice(name,
+          [ml_type(m.known, "$g") for g in between("$message ", "did you mean ", "? ").split(" or ")]))
+    "unhandled_failure" if q.len() > 0 ->
+      let errors = raised(q)
+      let list = std.text.join(errors, ", ")
+      if message.contains(" raises ") then
+        bad(span, "`${q[0]}` can fail with $list",
+          "add `?` to pass the error on, or `?? value` to use a fallback")
+      else
+        bad(span, "this can fail with `${q[0]}`, which the function doesn't say",
+          "add `fails ${q[0]}` under the signature, or handle it with `try`/`catch`")
+    "service_wiring" if q.len() > 0 ->
+      let s = q[0].clone()
+      bad(span, "this needs `$s`, which the function doesn't say",
+        "add `needs $s` under the signature, or supply it with `provide $s`")
+    "cannot_mutate_immutable_borrow" ->
+      bad(span, "this is only borrowed, so it can't be changed",
+        "write `mut` before the parameter, or change a `.clone()`")
+    "contract_violation_static" ->
+      bad(span, "this breaks a rule the function requires",
+        "look at its `requires` line and at its refined parameter types")
+    "view_escapes" ->
+      let near = between(r.hint, "borrows ", "past its")
+      let lender = quoted(if near.is_empty() then between(r.hint, "a view of ", "past its") else near)
+      let whose = if lender.len() > 0 then "`${lender[0]}`" else "another value"
+      bad(span, "this borrows from $whose, so it can't be kept or handed back",
+        "add `.clone()` to keep a copy")
+    "type_mismatch" if message.contains("type is still open") ->
+      bad(span, "this needs a type", "write it on the binding or the argument, such as `let n : u64 = ..`")
+    "trait_impl" if q.len() > 0 ->
+      -- "no impl of `Show` for `Line`", or "no impl of the required trait for `Line`".
+      let named = message.starts_with("no impl of `")
+      let need = if named then q[0].clone() else ""
+      if named and q.len() < 2 then
+        return bad(span, "this lacks `$need`", "add it with `deriving`, or write an `impl`")
+      let t = if named then q[1].clone() else q[0].clone()
+      let help =
+        if is_type_var(t) then
+          "say what it has, such as `given ${if named then need else "Clone"} $t`, under the signature, or under the `impl` that `$t` belongs to"
+        else if named then "add `deriving $need` to `$t`, or write `impl $need for $t`"
+        else "add it with `deriving`, or write an `impl` for `$t`"
+      bad(span, if named then "`$t` lacks `$need`" else "`$t` lacks a trait this needs", help)
+    "linear_not_consumed" if q.len() > 0 ->
+      bad(span, "`${q[0]}` has to be used up before this ends",
+        "on every path, hand it over with `move`, or finish it: a `fork` ends with `.join()` or `.cancel()`")
+    "convention_mismatch" if message.contains("expects `move`") or message.contains("the callee keeps") ->
+      let wrote = m.src[span.lo..span.hi].clone()
+      bad(span, "this has to take its input over",
+        if starts_upper(wrote) and not wrote.contains("(") then "write `\\(move x) -> $wrote(move x)`"
+        else "hand the value over with `move`; for a lambda, write `\\(move x) -> ..`")
+    "convention_mismatch" if message.contains("expects `view`") or message.contains("the callee only reads") ->
+      bad(span, "this only gets to read its input", "drop the `move` or `mut`")
+    "duplicate_definition" if message.contains("first declared at ") ->
+      let head = message[0..message.find(" (") ?? message.len()].clone()
+      let name = last_part(head)
+      let first = between(message, "first declared at ", ", ")
+      if m.src[span.lo..span.hi].starts_with("test ") then
+        bad(span, "this test has the same name as `$name`, at $first",
+          "give the test a title of two words or more")
+      else bad(span, "`$name` is already defined, at $first", "rename one of them")
+    "privacy_violation" if message.starts_with("priv struct ") ->
+      let wrote = m.src[span.lo..span.hi].clone()
+      let name =
+        if wrote.contains("{") and starts_upper(wrote) then "`${wrote[0..wrote.find("{") ?? 0].trim()}`"
+        else "a record"
+      if message.contains("pattern") then
+        bad(span, "this takes $name apart, but not all of its fields are public here",
+          "read the public ones by name, as in `x.field`")
+      else
+        bad(span, "$name can't be built here, because not all of its fields are public",
+          "call a function its module offers for this, or make the fields `pub`")
+    "derive_attr" if message.contains("remove Clone") ->
+      bad(span, "`Clone` can't be derived",
+        "leave it out: anything that isn't `linear` can already be cloned")
+    "invalid_operator" if q.len() > 0 and message.starts_with("found ") ->
+      bad(span, "this operator doesn't work on `${q[0]}`",
+        "`<` and `>` need `Ord`, which a type can derive; arithmetic only works on numbers")
+    "not_built_yet" if not message.contains("layer_step") ->
+      bad(span, "Blood can't compile this yet", "Blood calls what is missing `$message`")
+    _ if message.contains("layer_step") ->
+      bad(span, "a layer's state can only be a plain value or one call to a `def`",
+        "put the work in a `def`, and call that here")
+    -- "no method `.eat` on `app.Reader`", or only "eat" when the value has no name.
+    "dot_call" if message.starts_with("no method `.") and q.len() > 1 and not q[1].starts_with("std.")
+      and q[1].contains(".") ->
+      bad(span, ml_types(m.known, message),
+        "if another file defines it, both the method and its type have to be `pub`")
+    "dot_call" if not message.is_empty() and not message.contains(" ") ->
+      bad(span, "this has no method `.$message`",
+        "if another file defines it, both the method and its type have to be `pub`")
+    "untyped_literal" ->
+      bad(span, "this number needs a type",
+        "write it where the value is first bound, such as `let n : u64 = 1`")
+    "non_exhaustive_match" ->
+      bad(span, "this `case` misses ${variants(q)}", "add a branch for each, or `_ -> ...`")
+    _ ->
+      bad(span, if message.is_empty() then "Blood refuses this: ${r.code}" else ml_types(m.known, message),
+        "")
+
+pub def last_part(path : str) -> str =
+  let at = path.rfind(".") ?? return path.clone()
+  path[at + 1..path.len()].clone()
+
+--- What to do about an unknown `name`. Of Blood's guesses, those from `std` only help when they have the
+--- very name.
+pub def advice(name : str, guesses : Vec str) -> str =
+  let near : Vec str = []
+  for g in guesses
+    if g.is_empty() then continue
+    let home = g[0..g.rfind(".") ?? 0].clone()
+    if last_part(g) == last_part(name) and starts_upper(last_part(home)) and not starts_upper(last_part(g)) then
+      return "if it is a method, call it on its value: `x.${last_part(name)}(..)`"
+    if last_part(g) == last_part(name) and g.contains(".") then
+      return "it may be the one you get with `import ${g[0..g.rfind(".") ?? 0]} (${last_part(g)})`"
+    if not g.starts_with("std.") then near.push("`$g`")
+  if near.is_empty() then "check the spelling, or import it: `import some.module (${last_part(name)})`"
+  else "did you mean ${std.text.join(near, " or ")}?"
+
+--- The errors in "`f` raises `A`, `B`, which are not handled here": all but the first and the advice.
+def raised(q : Vec str) -> Vec str =
+  let out : Vec str = []
+  for i in 1..q.len()
+    if q[i].starts_with("try") or q[i].starts_with("catch") then break
+    out.push("`${q[i]}`")
+  out
+
+--- `s` without the parenthesised note opening with `open`.
+def without_note(s, open : str) -> str =
+  let lo = s.find(open) ?? return s.clone()
+  let n = s[lo..s.len()].find(")") ?? return s.clone()
+  "${s[0..lo]}${s[lo + n + 1..s.len()]}"
+
+def variants(q : Vec str) -> str =
+  let out : Vec str = []
+  for x in q
+    if starts_upper(x) then out.push("`.$x`")
+  if out.is_empty() then "some values" else std.text.join(out, ", ")
+
+def between(s, open, close : str) -> str =
+  let start = s.find(open) ?? return ""
+  let lo = start + open.len()
+  let n = s[lo..s.len()].find(close) ?? return ""
+  s[lo..lo + n].clone()
+
+--- Every `backticked` part of `s`, without its backticks.
+pub def quoted(s : str) -> Vec str =
+  let out : Vec str = []
+  let inside = false
+  for part in s.split("`")
+    if inside then out.push("$part")
+    inside = not inside
+  out
+
+def ml_types(known : Vec Known, s : str) -> str =
+  let out = ""
+  let inside = false
+  for part in s.split("`")
+    if inside then out.push("`${ml_type(known, "$part")}`") else out.push(part)
+    inside = not inside
+  out
+
+--- `std.Vec<std.Option<u64>>` as blood-ml writes it: `Vec (Option u64)`. Other text is unchanged.
+pub def ml_type(known : Vec Known, s : str) -> str =
+  let at : u64 = 0
+  let out = ""
+  while at < s.len()
+    let lo = at
+    out.push(ml_term(known, s, mut at, false))
+    if at == lo then
+      at = char_end(s, at, s.len())
+      out.push(s[lo..at])
+  out
+
+--- One path with its `<..>` arguments, or "" when `s[at]` starts none.
+def ml_term(known : Vec Known, s : str, mut at : u64, nested : bool) -> str =
+  let lo = at
+  while at < s.len() and (is_word_byte(s.byte(at)) or s.byte(at) == '.')
+    at += 1
+  let name = s[lo..at].clone()
+  name = shortened(known, name)
+  -- Anything but `Name<` is prose or an operator: hand the word back as it stands.
+  if name.is_empty() or at >= s.len() or s.byte(at) != '<' or not s.contains(">") then return name
+  at += 1
+  let out = name
+  while at < s.len() and s.byte(at) != '>'
+    let start = at
+    let arg = ml_term(known, s, mut at, true)
+    if at == start then
+      -- A tuple or slice argument: take it whole.
+      let depth : u64 = 0
+      while at < s.len() and (depth > 0 or s.byte(at) != ',' and s.byte(at) != '>')
+        if s.byte(at) == '(' or s.byte(at) == '[' then depth += 1
+        if (s.byte(at) == ')' or s.byte(at) == ']') and depth > 0 then depth -= 1
+        at += 1
+      arg = s[start..at].clone()
+    out.push(" $arg")
+    while at < s.len() and (s.byte(at) == ',' or s.byte(at) == ' ')
+      at += 1
+  if at < s.len() then at += 1
+  if nested then "($out)" else out
+
+--- `path` as the file itself would write it.
+def shortened(known : Vec Known, path : str) -> str =
+  for p in PRELUDE
+    if path == "std.$p" then return p.clone()
+  for k in known
+    if path == k.full then return if k.short.is_empty() then path.clone() else k.short.clone()
+    if path.starts_with("${k.full}.") then
+      let rest = path[k.full.len() + 1..path.len()].clone()
+      return if k.short.is_empty() then rest else "${k.short}.$rest"
+  path.clone()
+
+--- The names Blood has in scope everywhere.
+const PRELUDE : [str; 13] = [
+  "Vec", "Option", "Result", "Map", "Set", "Ord", "Eq", "Hash", "Show", "Clone", "Copy", "NotFound",
+  "Malformed"
+]

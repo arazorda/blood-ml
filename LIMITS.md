@@ -35,6 +35,9 @@ These hold in hand-written `.blood` files too.
 | A lambda can't be stored in a name or a record. | Pass it straight to a call. |
 | A callback's type can't say `needs`. | Pass a lambda; it may use the services around it when the function it goes to is `@inline`, as `ui.app.run` is. |
 | There is one variable for errors, so `fails e` and `fails d` can't meet in one signature, and `e` can't also be a type there. | Use one letter for errors only. |
+| A method in one file is only found from another when the method and its type are both `pub`. The error says "no method". | Make both `pub`. |
+| A lambda can't take a pair apart: `\(a, b) -> ..` has two inputs. | `\v -> v.0`. |
+| `[x for x in move xs]` is refused: a list made with `for` only lends its items. | `x.clone()`, or a `for` that pushes. |
 | A `catch` arm can't start with a dot. | `LineError.TooShort -> ..`, not `.TooShort -> ..`. |
 | A one-word test title clashes with a function of the same name. | Use two words or more. |
 
@@ -74,8 +77,8 @@ These hold in hand-written `.blood` files too.
 | `xs.map(OrderId)` only works where the input is lent and is a simple value. | `\(move x) -> OrderId(move x)`, or `\x -> OrderId(x.clone())`. |
 | `id is OrderId(n)` is refused because it always matches; `is (OrderId(1) \| OrderId(2))` is refused too. | `.raw` or `case`; `is OrderId(1 \| 2)`. |
 | `all`, `race`, `race_ok`, `scope`, `fork` and `with_timeout` are keywords, though Blood lets you use them as names. | Rename on import: `import a.b (all as every)`. After a dot they are fine: `xs.all(f)`, `P { scope = s }`. |
-| There is no way to write a type argument in an expression, such as Blood's `Option<u64>.None`. | Write the type on the `let`: `let x : Option u64 = .None`. |
-| There are no raw strings (Blood's `r#".."#`). | Escape with `\`. |
+| Types for a call go after the whole name: `Option.None @u64`, not `Option @u64.None`. | Blood takes them in either place. |
+| Several steps can't stand inside a line, as in Blood's `f({ let a = 1; a })`. | Name the value with `let`. |
 | Type variables are single letters. | `a`, not `elem`. |
 | There is no `extern`, `quote`, `open` or proof. | Write it in a `.blood` file beside; see [FUTURE.md](FUTURE.md). |
 
@@ -92,6 +95,14 @@ These hold in hand-written `.blood` files too.
 * `blood lint` reports on the generated files, and on downloaded packages.
 * Under `blood-ml run`, a program's errors pass through blood-ml, which puts `.mbl` lines in its crashes. So the program sees no terminal there and may leave out colours or progress bars. Its input and output are untouched. To give it all three, run `blood-ml check`, then `blood run`.
 * A package with dependencies needs `blood pkg lock` once before `blood-ml check` works.
+
+### `blood-ml convert`
+
+* One thing blood-ml can't write stops the whole file, and only the first is reported. Fix it in the Blood, or move that definition to a file of its own.
+* It refuses a function whose type variables aren't in the order its types name them, since a call could give them in that order.
+* In a type others can't see, fields lose their `pub`, which makes no difference.
+* Names that are keywords in blood-ml get a `_`, but not those of functions and types. Rename these first.
+* Files next to each other are converted one by one, so names of a sibling type stay as they were.
 
 ### In the editor
 

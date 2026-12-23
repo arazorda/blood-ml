@@ -1,0 +1,84 @@
+--- Source spans, and errors that point at them.
+module blood_ml
+
+--- Half-open byte offsets into one source file.
+pub record Span
+  pub lo : u64
+  pub hi : u64
+  deriving Copy, Eq
+
+pub def Span.to(a, b : Span) -> Span = Span { lo = a.lo, hi = if b.hi > a.hi then b.hi else a.hi }
+
+--- One problem in one file. `help` says what to write instead, or is empty.
+pub record Diag
+  pub span    : Span
+  pub message : str
+  pub help    : str = ""
+  deriving Eq
+
+--- A 1-based line and column; the column counts characters, not bytes.
+pub record Place
+  pub line : u64
+  pub col  : u64
+  deriving Copy, Eq
+
+--- The byte offset where the line holding `at` starts.
+pub def line_start(src : str, at : u64) -> u64 =
+  let i = if at < src.len() then at else src.len()
+  while i > 0 and src.byte(i - 1) != '\n'
+    i -= 1
+  i
+
+--- The byte offset where the line holding `at` ends, before its newline.
+pub def line_end(src : str, at : u64) -> u64 =
+  let i = if at < src.len() then at else src.len()
+  while i < src.len() and src.byte(i) != '\n'
+    i += 1
+  i
+
+--- Characters in `src[lo..hi]`: every byte that does not continue a UTF-8 sequence.
+def count_chars(src : str, lo, hi : u64) -> u64 =
+  let n : u64 = 0
+  for i in lo..hi
+    if src.byte(i) & 0xc0u8 != 0x80u8 then n += 1
+  n
+
+pub def place_of(src : str, at : u64) -> Place =
+  let end = if at < src.len() then at else src.len()
+  let line : u64 = 1
+  for i in 0..end
+    if src.byte(i) == '\n' then line += 1
+  Place { line, col = count_chars(src, line_start(src, end), end) + 1 }
+
+--- The byte offset of 0-based `line` and 0-based byte `col`, clamped to the end of that line.
+pub def offset_of(src : str, line, col : u64) -> u64 =
+  let at : u64 = 0
+  let left = line
+  while left > 0 and at < src.len()
+    if src.byte(at) == '\n' then left -= 1
+    at += 1
+  let end = line_end(src, at)
+  if at + col < end then at + col else end
+
+--- `d` as a terminal message: what, where, the source line with the span underlined, and the fix.
+pub def render(d : Diag, path, src : str) -> str =
+  let at = place_of(src, d.span.lo)
+  let lo = line_start(src, d.span.lo)
+  let end = line_end(src, d.span.lo)
+  let gutter = "${at.line}"
+  let pad = repeat(" ", gutter.len())
+  let stop = if d.span.hi < end then d.span.hi else end
+  let width = if stop > d.span.lo then count_chars(src, d.span.lo, stop) else 1
+  let out =
+    "error: ${d.message}\n$pad --> $path:${at.line}:${at.col}\n$pad |\n$gutter | ${src[lo..end]}\n$pad | "
+  out.push(repeat(" ", at.col - 1))
+  out.push(repeat("^", width))
+  out.push("\n")
+  if not d.help.is_empty() then out.push("$pad = help: ${d.help}\n")
+  out
+
+pub def repeat(s : str, n : u64) -> str =
+  let out = ""
+  for _ in 0..n
+    out.push(s)
+  out

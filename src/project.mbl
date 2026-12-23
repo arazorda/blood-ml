@@ -1,0 +1,351 @@
+--- Finds the `.mbl` files of a package, or of every package in its workspace, writes their Blood next to
+--- them, and runs `blood` over the result.
+module blood_ml
+
+import std.sys (Fs, IoError, Process)
+
+pub record Project
+  --- The workspace's folder, or the package's when it is in none. Every other path starts here, as in
+  --- what `blood` prints.
+  pub root     : str
+  --- Where `blood` runs.
+  pub home     : str
+  --- Each package's folder; "" is `root` itself.
+  pub packages : Vec str
+  --- Each package's source folder, in the same order.
+  pub srcs     : Vec str
+
+--- Everything one build produced: files to write, and what to tell the user about the rest.
+pub record Build
+  pub made       : Vec Made
+  pub complaints : Vec str
+
+const FOLDER : str = "generated"
+
+--- What `blood` would work on from `from_`: the nearest package and its workspace, if it has one.
+--- Like `blood`, a package the workspace doesn't list is on its own.
+pub def find_project(from_ : str) -> Option Project
+  needs Fs
+  fails IoError, Malformed =
+  let dir = Fs.resolve(from_)?
+  let package = ""
+  while true
+    if package.is_empty() and Fs.exists("$dir/package.blood")? then package = dir.clone()
+    if Fs.exists("$dir/workspace.blood")? then
+      let members = find_members(dir)?
+      let here = if package.len() > dir.len() then package[dir.len() + 1..package.len()].clone() else ""
+      if package.is_empty() or members.contains(here) then
+        let srcs : Vec str = []
+        for m in members
+          srcs.push(source_folder(dir, m)?)
+        return .Some(Project {
+          root = dir.clone(),
+          home = if package.is_empty() then dir else package,
+          packages = members.clone(),
+          srcs
+        })
+      break
+    let cut = dir.rfind("/") ?? 0
+    if cut == 0 then break
+    dir = dir[0..cut].clone()
+  if package.is_empty() then return .None
+  .Some(Project {
+    root = package.clone(),
+    home = package.clone(),
+    packages = [""],
+    srcs = [source_folder(package, "")?]
+  })
+
+--- The source folder of the package in `root/rel`, relative to `root`.
+def source_folder(root, rel : str) -> str
+  needs Fs
+  fails IoError, Malformed =
+  let dir = joined(root, rel)
+  let named = field_texts(Fs.read_text("$dir/package.blood")?, "src")
+  let src = if named.len() > 0 then named[0].clone() else if Fs.exists("$dir/src")? then "src" else ""
+  if src.is_empty() then rel.clone() else joined(rel, src)
+
+--- The packages `root/workspace.blood` lists, relative to `root`.
+def find_members(root : str) -> Vec str
+  needs Fs
+  fails IoError, Malformed =
+  let out : Vec str = []
+  for m in field_texts(Fs.read_text("$root/workspace.blood")?, "members")
+    if m.ends_with("/**") then packages_in(root, m[0..m.len() - 3].clone(), true, mut out)?
+    else if m.ends_with("/*") then packages_in(root, m[0..m.len() - 2].clone(), false, mut out)?
+    else
+      let rel = if m == "." then "" else m.clone()
+      if not out.contains(rel) and Fs.exists("${joined(root, rel)}/package.blood")? then out.push(rel)
+  out
+
+def packages_in(root, rel : str, deep : bool, mut out : Vec str)
+  needs Fs
+  fails IoError =
+  if not Fs.exists("$root/$rel")? then return
+  let entries = Fs.list("$root/$rel")?
+  entries.sort_by \(a, b) -> a.name.cmp(b.name)
+  for e in entries
+    if not (e.kind is .Dir) or e.name.starts_with(".") or e.name == FOLDER then continue
+    let path = "$rel/${e.name}"
+    if not out.contains(path) and Fs.exists("$root/$path/package.blood")? then out.push(path.clone())
+    if deep then packages_in(root, path, true, mut out)?
+
+--- The strings given to `field` inside a manifest's own braces: one, or a list.
+pub def field_texts(manifest, field : str) -> Vec str =
+  let out : Vec str = []
+  let i : u64 = 0
+  let depth : u64 = 0
+  -- The last field named; the strings before the next one are its own.
+  let word = ""
+  while i < manifest.len()
+    let b = manifest.byte(i)
+    if b == '/' and i + 1 < manifest.len() and manifest.byte(i + 1) == '/' then
+      i = line_end(manifest, i)
+      continue
+    if b == '"' then
+      let end = text_end(manifest, i, manifest.len()) ?? return out
+      if word == field and depth == 1 then out.push(manifest[i + 1..end - 1].clone())
+      i = end
+      continue
+    if is_word_start(b) then
+      let lo = i
+      while i < manifest.len() and is_word_byte(manifest.byte(i))
+        i += 1
+      word = manifest[lo..i].clone()
+      continue
+    if b == '{' then depth += 1
+    if b == '}' and depth > 0 then depth -= 1
+    i += 1
+  out
+
+pub def joined(a, b : str) -> str = if a.is_empty() then b.clone() else "$a/$b"
+
+--- Files under `root/rel` ending in `ext`, relative to `root`. Skips hidden and generated folders, and
+--- packages nested in this one.
+def find_files(root, rel, ext : str, mut out : Vec str)
+  needs Fs
+  fails IoError =
+  let entries = Fs.list(joined(root, rel))?
+  entries.sort_by \(a, b) -> a.name.cmp(b.name)
+  for e in entries
+    let path = joined(rel, e.name)
+    case e.kind of
+      .Dir if not e.name.starts_with(".") and e.name != FOLDER ->
+        if not Fs.exists("$root/$path/package.blood")? then find_files(root, path, ext, mut out)?
+      .File if e.name.ends_with(ext) -> out.push(path)
+      _ -> ()
+
+--- One `.mbl` file as Blood, as far as it could be read, and what is wrong with it.
+pub record Draft
+  pub made   : Made
+  pub errors : Vec Diag
+  --- The names of definitions that aren't in the Blood at all.
+  pub lost   : Vec str
+  --- Whether something stands in for code in it.
+  pub gaps   : bool
+  --- Its module, and where each definition is in the source.
+  pub home   : str
+  pub items  : Vec Span
+
+--- Translates every `.mbl` file of `p` without writing anything. `open` has the text of files that may
+--- differ from the disk, by their path from `root`.
+pub def drafts(p : Project, open : Map str str) -> Vec Draft
+  needs Fs
+  fails IoError, Malformed =
+  -- Each file, and where its Blood goes.
+  let files : Vec (str, str) = []
+  let names = Names {}
+  for src in p.srcs
+    let found = ml_files(p, src)?
+    -- One that was never saved is only here.
+    for f in open.keys_view()
+      if f.ends_with(".mbl") and not found.contains(f) and is_within(p.root, src, f)? then
+        found.push(f.clone())
+    for f in found
+      let below = if src.is_empty() then f.clone() else f[src.len() + 1..f.len()].clone()
+      files.push((f.clone(), joined(src, "$FOLDER/${below[0..below.len() - 4]}.blood")))
+    for f in written_by_hand(p, src)?
+      add_blood_names(Fs.read_text("${p.root}/$f")?, mut names)
+  let sources : Vec str = []
+  for (f, _) in files
+    let text = open.get_cloned(f) ?? Fs.read_text("${p.root}/$f")?
+    sources.push(move text)
+  let parsed = [parse(src) for src in sources]
+  -- Any file may use or clash with a name from another, so all are known before the first is written.
+  for q in parsed
+    names.add(q.module)
+  let out : Vec Draft = []
+  for i in 0..files.len()
+    let (f, to) = files[i]
+    out.push(translate_one(f, sources[i], to, parsed[i], mut names))
+  out
+
+--- Everything the package or workspace `p` defines.
+pub def package_names(p : Project) -> Names
+  needs Fs
+  fails IoError, Malformed =
+  let names = Names {}
+  for src in p.srcs
+    for f in ml_files(p, src)?
+      names.add(parse(Fs.read_text("${p.root}/$f")?).module)
+    for f in written_by_hand(p, src)?
+      add_blood_names(Fs.read_text("${p.root}/$f")?, mut names)
+  names
+
+--- Whether `find_files` would look where `root/f` is, starting from `src`.
+def is_within(root, src, f : str) -> bool
+  needs Fs
+  fails IoError =
+  if not (src.is_empty() or f.starts_with("$src/")) then return false
+  let folder = src.clone()
+  let rest = f[(if src.is_empty() then 0 else src.len() + 1)..f.len()].clone()
+  let below = rest.split("/")
+  for k in 0..below.len() - 1
+    folder = joined(folder, "${below[k]}")
+    if below[k].starts_with(".") or below[k] == FOLDER or Fs.exists("$root/$folder/package.blood")? then
+      return false
+  true
+
+--- The `.mbl` files under `src`.
+pub def ml_files(p : Project, src : str) -> Vec str
+  needs Fs
+  fails IoError =
+  let out : Vec str = []
+  find_files(p.root, src, ".mbl", mut out)?
+  out
+
+--- The `.blood` files under `src` that aren't generated.
+pub def written_by_hand(p : Project, src : str) -> Vec str
+  needs Fs
+  fails IoError =
+  let out : Vec str = []
+  find_files(p.root, src, ".blood", mut out)?
+  out
+
+--- What to write for `p`, or what is wrong with it.
+pub def translate(p : Project) -> Build
+  needs Fs
+  fails IoError, Malformed =
+  let b = Build { made = [], complaints = [] }
+  for d in move drafts(p, Map.new())?
+    for e in d.errors
+      b.complaints.push(render(e, d.made.from_, d.made.src))
+    b.made.push(d.made)
+  b
+
+--- Adds what a hand-written file defines, and which of its methods may change what they are called on. A definition starts in the first column,
+--- after any `@..` and words such as `pub`.
+pub def add_blood_names(src : str, mut names : Names) =
+  let home = ""
+  for line in src.split("\n")
+    if line.is_empty() or not (is_word_start(line.byte(0)) or line.byte(0) == '@') then continue
+    let i : u64 = 0
+    let known = false
+    while i < line.len()
+      if line.byte(i) == '(' and not known then i += line[i..line.len()].find(")") ?? break
+      if not is_word_start(line.byte(i)) then
+        i += 1
+        continue
+      let lo = i
+      while i < line.len() and (is_word_byte(line.byte(i)) or line.byte(i) == '.')
+        i += 1
+      let word = line[lo..i].clone()
+      if known then
+        names.defs.push("$home.$word")
+        let inputs = i + (line[i..line.len()].find("(") ?? break)
+        let first = line[inputs + 1..line.len()].clone()
+        if word.contains(".") and (first.starts_with("mut ") or first.starts_with("move ")) then
+          names.changing.push(last_part(word))
+        break
+      if word == "namespace" then
+        while i < line.len() and line.byte(i) == ' '
+          i += 1
+        let from_ = i
+        while i < line.len() and (is_word_byte(line.byte(i)) or line.byte(i) == '.')
+          i += 1
+        home = line[from_..i].clone()
+        break
+      known = case word of
+        "fn" | "struct" | "enum" | "const" | "type" | "trait" | "service" | "layer" | "bundle" -> true
+        _ -> false
+
+--- `src`, already parsed, as Blood. `names` are the whole package's.
+pub def translate_one(from_, src, to_ : str, parsed : Parsed, mut names : Names) -> Draft =
+  let base = from_.split("/")
+  let e = emit(parsed.module, "${base[base.len() - 1]}", mut names)
+  let Emitted { gaps, text, segs, known, errors = unwritable } = move e
+  let errors = parsed.errors.clone()
+  for x in move unwritable
+    errors.push(x)
+  Draft {
+    made = Made { from_ = from_.clone(), src = src.clone(), to_ = to_.clone(), text, segs, known },
+    gaps,
+    errors,
+    lost = parsed.lost.clone(),
+    home = parsed.module.name.text.clone(),
+    items = [it.span for it in parsed.module.items]
+  }
+
+def find_generated(root, src : str, mut out : Vec str)
+  needs Fs
+  fails IoError =
+  let folder = joined(src, FOLDER)
+  if Fs.exists("$root/$folder")? then find_files(root, folder, ".blood", mut out)?
+
+--- Writes what changed, and deletes generated files whose source is gone. A file is only ever
+--- replaced or deleted when it carries our first line.
+pub def write_build(p : Project, b : Build)
+  needs Fs
+  fails IoError, Malformed, Occupied =
+  let old : Vec str = []
+  for src in p.srcs
+    find_generated(p.root, src, mut old)?
+  for f in old
+    if any_made(b, f) then continue
+    if Fs.read_text("${p.root}/$f")?.starts_with(BANNER) then Fs.remove("${p.root}/$f")?
+  for m in b.made
+    let path = "${p.root}/${m.to_}"
+    if Fs.exists(path)? then
+      let now = Fs.read_text(path)?
+      if now == m.text then continue
+      if not now.starts_with(BANNER) then fail Occupied { path = m.to_.clone() }
+    Fs.make_dir_all("${path[0..path.rfind("/") ?? 0]}")?
+    std.sys.write_text(path, m.text)?
+
+--- A hand-written file sits where a generated one would go.
+pub record Occupied
+  pub path : str
+
+def any_made(b : Build, f : str) -> bool =
+  for m in b.made
+    if m.to_ == f then return true
+  false
+
+--- `blood VERB ARGS..`, with its output kept.
+pub def blood(p : Project, words : Vec str) -> std.sys.Output
+  needs Process
+  fails IoError =
+  let cmd = std.sys.command("blood")
+  for w in words
+    std.sys.arg(mut cmd, w)
+  std.sys.in_dir(mut cmd, p.home)
+  Process.run_status(cmd)?
+
+pub def exit_code(e : std.sys.Exit) -> u8 = case e of
+  .Code { code }     -> code
+  .Signal { number } -> 128 + (number & 127)
+  .Unknown           -> 1
+
+--- The parts of `blood check`'s report about hand-written files.
+pub def hand_written(p : Project, report : str, made : Vec Made) -> Vec str =
+  let out : Vec str = []
+  let part = ""
+  for line in "$report\n[".split("\n")
+    if line.starts_with("[") or line.starts_with("error:") then
+      let ours = part.is_empty()
+      for m in made
+        if place_in(part, p.root, m) is .Some(_) then ours = true
+      if not ours and not part.trim().is_empty() then out.push(part)
+      part = ""
+    if not line.starts_with("error:") then part.push("$line\n")
+  out

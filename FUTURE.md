@@ -50,7 +50,7 @@ Proofs don't need the frontend to move either. If we fork Blood for `proved` or 
 The lexer, layout engine, parser and most of the desugaring move over. The emitter and command wrapper do not. The hard part of A is the compiler integration below, not the parser.
 
 ### Rules for Option B
-1. **Write blood-ml in Blood**, so the frontend can move into `compiler/syntax/ml/`.
+1. **Write blood-ml in itself.** It is the largest program there is in it, so what is awkward to say shows here first.
 2. **Own the syntax tree; do not mirror `blood.Surface`.** A copied `Surface` drifts, and it has no place for `where` helpers, imports or theorems. Only the last step (text now, `Surface` later) should be swappable.
 3. **Desugaring may use names and scopes, but never types.** If a feature needs type information, it waits for the fork.
 4. **Track byte spans from day one**, and emit a span map with every file.
@@ -134,6 +134,7 @@ Stages are in order, not dated. From v0.3 on, stages only **add** syntax; code f
 | **v0.3** Errors and tools | nothing | stock Blood | **Built** |
 | **v0.4** Editor support | nothing | stock Blood | **Built** |
 | **v0.5** Formatter | nothing; goes last, once the syntax has settled | stock Blood | **Built** |
+| **v0.6** Itself | lists with `for`, types for a call, raw and `"""` strings; `convert` | stock Blood | **Built** |
 | **v1** Native frontend | nothing — same source, native errors | fork | Dropped; see §2 |
 | **v2** Proofs | `proved` | fork of Blood, still through blood-ml | Design; opens the fork |
 | **v3** Associated types | `type Item` in traits | fork | Design |
@@ -278,6 +279,36 @@ No new syntax. `blood-ml fmt`, and formatting on save in the editor:
 * Where lines break is the author's choice, as with gofmt. Comments stay with what they are about.
 * Before a file is written, the result has to give exactly the same Blood as before, and keep every comment. If it doesn't, the file is left alone.
 
+### v0.6 — Itself (stock Blood)
+
+```haskell
+let names = [p.name.clone() for p in params if not p.hidden]
+
+let none = Option.None @u64
+let some = Vec.with_capacity @(Option Line)(8)
+
+let help = """
+  usage: $name [FILES]
+    --check  only look
+  """
+let digits = r"\d+"
+
+let p = find_project(".")? ??
+  complain("no package here")
+  return 2
+
+let got = try
+  parse_line(read()?)
+```
+
+* `blood-ml convert` turns Blood into blood-ml. It reads Blood into the same tree, prints that, translates it back, and refuses to write anything that isn't the same Blood, token by token.
+* blood-ml's own source was converted with it: 27 files, 5,600 lines. Blood identifies code by what it says, and afterwards took every cached test result as still good. The same held for the 31 files it could convert in six of Blood's own packages, but for fields of hidden types, which lose their `pub`. **[tested]**
+* `src/generated` is committed, so a fresh clone builds with plain `blood`.
+* **Lists use `for`, not Haskell's `[e | x <- xs]`.** `for x in xs` is already how blood-ml goes through things, `|` already separates patterns, and it reads as a sentence.
+* **Types for a call use `@`, as in Haskell.** They always follow the whole name, though Blood also allows `Option<u64>.None`.
+* **`"""` works as in Haskell and Blood**: the line that closes it says how far in the text is.
+* A `try` with a block and no `catch` keeps the failures of every step in it. `try f(g()?)` only keeps those of `f`.
+
 ### v1 — Native frontend (fork)
 
 Dropped; see §2.
@@ -405,16 +436,16 @@ Laziness, higher-kinded `Monad` stacks and overloaded arithmetic. `needs`/`fails
 
 **Done when** — all met on stock 0.0.19
 * Every emitted example passes stock `blood check`: `examples/check.sh`.
-* A suite of deliberate mistakes points at the right `.mbl` line: `src/remap_tests.blood`, `src/translate_tests.blood`.
+* A suite of deliberate mistakes points at the right `.mbl` line: `src/remap_tests.mbl`, `src/translate_tests.mbl`.
 * One real program of about 300 lines is written in it: `examples/ledger`.
 
-**How errors come back**: `src/report.blood` reads them out of what `blood check` printed, and the span map gives the piece of source that starts there. **[tested]**
+**How errors come back**: `src/report.mbl` reads them out of what `blood check` printed, and the span map gives the piece of source that starts there. **[tested]**
 
 ---
 
 ## 7. Repos & Workflow
 
-* **`arazorda/blood-ml`** (this repo): transpiler, commands, grammar and examples, targeting stock `blood`.
+* **`arazorda/blood-ml`** (this repo): transpiler, commands, grammar and examples, targeting stock `blood`. Written in blood-ml.
 * **`~/Development/blood`** (`origin`: `arazorda/blood`, `upstream`: `anomalyco/blood`): the compiler fork for Option A, type-system work and prover/Lean experiments.
   * Import each upstream release as a snapshot and keep fork changes modular.
   * Report bugs and ideas as **Issues** on `anomalyco/blood`; land compiler work on `arazorda/blood`.

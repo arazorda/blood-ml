@@ -51,7 +51,7 @@ pub def total(prices : Vec u64, off : Percent) -> u64 =
     def cut(price : u64) -> u64 = discount(price, off)
 ```
 
-This is v0.5. The syntax, what comes later and why are in [FUTURE.md](FUTURE.md); what to watch out for is in [LIMITS.md](LIMITS.md).
+This is v0.6, and blood-ml is written in itself: see [src](src). The syntax, what comes later and why are in [FUTURE.md](FUTURE.md); what to watch out for is in [LIMITS.md](LIMITS.md).
 
 ## Use it
 
@@ -68,9 +68,12 @@ blood-ml check
 blood-ml test                # takes `blood test` flags, such as -k NAME
 blood-ml run -- ARGS
 blood-ml fmt                 # one look for every .mbl file; --check only lists
+blood-ml convert a.blood     # writes a.mbl; --replace also deletes a.blood
 ```
 
 The Blood goes to `src/generated/`, or to `generated/` when the package has no `src`. blood-ml only replaces or deletes files there that it wrote itself. `.mbl` and `.blood` files can share a package and a module, so anything blood-ml lacks can go in a `.blood` file beside it.
+
+`convert` turns Blood you already have into blood-ml, comments and line breaks included. It translates its result back, and only writes a file that means exactly the same. What blood-ml has no words for yet it refuses, and says where.
 
 ## In your editor
 
@@ -106,7 +109,9 @@ blood check && blood test && blood lint
 examples/check.sh
 ```
 
-`src/lex.blood` → `parse*.blood` → `ast.blood` → `emit*.blood` is the translation. `report.blood` and `remap.blood` bring errors back, `relay.blood` those of a running program, and `project.blood` handles files. `format.blood` is `fmt`. For editors, `server.blood` speaks the protocol (`rpc.blood`), checks in a copy (`shadow.blood`) and asks `blood lsp` about names (`asker.blood`).
+blood-ml is written in blood-ml, and the Blood it becomes is in `src/generated`, so plain `blood` can build it. After a change in `src/*.mbl`, run `./blood-ml check` and then `blood build -o blood-ml`.
+
+`lex` → `parse*` → `ast` → `emit*` is the translation. `report` and `remap` bring errors back, `relay` those of a running program, and `project` handles files. `format` is `fmt`. For `convert`, `blood_*` read Blood into the same tree and `print*` write it as blood-ml. For editors, `server` speaks the protocol (`rpc`), checks in a copy (`shadow`) and asks `blood lsp` about names (`asker`).
 
 ## License
 

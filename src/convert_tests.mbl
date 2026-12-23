@@ -1,0 +1,225 @@
+--- What `blood-ml convert` makes of Blood, and what it refuses.
+module blood_ml
+
+--- `body` in a namespace `m`, converted, without the first line. Refusals come back as their message.
+def converted(body : str) -> str =
+  case convert("namespace m\n\n$body", Names {}) of
+    .Ok(out)     -> out.replace("module m\n\n", "")
+    .Err(errors) -> "! ${errors[0].message}"
+
+test "definitions of every kind" =
+  let blood = """
+    /// A line.
+    @derive(Eq, Show)
+    pub struct Line { pub sku: str, priv qty: u64 = 1 }
+    priv struct Pair<K, V> { a: K, b: V }
+    pub linear struct Token { id: u64 }
+    @derive(Copy) pub enum Status { Open, Paid }
+    pub enum Shape { Dot, Circle(f64), Box { w: f64, h: f64 } }
+    pub type Percent = u64 where self <= 100
+    priv const MAX: u64 = 100
+    trait Priced { fn total(it: Self) -> u64 }
+    impl<T: Priced> Priced for Vec<T> { fn total(it: Vec<T>) -> u64 { it.len() } }
+    pub service Rates default Rates.Live { fn rate(code: str) -> u64 fails { NotFound } }
+    layer Rates.Fixed(value: u64): Rates { fn rate(code: str) -> u64 { value } }
+    pub bundle Testing = { Rates.Live, Tally.Memory }
+    test "it adds" { assert 1 + 1 == 2 }
+    """
+  let ours = """
+    --- A line.
+    pub record Line
+      pub sku : str
+      qty     : u64 = 1
+      deriving Eq, Show
+
+    record Pair k v
+      a : k
+      b : v
+
+    pub linear record Token
+      pub id : u64
+
+    pub data Status = Open | Paid deriving Copy
+
+    pub data Shape
+      = Dot
+      | Circle(f64)
+      | Box { w : f64, h : f64 }
+
+    pub type Percent = u64 where self <= 100
+    const MAX : u64 = 100
+
+    pub trait Priced
+      def total(it : Self) -> u64
+
+    impl Priced for Vec t
+      given Priced t
+      def total(it : Vec t) -> u64 = it.len()
+
+    pub service Rates default Rates.Live
+      def rate(code : str) -> u64
+        fails NotFound
+
+    pub layer Rates.Fixed(value : u64) provides Rates
+      def rate(code : str) -> u64 = value
+
+    pub bundle Testing = Rates.Live, Tally.Memory
+    test "it adds" = assert 1 + 1 == 2
+
+    """
+  assert converted(blood) == ours
+
+test "signatures" =
+  assert converted("priv fn f<T: Copy + Eq, U: ?Discard>(a: T, b: T, mut c: U, n: u64 = 1) -> Vec<Option<T>> needs { std.sys.Fs } fails { NotFound, std.sys.IoError } requires n > 0 && n < 9 ensures { r => r.len() > n } {\n    g(a)\n}\n") == """
+    def f(a, b : t, mut c : u, n : u64 = 1) -> Vec (Option t)
+      given Copy t, Eq t
+      allows linear u
+      needs std.sys.Fs
+      fails NotFound, std.sys.IoError
+      requires n > 0 and n < 9
+      ensures result.len() > n =
+      g(a)
+
+    """
+  assert converted("priv fn each<T>(xs: Vec<T>, f: (mut T, u64) -> bool fails E, g: T -> view str) fails { E, Bad } {}\n") == """
+    def each(xs : Vec t, f : (mut t, u64) -> bool fails e, g : t -> view str)
+      fails e, Bad =
+      ()
+
+    """
+
+test "steps keep the author's lines" =
+  let blood = """
+    priv fn f(xs: Vec<u64>) -> u64 {
+        let n: u64 = 0; let (a, b) = (1, 2)
+
+        for x in xs { if x > 2 { n += x } else if x == 1 { continue } else { return n } }
+        for i in 0..=n {
+            while !done(i) && i != 3 { i -= 1 }
+        }
+        let .Some(y) = xs.get(0) else { fail Bad {} }
+        match y {
+            0 | 1 => 5
+            k if k > 3 => {
+                g(k)
+                k
+            }
+            _ => { let z = y; z }
+        }
+    }
+    """
+  assert converted(blood) == """
+    def f(xs : Vec u64) -> u64 =
+      let n : u64 = 0
+      let (a, b) = (1, 2)
+
+      for x in xs
+        if x > 2 then n += x else if x == 1 then continue else return n
+      for i in 0..=n
+        while not done(i) and i != 3
+          i -= 1
+      let .Some(y) = xs.get(0) else fail Bad {}
+      case y of
+        0 | 1 -> 5
+        k if k > 3 ->
+          g(k)
+          k
+        _ ->
+          let z = y
+          z
+
+    """
+
+test "how things group is kept" =
+  assert converted("priv fn f() -> bool { !(a && b) || !c == d }\n") == "def f() -> bool = not (a and b) or (not c) == d\n"
+  assert converted("priv fn f() -> u64 { (a + b) * c - (d - e) | 1 << 2 }\n") == "def f() -> u64 = ((a + b) * c - (d - e)) | (1 << 2)\n"
+  assert converted("priv fn f() -> u64 { (a ?? b) + -(-c) }\n") == "def f() -> u64 = (a ?? b) + - -c\n"
+  assert converted("priv fn f() { if a { if b { c() } } else { d() } }\n") == "def f() =\n  if a then\n    if b then c()\n  else d()\n"
+  assert converted("priv fn f() -> bool { (x is .A | .B) && y is .P { q, r: 1, .. } }\n") == "def f() -> bool = x is (.A | .B) and y is .P { q, r = 1, .. }\n"
+
+test "calls and lambdas" =
+  assert converted("priv fn f() { xs.each { x => g(x, mut y, move z)? } }\n") == "def f() = xs.each \\x -> g(x, mut y, move z)?\n"
+  assert converted("priv fn f() { g(xs, { (a) => 1 }) }\n").starts_with("!")
+  assert converted("priv fn f() -> R { p.run(\"it\", { mut p =>\n    p.a()\n    p.b()\n})? }\n") == """
+    def f() -> R = p.run("it", \\(mut p) ->
+      p.a()
+      p.b())?
+
+    """
+  assert converted("priv fn f() -> R { spawn() { go() } }\n") == "def f() -> R = spawn \\() -> go()\n"
+  assert converted("priv fn f() -> R { .Ok(()) }\n") == "def f() -> R = .Ok ()\n"
+  assert converted("priv fn f() -> R { [ x.n for (x, _) in move xs if x.ok ] }\n") == "def f() -> R = [x.n for (x, _) in move xs if x.ok]\n"
+  assert converted("priv fn f() -> R { g(Option<u64>.None, Vec.new<Vec<str>>()) }\n") == "def f() -> R = g(Option.None @u64, Vec.new @(Vec str)())\n"
+
+test "failures" =
+  assert converted("priv fn f() -> R { g()? catch { A { x } => x, _ => ? } }\n") == "def f() -> R =\n  try g()?\n  catch\n    A { x } -> x\n    _       -> rethrow\n"
+  assert converted("priv fn f() -> R { try h(g()?) }\n") == "def f() -> R = try h(g()?)\n"
+  -- These braces also keep what `g` fails with.
+  assert converted("priv fn f() -> R { try { h(g()?) } }\n") == "def f() -> R =\n  try\n    h(g()?)\n"
+
+test "comments stay where they are" =
+  let blood = """
+    // About f,
+    // on two lines.
+    priv fn f() -> R { // why
+        // first
+        let a = 1 // one
+
+        // The record.
+        let r = R {
+            // its field
+            x: a, // the x
+            y: 2
+        }
+        r
+        // last
+    }
+
+    // ---------- End ----------
+    """
+  assert converted(blood) == """
+    -- About f,
+    -- on two lines.
+    def f() -> R =
+      -- why
+      -- first
+      let a = 1 -- one
+
+      -- The record.
+      let r = R {
+        -- its field
+        x = a, -- the x
+        y = 2
+      }
+      r
+      -- last
+
+    -- ---------- End ----------
+
+    """
+
+test "strings" =
+  assert converted("priv fn f() -> str { \"a $$$$b $${c + 1} $$d \\n\" }\n") == "def f() -> str = \"a $$$$b $${c + 1} $$d \\n\"\n"
+  -- Blood lets a string go on over a line break, and a `$$` stand alone.
+  assert converted("priv fn f() -> str { \"a\nb $$%\" }\n") == "def f() -> str = \"a\\nb $$$$%\"\n"
+  assert converted("priv fn f() -> str { r#\"a \"b\" \\$$x\"# }\n") == "def f() -> str = r#\"a \"b\" \\$$x\"#\n"
+
+test "names that are keywords here" =
+  assert converted("priv fn f(of: u64) -> R { let all = of; R { of, then: all } }\n") == "def f(of_ : u64) -> R =\n  let all_ = of_\n  R { of = of_, then = all_ }\n"
+  assert converted("priv fn all() -> R { 1 }\n") == "! `all` is a keyword in blood-ml"
+
+test "long paths get an import when that is clear" =
+  let body = "priv fn f() needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.go()? }\npriv fn g() fails { std.sys.IoError } {}\n"
+  assert converted(body).starts_with("import std.sys (Fs, IoError)\n\ndef f()\n  needs Fs\n  fails IoError =\n  Fs.go()?\n")
+  assert not converted("pub struct Fs {}\n$body").contains("Fs,")
+
+test "what blood-ml can't say is refused where it is" =
+  let refused = [
+    ("@inline fn f() {}", "`@inline`"), ("fn f() { loop { break } }", "a `loop` without a name"), ("fn f() { g(x: 1) }", "a named argument"),
+    ("fn f(g: |u64| -> u64) {}", "this kind of function type"), ("fn f<const N: u64>() {}", "a number as a type variable"),
+    ("test \"x\" { provide { A = B } { () } }", "`Service = layer` in a `provide`"),
+  ]
+  for (src, what) in refused
+    assert converted("$src\n") == "! blood-ml has no way to write $what"
+  let .Err(errors) = convert("namespace m\nfn f() {}\n@inline fn g() {}\n", Names {}) else fail NotFound {}
+  assert errors[0].span.lo == 23

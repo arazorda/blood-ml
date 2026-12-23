@@ -1,0 +1,202 @@
+--- Types and patterns.
+module blood_ml
+
+--- Words that end a type written on one line, because they start the next clause.
+const CLAUSES : [str; 10] = [
+  "provides", "needs", "fails", "given", "allows", "requires", "ensures", "deriving", "where", "as"
+]
+
+pub def is_clause(word : str) -> bool =
+  for c in CLAUSES
+    if c == word then return true
+  false
+
+--- A single lowercase letter: `a` in `Vec a`.
+pub def is_type_var(name : str) -> bool = name.len() == 1 and name.byte(0) >= 'a' and name.byte(0) <= 'z'
+
+--- A type where a function type may stand bare: `f : a -> b fails e`.
+pub def Parser.full_type(mut p : Parser) -> TypeId
+  fails Diag =
+  let lo = p.here().span.lo
+  let mark = p.pos
+  if p.at("(") or p.at("mut") or p.at("move") then
+    let inputs : Vec FnInput = []
+    if p.eat("(") then
+      for x in move p.listed(")", \(mut p) -> p.fn_input()?)?
+        inputs.push(x)
+    else
+      inputs.push(p.fn_input()?)
+    if p.at("->") then return p.fn_rest(lo, move inputs)?
+    p.pos = mark
+  let first = p.plain_type()?
+  if p.at("->") then p.fn_rest(lo, [FnInput { access = .Read, ty = first }])? else first
+
+def Parser.fn_input(mut p : Parser) -> FnInput
+  fails Diag =
+  let access = p.access()
+  FnInput { access, ty = p.full_type()? }
+
+def Parser.fn_rest(mut p : Parser, lo : u64, move params : Vec FnInput) -> TypeId
+  fails Diag =
+  let _ = p.expect("->")?
+  let ret = p.plain_type()?
+  if p.at("->") then
+    fail bad(p.here().span, "Blood functions aren't curried", "group the inputs: `(a, b) -> c`")
+  let fails_ : Vec TypeId = []
+  if p.at("needs") then
+    fail bad(p.here().span, "a callback already uses the effects of whoever passes it", "delete this `needs`")
+  if p.eat("fails") then fails_.push(p.plain_type()?)
+  let span = p.span_from(lo)
+  p.ast.ty(span, .Fn { params, ret, fails = fails_ })
+
+pub def Parser.access(mut p : Parser) -> Access =
+  if p.eat("mut") then .Mut else if p.eat("move") then .Move else .Read
+
+--- A type with no bare arrow: `Vec a`, `view str`, `Result (Vec a) e`.
+pub def Parser.plain_type(mut p : Parser) -> TypeId
+  fails Diag =
+  let lo = p.here().span.lo
+  if p.at("view") then
+    let _ = p.take()
+    let elem = p.plain_type()?
+    let span = p.span_from(lo)
+    return p.ast.ty(span, .View { elem })
+  if not p.at_kind(.Word) then return p.type_atom()?
+  let head = p.path("a type")?
+  if p.at_tight("<") then
+    fail bad(p.here().span, "types go side by side, without `<..>`",
+      "write `${head.text} a`, with brackets round an inner type: `Vec (Option u64)`")
+  let args : Vec TypeId = []
+  while not is_type_var(head.text) and p.at_type_atom()
+    args.push(p.type_atom()?)
+  let span = p.span_from(lo)
+  p.ast.ty(span, .Path { name = head.text.clone(), args })
+
+def Parser.at_type_atom(p : Parser) -> bool =
+  if not p.visible() or p.here().line_start then return false
+  if p.here().kind == .Word then return not is_clause(p.here_text()) and not is_reserved(p.here_text())
+  p.at("(") or p.at("[")
+
+pub def Parser.type_atom(mut p : Parser) -> TypeId
+  fails Diag =
+  let lo = p.here().span.lo
+  if p.at_kind(.Word) then
+    let name = p.path("a type")?
+    return p.ast.ty(name.span, .Path { name = name.text.clone(), args = [] })
+  if p.eat("(") then
+    let items = p.listed(")", \(mut p) -> p.full_type()?)?
+    let span = p.span_from(lo)
+    if items.len() == 0 then return p.ast.ty(span, .Unit)
+    if items.len() == 1 then return items[0]
+    return p.ast.ty(span, .Tuple { items })
+  if p.eat("[") then
+    let elem = p.full_type()?
+    let len : Option str =
+      if p.eat(";") then
+        if not p.at_kind(.Number) then fail p.unexpected("the array's length")
+        let n = p.here_text()
+        let _ = p.take()
+        .Some(n)
+      else .None
+    let _ = p.expect("]")?
+    let span = p.span_from(lo)
+    return case len of
+      .Some(n) -> p.ast.ty(span, .Array { elem, len = n.clone() })
+      .None    -> p.ast.ty(span, .Slice { elem })
+  if p.at("<") then
+    fail bad(p.here().span, "types take their arguments side by side", "write `Vec a`, not `Vec<a>`")
+  fail p.unexpected("a type")
+
+--- A comma-separated list of types that stays on its own line: `needs Fs, Clock`.
+pub def Parser.type_row(mut p : Parser) -> Vec TypeId
+  fails Diag =
+  let out : Vec TypeId = [p.plain_type()?]
+  while p.eat(",")
+    out.push(p.plain_type()?)
+  out
+
+--- A pattern, with `|` between alternatives.
+pub def Parser.pattern(mut p : Parser) -> PatId
+  fails Diag =
+  let lo = p.here().span.lo
+  let first = p.pattern_one()?
+  if not p.at("|") then return first
+  let alts : Vec PatId = [first]
+  while p.eat("|")
+    alts.push(p.pattern_one()?)
+  let span = p.span_from(lo)
+  p.ast.pat(span, .Or { alts })
+
+pub def starts_upper(name : str) -> bool =
+  not name.is_empty() and name.byte(0) >= 'A' and name.byte(0) <= 'Z'
+
+pub def Parser.pattern_one(mut p : Parser) -> PatId
+  fails Diag =
+  let t = p.here()
+  let lo = t.span.lo
+  if p.at("_") then
+    let _ = p.take()
+    return p.ast.pat(t.span, .Wild)
+  if p.at("true") or p.at("false") or p.at_kind(.Number) or p.at_kind(.Char) or p.at_kind(.Text) then
+    let text = p.here_text()
+    let _ = p.take()
+    return p.ast.pat(t.span, .Lit { text })
+  if p.at("-") and p.toks[p.pos + 1].kind == .Number then
+    let _ = p.take()
+    let _ = p.take()
+    let span = p.span_from(lo)
+    let text = p.span_text(span)
+    return p.ast.pat(span, .Lit { text })
+  if p.eat("(") then
+    let items = p.listed(")", \(mut p) -> p.pattern()?)?
+    let span = p.span_from(lo)
+    if items.len() == 1 then return items[0]
+    if items.len() == 0 then return p.ast.pat(span, .Lit { text = "()" })
+    return p.ast.pat(span, .Tuple { items })
+  let path =
+    if p.eat(".") then
+      let name = p.name("a variant after the dot")?
+      ".${name.text}"
+    else
+      let name = p.path("a pattern")?
+      if not starts_upper(name.text) and not name.text.contains(".") then
+        return p.ast.pat(name.span, .Name { name = name.text.clone() })
+      name.text.clone()
+  if p.at("{") and not p.here().line_start then
+    let _ = p.take()
+    let rest = false
+    let fields : Vec PatField = []
+    let saved = p.limit
+    p.limit = 0
+    while not p.at("}")
+      if p.eat("..") then
+        rest = true
+        break
+      let name = p.field_name()?
+      let pat : Option PatId = if p.eat("=") then .Some(p.pattern()?) else .None
+      fields.push(PatField { name, pat })
+      if not p.eat(",") then break
+    let _ = p.expect("}")?
+    p.limit = saved
+    let span = p.span_from(lo)
+    return p.ast.pat(span, .Record { path, fields, rest })
+  let items : Vec PatId =
+    if p.at_tight("(") then
+      let _ = p.take()
+      p.listed(")", \(mut p) -> p.pattern()?)?
+    else if p.at_pattern_atom() then
+      [p.pattern_one()?]
+    else []
+  let span = p.span_from(lo)
+  p.ast.pat(span, .Variant { path, items })
+
+--- Whether `.Some` is followed by its one payload, side by side: `.Some x`.
+def Parser.at_pattern_atom(p : Parser) -> bool =
+  if not p.visible() or p.here().line_start then return false
+  case p.here().kind of
+    .Word ->
+      let w = p.here_text()
+      not is_reserved(w) or w == "true" or w == "false"
+    .Number | .Char | .Text -> true
+    .Op -> p.at(".") and p.toks[p.pos + 1].kind == .Word
+    .Bad | .End -> false

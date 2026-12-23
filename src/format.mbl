@@ -1,0 +1,352 @@
+--- `blood-ml fmt`: one look for every file.
+---
+--- Where lines break is the author's choice, and so are comments. Everything else follows from the
+--- tokens: two spaces for each level, one space where a space means nothing, `->` and `:` lined up in
+--- neighbouring lines of about the same length, and at most one blank line. A space that does mean
+--- something, as between `f (a)` and `f(a)`, is never added or taken away.
+module blood_ml
+
+--- Lines of one block are only lined up when their left sides differ by no more than this.
+const REACH : u64 = 10
+
+--- One line of the source: `toks[lo..hi]`, and what comment ends it. Without tokens it is a comment, or
+--- blank when that is empty too.
+record Line
+  lo      : u64
+  hi      : u64
+  comment : str
+  col     : u64
+
+--- A block's column in the source, its column now, and whether it holds the cases of a `case` or `catch`.
+record Level
+  col   : u64
+  now   : u64
+  cases : bool
+  deriving Copy
+
+--- What a line says about itself, for finding its level.
+record Start
+  col     : u64
+  --- It starts with a closing bracket.
+  closing : bool
+  --- It comes after a comma or an opening bracket.
+  item    : bool
+  --- It comes after an `of` or `catch`.
+  cases   : bool
+  --- It goes back to the line that has its `if` or `try`, wherever it hung before.
+  joins   : bool
+  deriving Copy
+
+data RowKind = Case | Field | Other deriving Copy, Eq
+
+--- One line of the result. `mark` is where `text` has the `->` or `:` to line up.
+record Row
+  col     : u64
+  text    : str
+  comment : str
+  mark    : u64 = 0
+  kind    : RowKind = .Other
+  blank   : bool
+  top     : bool = false
+
+--- `src` laid out afresh, or what is wrong with it.
+pub def format(src : str) -> Result str (Vec Diag) =
+  let before = parse(src)
+  if not before.errors.is_empty() then return .Err(before.errors)
+  let out = laid_out(src)
+  -- The last word on whether anything but the look changed is the Blood that comes out.
+  let after = parse(out)
+  let same = after.errors.is_empty() and blood_for(before) == blood_for(after) and comments_in(src) == comments_in(out)
+  if same then return .Ok(out)
+  let what = "blood-ml can't format this file without changing what it means, so it was left alone"
+  .Err([bad(Span { lo = 0, hi = 0 }, what, "this is a bug in blood-ml; please report it with the file")])
+
+def blood_for(p : Parsed) -> str =
+  let names = Names {}
+  names.add(p.module)
+  emit(p.module, "", mut names).text
+
+--- Every comment, without the space that may differ.
+def comments_in(src : str) -> Vec str =
+  let out : Vec str = []
+  for l in lines_of(src, lex(src).tokens)
+    if not l.comment.is_empty() then out.push(l.comment.replace(" ", ""))
+  out
+
+def laid_out(src : str) -> str =
+  let toks = lex(src).tokens
+  let rows = rows_of(src, toks, lines_of(src, toks))
+  line_up(mut rows)
+  space_items(mut rows)
+  let out = ""
+  for i in 0..rows.len()
+    let r = rows[i]
+    if r.blank and i > 0 then out.push("\n")
+    let gap = if r.text.is_empty() or r.comment.is_empty() then "" else " "
+    out.push("${repeat(" ", r.col - 1)}${r.text}$gap${r.comment}\n")
+  out
+
+pub def Token.text(t : Token, src : str) -> str = src[t.span.lo..t.span.hi].clone()
+
+-- ---------- Lines ----------
+
+def lines_of(src : str, toks : Vec Token) -> Vec Line =
+  let out : Vec Line = []
+  let at : u64 = 0
+  let k : u64 = 0
+  while at < src.len()
+    let end = line_end(src, at)
+    let lo = k
+    while toks[k].kind != .End and toks[k].span.lo < end
+      -- A string's hole can go on over several lines, which then count as one.
+      if toks[k].span.hi > end then end = line_end(src, toks[k].span.hi)
+      k += 1
+    let rest = if k > lo then toks[k - 1].span.hi else at
+    let first = rest
+    while first < end and src.byte(first) is (' ' | '\t')
+      first += 1
+    let col = if k > lo then toks[lo].col else first - at + 1
+    out.push(Line { lo, hi = k, comment = tidy_comment(src[rest..end].trim()), col })
+    at = end + 1
+  out
+
+--- `--note` as `-- note`. A row of dashes is left alone.
+def tidy_comment(s : str) -> str =
+  let n : u64 = 0
+  while n < s.len() and s.byte(n) == '-'
+    n += 1
+  if n < 2 or n > 3 or n == s.len() or s.byte(n) == ' ' then s.clone()
+  else "${s[0..n]} ${s[n..s.len()]}"
+
+-- ---------- Columns ----------
+
+def rows_of(src : str, toks : Vec Token, lines : Vec Line) -> Vec Row =
+  let rows : Vec Row = []
+  let levels : Vec Level = [Level { col = 1, now = 1, cases = false }]
+  -- For each bracket still open, the level of the line it is on.
+  let open : Vec u64 = []
+  -- Comments wait for the line below, which mostly decides where they go.
+  let waiting : Vec (Line, bool) = []
+  let blank = false
+  let in_record = false
+  let last = ""
+  for l in lines
+    if l.lo == l.hi then
+      if l.comment.is_empty() then blank = true
+      else
+        waiting.push((l.clone(), blank))
+        blank = false
+      continue
+    let inside = not open.is_empty()
+    let old = levels.clone()
+    let word = toks[l.lo].text(src)
+    let start = Start {
+      col = l.col,
+      closing = closes(word),
+      item = last is ("," | "(" | "[" | "{"),
+      cases = last is ("of" | "catch"),
+      joins = word is ("then" | "else" | "catch"),
+    }
+    let base = if inside then open[open.len() - 1] else 0
+    if inside then enter_bracketed(mut levels, base, start) else enter(mut levels, start)
+    let level = if inside and start.closing then levels[base] else levels[levels.len() - 1]
+    let col = if l.col == 1 and not inside and word is ("=" | "|") then 3 else level.now
+    let deeper = levels.len() > old.len()
+    for w in 0..waiting.len()
+      let (c, b) = waiting[w]
+      rows.push(comment_row(c, comment_col(old, c.col, l.col, col), b and not (deeper and w == 0)))
+    let top = not inside and l.col == 1 and not goes_on_from_above(word)
+    if top then in_record = starts_record(src, toks, l)
+    let (text, arrow, colon) = spaced(src, toks, l)
+    -- The line goes with its neighbours when it says all there is to say about its case or field.
+    let (kind, mark) : (RowKind, u64) =
+      if level.cases and arrow > 0 and not text.ends_with("->") then (.Case, arrow)
+      else if in_record and not top and not inside and colon > 0 then (.Field, colon)
+      else (.Other, 0)
+    rows.push(Row { col, text, comment = l.comment.clone(), mark, kind, blank = blank and (not deeper or not waiting.is_empty()), top })
+    waiting = []
+    blank = false
+    for i in l.lo..l.hi
+      if toks[i].kind != .Op then continue
+      let s = toks[i].text(src)
+      if opens(s) then open.push(levels.len() - 1)
+      if closes(s) and not open.is_empty() then
+        if inside then levels.truncate(open[open.len() - 1] + 1)
+        open.truncate(open.len() - 1)
+    last = toks[l.hi - 1].text(src)
+  for (c, b) in waiting
+    rows.push(comment_row(c, comment_col(levels, c.col, 1, 1), b))
+  rows
+
+def comment_row(c : Line, col : u64, blank : bool) -> Row =
+  Row { col, text = "", comment = c.comment.clone(), blank }
+
+--- Goes to the level of a line: one it is already in, or a new one below. One that joins the line above
+--- its block never starts a level of its own.
+def enter(mut levels : Vec Level, l : Start) =
+  leave(mut levels, l.col, 1)
+  let on = levels[levels.len() - 1]
+  if on.col < l.col and not l.joins then levels.push(Level { col = l.col, now = on.now + 2, cases = l.cases })
+
+--- The same inside a bracket opened on a line of level `base`, which nothing in it can get left of. Every
+--- item between its commas starts in the same column.
+def enter_bracketed(mut levels : Vec Level, base : u64, l : Start) =
+  if l.closing then return
+  if l.item then levels.truncate(base + 1)
+  leave(mut levels, l.col, base + 1)
+  let on = levels[levels.len() - 1]
+  if (levels.len() == base + 1 or on.col < l.col) and not l.joins then
+    levels.push(Level { col = l.col, now = on.now + 2, cases = l.cases })
+
+--- Leaves the levels right of `col`, but never the first `least`.
+def leave(mut levels : Vec Level, col, least : u64) =
+  while levels.len() > least and levels[levels.len() - 1].col > col
+    levels.truncate(levels.len() - 1)
+
+--- A comment goes with the line below, unless it stands in the column of a block that ends before it.
+def comment_col(levels : Vec Level, col, below, now : u64) -> u64 =
+  if col > below then
+    for v in levels
+      if v.col == col then return v.now
+  now
+
+def opens(s : str) -> bool = s is ("(" | "[" | "{")
+def closes(s : str) -> bool = s is (")" | "]" | "}")
+
+--- Whether a line in the first column that starts with `s` belongs to the definition above.
+def goes_on_from_above(s : str) -> bool =
+  closes(s) or s is ("=" | "|" | "then" | "else" | "catch" | "where")
+
+def starts_record(src : str, toks : Vec Token, l : Line) -> bool =
+  for i in l.lo..l.hi
+    case toks[i].text(src) of
+      "record" -> return true
+      "pub" | "linear" -> continue
+      _ -> return false
+  false
+
+-- ---------- Spaces ----------
+
+--- The tokens of `l` with the space they should have, and where its first `->` and `:` outside brackets
+--- are, or 0.
+def spaced(src : str, toks : Vec Token, l : Line) -> (str, u64, u64) =
+  let out = ""
+  let depth : u64 = 0
+  let arrow : u64 = 0
+  let colon : u64 = 0
+  for i in l.lo..l.hi
+    let s = toks[i].text(src)
+    if i > l.lo and has_gap(src, toks, i, l.lo) then out.push(" ")
+    if toks[i].kind == .Op then
+      if opens(s) then depth += 1
+      if closes(s) and depth > 0 then depth -= 1
+      if depth == 0 and s == "->" and arrow == 0 then arrow = out.len()
+      if depth == 0 and s == ":" and colon == 0 then colon = out.len()
+    out.push(s)
+  (out, arrow, colon)
+
+--- Whether there is a space before token `i` of a line that starts with token `first`.
+def has_gap(src : str, toks : Vec Token, i, first : u64) -> bool =
+  let (a, b) = (toks[i - 1], toks[i])
+  let prev = if a.kind == .Op then a.text(src) else ""
+  let next = if b.kind == .Op then b.text(src) else ""
+  if prev == "{" or next == "}" then return not (prev == "{" and next == "}")
+  -- What always touches its neighbour.
+  if prev is ("(" | "[" | "." | ".." | "..=" | "\\" | "~" | "@") then return false
+  if next is (")" | "]" | "," | ";" | "?") then return false
+  -- Two signs in a row would be a comment.
+  if prev == "-" and is_sign(src, toks, i - 1, first) then return next == "-"
+  let value = ends_value(src, toks, i - 1)
+  if next is (".." | "..=") then return not value
+  -- Here a space has a meaning: `f(a)` and `f (a)`, `x.y` and `f .None`.
+  if value and next is ("(" | "[" | ".") then b.space_before else true
+
+--- Whether a value can end with token `i`.
+def ends_value(src : str, toks : Vec Token, i : u64) -> bool =
+  let s = toks[i].text(src)
+  case toks[i].kind of
+    .Text | .Number | .Char -> true
+    .Op -> closes(s) or s == "?"
+    .Word -> not is_reserved(s) or is_member(src, toks, i) or s is ("true" | "false" | "scope" | "with_timeout")
+    _ -> false
+
+--- Whether the word at `i` is a name after a dot, where any word can be one: `xs.all`.
+def is_member(src : str, toks : Vec Token, i : u64) -> bool =
+  i > 0 and not toks[i].space_before and not toks[i].line_start and toks[i - 1].text(src) == "."
+
+--- Whether the `-` at `i` belongs to the number or name after it.
+def is_sign(src : str, toks : Vec Token, i, first : u64) -> bool =
+  -- At the start of a line only the author can tell: `- b` goes on from the line above.
+  if i == first then not toks[i + 1].space_before else not ends_value(src, toks, i - 1)
+
+-- ---------- Neighbours ----------
+
+--- Lines up the marks of neighbouring rows of one kind in one column. Comments between them don't count.
+def line_up(mut rows : Vec Row) =
+  let group : Vec u64 = []
+  for i in 0..rows.len()
+    if rows[i].text.is_empty() then
+      if rows[i].blank then
+        settle(mut rows, group)
+        group = []
+      continue
+    -- A case that goes on in the next line is on its own.
+    let fits = rows[i].kind != .Other and not goes_deeper(rows, i)
+    if not group.is_empty() and not (fits and same_group(rows[group[0]], rows[i])) then
+      settle(mut rows, group)
+      group = []
+    if fits then group.push(i)
+  settle(mut rows, group)
+
+def settle(mut rows : Vec Row, group : Vec u64) =
+  if group.len() < 2 then return
+  let least = width(rows[group[0]])
+  let most = least
+  for k in group
+    least = std.num.min(least, width(rows[k]))
+    most = std.num.max(most, width(rows[k]))
+  if most - least > REACH then return
+  for k in group
+    let r = rows[k].text.clone()
+    let mark = rows[k].mark
+    rows[k].text = "${r[0..mark]}${repeat(" ", most - width(rows[k]))}${r[mark..r.len()]}"
+
+--- Characters before the mark of `r`.
+def width(r : Row) -> u64 = columns(r.text, 0, r.mark, false)
+
+def same_group(a, b : Row) -> bool = a.kind == b.kind and a.col == b.col and not b.blank
+
+--- Whether the next line of code is part of what row `i` starts.
+def goes_deeper(rows : Vec Row, i : u64) -> bool =
+  for k in i + 1..rows.len()
+    if not rows[k].text.is_empty() then return rows[k].col > rows[i].col
+  false
+
+--- Puts a blank line round every definition that takes more than one line, and after the `module` line
+--- and the imports.
+def space_items(mut rows : Vec Row) =
+  let previous : Option u64 = .None
+  for i in 0..rows.len()
+    if i > 0 and is_comment(rows[i]) and rows[i - 1].col > 1 then rows[i].blank = true
+    if not rows[i].top then continue
+    -- Comments right above belong to it.
+    let head = i
+    while head > 0 and is_comment(rows[head - 1]) and not rows[head].blank
+      head -= 1
+    if previous is .Some(p) then
+      let opening = first_word(rows[p].text)
+      let now = first_word(rows[i].text)
+      let apart = opening == "module" or opening == "import" and now != "import"
+      if apart or takes_more(rows, p) or takes_more(rows, i) then rows[head].blank = true
+    previous = .Some(i)
+
+--- Whether `r` is a comment outside every definition.
+def is_comment(r : Row) -> bool = r.text.is_empty() and r.col == 1
+
+def first_word(s : str) -> str = "${s.split(" ")[0]}"
+
+--- Whether the definition at row `i` goes on in the next line of code.
+def takes_more(rows : Vec Row, i : u64) -> bool =
+  for k in i + 1..rows.len()
+    if not rows[k].text.is_empty() then return not rows[k].top
+  false

@@ -1,0 +1,430 @@
+--- `blood-ml lsp`: what an editor needs, over the language server protocol.
+---
+--- Each pause in typing translates the whole project, unsaved text included, and has `blood check` read
+--- the result in a copy (see `shadow`). Questions about a name go to `blood lsp` (see `asker`).
+module blood_ml
+
+import std.sys (Fs, Process, Stdio, Env, IoError)
+import std.json (Value)
+
+--- How long to wait for more typing before a check.
+const PAUSE_NS : u64 = 120_000_000
+--- How long `blood lsp` stays when nobody asks it anything.
+const IDLE_NS : u64 = 300_000_000_000
+
+--- What the last check of a project found, for questions about it.
+pub record Checked
+  pub project : Project
+  pub folder  : str
+  pub drafts  : Vec Draft
+
+pub record Server
+  --- Whether columns are bytes, not UTF-16 units.
+  pub bytes   : bool = false
+  --- The text of every open file, by its real path.
+  pub open    : Map str str = Map.new()
+  --- Real paths of what the editor has opened, by the path it uses, and the other way round. They
+  --- differ behind a symbolic link.
+  pub real    : Map str str = Map.new()
+  pub called  : Map str str = Map.new()
+  --- Files that changed since the last check.
+  pub stale   : Vec str = []
+  --- Files the editor shows problems in, and the project each was checked with.
+  pub shown   : Map str str = Map.new()
+  pub checked : Vec Checked = []
+  --- The last message shown on its own, so that it is shown once.
+  pub told    : str = ""
+  pub done    : bool = false
+
+--- Serves until the editor leaves. Returns the exit code.
+pub def serve() -> u8
+  needs Fs, Process, Stdio, Env, std.os.Libc
+  fails IoError =
+  let s = Server {}
+  let inbox = Inbox {}
+  let asker = Asker.new()
+  defer asker.close()
+  let some = std.bytes.Bytes.new()
+  while not s.done
+    if inbox.next() is .Some(body) then
+      s.receive(mut asker, body)?
+      continue
+    some.clear()
+    if s.stale.is_empty() and not asker.is_open() then
+      if Stdio.read_in(mut some)? == 0 then break
+    else
+      -- More typing first, a check once it stops.
+      let got : Result u64 IoError =
+        try std.sys.read_fd_within(0, "the editor", mut some,
+          if s.stale.is_empty() then IDLE_NS else PAUSE_NS, false)
+      case got of
+        .Ok(0) -> break
+        .Ok(_) -> ()
+        .Err(e) if e.kind is .TimedOut ->
+          if s.stale.is_empty() then asker.hang_up() else s.check_stale()?
+          continue
+        .Err(e) -> fail e
+    inbox.add(some.view_of())
+  0
+
+def send(body : str)
+  needs Stdio
+  fails IoError =
+  Stdio.write_out(framed("{\"jsonrpc\":\"2.0\",$body}"))?
+
+def answer(id, result : str)
+  needs Stdio
+  fails IoError =
+  send("\"id\":$id,\"result\":$result")?
+
+def Server.receive(mut s : Server, mut asker : Asker, body : str)
+  needs Fs, Process, Stdio, Env
+  fails IoError =
+  let v = Value.parse(body) ?? return
+  let method = text_at(v, "method")
+  let id = case field_at(v, "id") of
+    .Some(x) -> x.encode()
+    .None    -> ""
+  let path = s.real_path(uri_path(text_at(v, "params.textDocument.uri")))
+  case method of
+    "initialize" ->
+      if field_at(v, "params.capabilities.general.positionEncodings") is .Some(list) then
+        s.bytes = list.encode().contains("\"utf-8\"")
+      answer(id,
+        "{\"capabilities\":{\"positionEncoding\":\"${if s.bytes then "utf-8" else "utf-16"}\",\"textDocumentSync\":{\"openClose\":true,\"change\":1,\"save\":true},\"hoverProvider\":true,\"definitionProvider\":true,\"documentFormattingProvider\":true},\"serverInfo\":{\"name\":\"blood-ml\"}}")?
+    "textDocument/didOpen" ->
+      s.open.insert(path.clone(), text_at(v, "params.textDocument.text"))
+      s.stale.push(path)
+    "textDocument/didChange" ->
+      let changes = field_at(v, "params.contentChanges") ?? return
+      if changes.len() == 0 then return
+      let last = changes.at(changes.len() - 1) ?? return
+      s.open.insert(path.clone(), text_at(last, "text"))
+      s.stale.push(path)
+    "textDocument/didSave" -> s.stale.push(path)
+    -- What was never saved is forgotten.
+    "textDocument/didClose" ->
+      let _ = s.open.remove(path)
+      s.stale.push(path)
+    "textDocument/hover" ->
+      s.settle()?
+      answer(id, s.hover(mut asker, path, s.asked_at(v, path)) ?? "null")?
+    "textDocument/definition" ->
+      s.settle()?
+      answer(id, s.definition(mut asker, path, s.asked_at(v, path)) ?? "null")?
+    "textDocument/formatting" -> answer(id, s.formatted(path) ?? "null")?
+    "shutdown" -> answer(id, "null")?
+    "exit" -> s.done = true
+    _ ->
+      if not id.is_empty() and not method.is_empty() then
+        send("\"id\":$id,\"error\":{\"code\":-32601,\"message\":\"blood-ml doesn't answer $method\"}")?
+
+--- `path` without the links on its way.
+def Server.real_path(mut s : Server, path : str) -> str
+  needs Fs =
+  if s.real.get_cloned(path) is .Some(known) then return known
+  let cut = path.rfind("/") ?? return path.clone()
+  let folder = Fs.resolve(path[0..cut].clone()) ?? return path.clone()
+  let real = "$folder${path[cut..path.len()]}"
+  s.real.insert(path.clone(), real.clone())
+  s.called.insert(real.clone(), path.clone())
+  real
+
+--- The address the editor knows `path` by.
+def Server.address(s : Server, path : str) -> str = file_uri(s.called.get_cloned(path) ?? path.clone())
+
+--- The edit that lays out the file at `path`, or nothing while it has a mistake in it.
+def Server.formatted(s : Server, path : str) -> Option str =
+  let src = s.open.get_cloned(path)?
+  let out = case format(src) of
+    .Ok(text) -> text
+    .Err(_)   -> return .None
+  if out == src then return .Some("[]")
+  .Some("[{\"range\":${range_json(src, Span { lo = 0, hi = src.len() }, s.bytes)},\"newText\":${std.json.encode(out)}}]")
+
+--- The offset a question is about.
+def Server.asked_at(s : Server, v : Value, path : str) -> u64 =
+  let text = s.open.get_cloned(path) ?? return 0
+  offset_from(text, number_at(v, "params.position.line"), number_at(v, "params.position.character"), s.bytes)
+
+--- Checks now if anything changed, so that an answer is about the text on screen.
+def Server.settle(mut s : Server)
+  needs Fs, Process, Stdio, Env
+  fails IoError =
+  if not s.stale.is_empty() then s.check_stale()?
+
+-- ---------- Checking ----------
+
+--- Checks every project with a changed file in it.
+def Server.check_stale(mut s : Server)
+  needs Fs, Process, Stdio, Env
+  fails IoError =
+  let paths = std.mem.take(mut s.stale)
+  let roots : Vec str = []
+  let troubles : Vec str = []
+  for path in paths
+    let folder = path[0..path.rfind("/") ?? continue].clone()
+    let trouble =
+      try
+        case find_project(folder)? of
+          .Some(p) ->
+            if roots.contains(p.root) then ""
+            else
+              roots.push(p.root.clone())
+              s.check(move p)?
+          .None ->
+            s.check_alone(path)?
+            ""
+      catch
+        IoError { path = at, kind } -> "blood-ml: $at: ${kind.message()}"
+        Malformed { .. } -> "blood-ml: a file in this project isn't valid UTF-8"
+    if not trouble.is_empty() and not troubles.contains(trouble) then troubles.push(trouble)
+  s.tell(std.text.join(troubles, "\n"))?
+
+--- Shows a message that belongs to no file, once.
+def Server.tell(mut s : Server, message : str)
+  needs Stdio
+  fails IoError =
+  if message == s.told then return
+  s.told = message.clone()
+  if not message.is_empty() then
+    send("\"method\":\"window/showMessage\",\"params\":{\"type\":1,\"message\":${std.json.encode(message)}}")?
+
+--- One thing wrong at `span` of a file, ready to show.
+record Problem
+  code : str
+  diag : Diag
+
+--- Checks `p` and shows what is wrong. Returns what is wrong with no file in particular.
+def Server.check(mut s : Server, move p : Project) -> str
+  needs Fs, Process, Stdio, Env
+  fails IoError, Malformed =
+  let ours : Map str str = Map.new()
+  let within = "${p.root}/"
+  for path in s.open.keys_view()
+    if path.starts_with(within) then
+      ours.insert(path[within.len()..path.len()].clone(), s.open.get_cloned(path) ?? "")
+  let drafts = drafts(p, ours)?
+  let problems : Vec (Vec Problem) =
+    [[Problem { code = "", diag = e.clone() } for e in d.errors] for d in drafts]
+  let folder = shadow_folder(p.root)
+  mirror(p, folder, drafts)?
+  let there = Project {
+    root = folder.clone(),
+    home = "$folder${p.home[p.root.len()..p.home.len()]}",
+    packages = p.packages.clone(),
+    srcs = p.srcs.clone()
+  }
+  let theirs : Vec Refused = []
+  let trouble = ""
+  let ran =
+    blood(there, ["--all-errors", "check"]) ??
+      -- What is wrong with the files themselves can still be shown.
+      trouble = "blood-ml can't start `blood`. Install it, or add its folder (usually ~/.blood/bin) to PATH."
+      std.sys.Output { status = .Code { code = 0 }, stdout = "", stderr = "" }
+  if exit_code(ran.status) != 0 then
+    let report = "${ran.stdout}${ran.stderr}"
+    let made = [d.made.clone() for d in drafts]
+    let found = placed(report, folder, made)
+    for f in found
+      if not excused(drafts, f) then problems[f.file].push(Problem {
+        code = f.code.clone(),
+        diag = f.diag.clone()
+      })
+    for r in read_report(report)
+      let is_ours = false
+      for m in made
+        if m.to_ == r.path then is_ours = true
+      if not is_ours then theirs.push(r.clone())
+    if found.is_empty() and theirs.is_empty() then trouble = rewrite_places(report, folder, made).trim()
+  let now : Set str = Set.new()
+  for i in 0..drafts.len()
+    if not problems[i].is_empty() then
+      s.publish(mut now, p.root, "${p.root}/${drafts[i].made.from_}", drafts[i].made.src, problems[i])?
+  for f in theirs
+    let path = "${p.root}/${f.path}"
+    if now.contains(path) then continue
+    let text = Fs.read_text(path) ?? continue
+    let list : Vec Problem = []
+    for r in theirs
+      if r.path != f.path then continue
+      let at = offset_of(text, r.line - 1, r.col - 1)
+      list.push(Problem {
+        code = r.refusal.code.clone(),
+        diag = Diag {
+          span = Span { lo = at, hi = at },
+          message =
+            if r.refusal.message.is_empty() then r.refusal.code.clone() else r.refusal.message.clone()
+        }
+      })
+    s.publish(mut now, p.root, path, text, list)?
+  let files = [d.made.from_.clone() for d in drafts]
+  for src in p.srcs
+    for f in move written_by_hand(p, src)?
+      files.push(f)
+  s.clear(now, p.root, ["${p.root}/$f" for f in files])?
+  s.checked = [c.clone() for c in s.checked if c.project.root != p.root]
+  s.checked.push(Checked { project = p, folder, drafts })
+  trouble
+
+--- Whether a refusal only follows from a mistake already shown: on its line, about a definition that
+--- couldn't be read, or about what the rest of a function would have done.
+pub def excused(drafts : Vec Draft, f : Placed) -> bool =
+  let d = drafts[f.file]
+  let line = place_of(d.made.src, f.diag.span.lo).line
+  if f.code == "unbound_name" or f.code == "dot_call" or f.diag.message.contains("missing required") then
+    for other in drafts
+      for name in other.lost
+        if f.diag.message.contains("`${last_part(name)}`") or f.diag.message.contains("`$name`") then
+          return true
+  for e in d.errors
+    if place_of(d.made.src, e.span.lo).line == line then return true
+    let unfinished =
+      f.code == "linear_not_consumed" or f.code == "type_argument"
+        or f.code == "type_mismatch" and f.diag.message.contains("needs a type")
+        or f.code == "untyped_literal"
+    for item in d.items
+      if unfinished and item.lo <= e.span.lo and e.span.lo <= item.hi and item.lo <= f.diag.span.lo
+        and f.diag.span.lo <= item.hi then return true
+  false
+
+--- A file in no package: only its own mistakes can be shown.
+def Server.check_alone(mut s : Server, path : str)
+  needs Stdio
+  fails IoError =
+  let now : Set str = Set.new()
+  if s.open.get_cloned(path) is .Some(text) then
+    let list = [Problem { code = "", diag = e.clone() } for e in parse(text).errors]
+    if not list.is_empty() then s.publish(mut now, path, path, text, list)?
+  s.clear(now, path, [path.clone()])?
+
+--- Shows `list` in the file at `path`, as part of the project at `root`.
+def Server.publish(mut s : Server, mut now : Set str, root, path, src : str, list : Vec Problem)
+  needs Stdio
+  fails IoError =
+  let shown : Vec str = []
+  for p in list
+    let help = if p.diag.help.is_empty() then "" else "\n${p.diag.help}"
+    shown.push("{\"range\":${range_json(src, visible_span(src, p.diag.span), s.bytes)},\"severity\":1,\"source\":\"blood-ml\",\"message\":${std.json.encode("${p.diag.message}$help")}}")
+  let _ = now.insert(path.clone())
+  s.shown.insert(path.clone(), root.clone())
+  send("\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":${std.json.encode(s.address(path))},\"diagnostics\":[${std.text.join(shown, ",")}]}")?
+
+--- Takes back what was shown in files of the project at `root` that have nothing wrong `now`. Its `files`
+--- may have been checked as part of another before, such as one that had no workspace yet.
+def Server.clear(mut s : Server, now : Set str, root : str, files : Vec str)
+  needs Stdio
+  fails IoError =
+  let shown = [path.clone() for path in s.shown.keys_view()]
+  for path in shown
+    if now.contains(path) or (s.shown.get_cloned(path) ?? "") != root and not files.contains(path) then
+      continue
+    let _ = s.shown.remove(path)
+    send("\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":${std.json.encode(s.address(path))},\"diagnostics\":[]}")?
+
+-- ---------- Questions ----------
+
+--- Where `at` of `path` is in the last check: which project, which file, and the offset in its Blood.
+def Server.find(s : Server, path : str, at : u64) -> Option (u64, u64, u64) =
+  for c in 0..s.checked.len()
+    for d in 0..s.checked[c].drafts.len()
+      if "${s.checked[c].project.root}/${s.checked[c].drafts[d].made.from_}" == path then
+        return .Some((c, d, blood_offset(s.checked[c].drafts[d].made, at) ?? return .None))
+  .None
+
+--- The offset in `m`'s Blood of what is at `at` in its source. A name may be spelled in full there, so
+--- places are counted from the end of the piece they are in.
+pub def blood_offset(m : Made, at : u64) -> Option u64 =
+  let best : Option Seg = .None
+  for g in m.segs
+    if g.src.lo > at or g.src.hi <= at then continue
+    if best is .Some(b) and b.src.hi - b.src.lo <= g.src.hi - g.src.lo then continue
+    best = .Some(g)
+  let g = best ?? return .None
+  let back = g.src.hi - at
+  .Some(if back <= g.hi - g.lo then g.hi - back else g.lo)
+
+--- Where the thing at `at` is defined: a file, its text, and the place in it.
+def Server.target(s : Server, mut asker : Asker, path : str, at : u64) -> Option (str, str, Span)
+  needs Fs, Process =
+  let (c, d, offset) = s.find(path, at)?
+  let k = s.checked[c]
+  let found = asker.ask("definition", k, d, offset)?
+  let place = if found.is_array() then found.at(0) ?? return .None else found
+  let file = uri_path(text_at(place, "uri"))
+  if file.is_empty() then return .None
+  let rel = if file.starts_with("${k.folder}/") then file[k.folder.len() + 1..file.len()].clone() else ""
+  for other in k.drafts
+    if other.made.to_ != rel then continue
+    let lo =
+      offset_of(other.made.text, number_at(place, "range.start.line"),
+        number_at(place, "range.start.character"))
+    return .Some((
+      "${k.project.root}/${other.made.from_}",
+      other.made.src.clone(),
+      source_of(other.made, lo, lo + 1) ?? return .None
+    ))
+  let real = if rel.is_empty() then file else "${k.project.root}/$rel"
+  let text = Fs.read_text(real) ?? return .None
+  let lo = offset_of(text, number_at(place, "range.start.line"), number_at(place, "range.start.character"))
+  let hi = offset_of(text, number_at(place, "range.end.line"), number_at(place, "range.end.character"))
+  .Some((real, text, Span { lo, hi }))
+
+def Server.definition(s : Server, mut asker : Asker, path : str, at : u64) -> Option str
+  needs Fs, Process =
+  let (file, text, span) = s.target(mut asker, path, at)?
+  .Some("{\"uri\":${std.json.encode(s.address(file))},\"range\":${range_json(text, span, s.bytes)}}")
+
+--- What is at `at`: the first lines of its definition when that is in a `.mbl` file, else what `blood`
+--- says about it.
+def Server.hover(s : Server, mut asker : Asker, path : str, at : u64) -> Option str
+  needs Fs, Process =
+  let said =
+    if s.target(mut asker, path, at) is .Some((file, text, span)) and file.ends_with(".mbl") then
+      headline(text, span.lo)
+    else
+      let (c, d, offset) = s.find(path, at)?
+      let v = asker.ask("hover", s.checked[c], d, offset)?
+      -- About a name it knows nothing of, `blood` describes the whole definition around it.
+      if number_at(v, "range.start.line") != number_at(v, "range.end.line") then return .None
+      text_at(v, "contents.value")
+  if said.is_empty() or said.contains(GAP) then return .None
+  .Some("{\"contents\":{\"kind\":\"markdown\",\"value\":${std.json.encode(said)}}}")
+
+--- The definition holding `at`, up to its body, with its `---` lines as text.
+pub def headline(src : str, at : u64) -> str =
+  let lo = line_start(src, at)
+  let docs : Vec str = []
+  let above = lo
+  while above > 0
+    let start = line_start(src, above - 1)
+    let line = src[start..above - 1].trim()
+    if not line.starts_with("---") then break
+    docs.push(line[3..line.len()].trim())
+    above = start
+  docs.reverse()
+  let head : Vec str = []
+  let i = lo
+  while i < src.len()
+    let end = line_end(src, i)
+    let line = src[i..end].clone()
+    let first = line.trim().split(" ")
+    if not head.is_empty() and not is_clause(first[0]) then break
+    head.push(line)
+    i = end + 1
+  let shown = std.text.join(head, "\n")
+  if shown.trim().starts_with("def ") or shown.trim().starts_with("pub def ") then shown = before_body(shown)
+  let out = "```mbl\n${shown.trim()}\n```"
+  if not docs.is_empty() then out.push("\n\n${std.text.join(docs, "\n")}")
+  out
+
+--- `def` lines without the `=` of the body and what follows it on the line.
+def before_body(s : str) -> str =
+  let depth : u64 = 0
+  for i in 0..s.len()
+    let b = s.byte(i)
+    if b == '(' or b == '[' then depth += 1
+    if (b == ')' or b == ']') and depth > 0 then depth -= 1
+    if b == '=' and depth == 0 and i > 0 and s.byte(i - 1) == ' '
+      and (i + 1 == s.len() or s.byte(i + 1) == ' ') then return s[0..i].trim()
+  s.clone()

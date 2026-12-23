@@ -1,0 +1,73 @@
+--- Runs a program and passes on its errors as they come, with crashes placed in the `.mbl` files.
+module blood_ml
+
+import std.sys (Stdio, IoError)
+
+--- How Blood opens the line that says where a program crashed.
+const CRASH : str = "blood trap: "
+--- How long to wait for more before looking whether the program has ended.
+const PATIENCE_NS : u64 = 200_000_000
+
+--- Lets everything straight through but a line about a crash, which it keeps until it is whole.
+pub record Relay
+  pub held    : Vec u8 = []
+  --- Whether what has come of this line could still be about a crash.
+  pub waiting : bool = true
+
+--- What to write now that `bytes` have come.
+pub def Relay.feed(mut r : Relay, bytes : [u8], root : str, made : Vec Made) -> Vec u8 =
+  let out : Vec u8 = []
+  for b in bytes
+    if not r.waiting then
+      out.push(b)
+      r.waiting = b == '\n'
+      continue
+    r.held.push(b)
+    let n = r.held.len()
+    if n <= CRASH.len() and CRASH.byte(n - 1) == b then continue
+    if n > CRASH.len() and b != '\n' then continue
+    r.waiting = b == '\n'
+    for x in r.finish(root, made)
+      out.push(x)
+  out
+
+--- What it still holds.
+pub def Relay.finish(mut r : Relay, root : str, made : Vec Made) -> Vec u8 =
+  let held = std.mem.take(mut r.held)
+  if held.len() <= CRASH.len() then return held
+  let line = std.text.from_utf8_slice(held) ?? return held
+  std.bytes.of_str(rewrite_places(line, root, made))
+
+--- `blood ARGS..` in the caller's folder, since the program's relative paths are the caller's. It has the
+--- caller's input and output; only its errors pass through here.
+pub def run_program(p : Project, made : Vec Made, args : Vec str) -> std.sys.Exit
+  needs std.sys.Process, Stdio
+  fails IoError =
+  let cmd = std.sys.command("blood")
+  for w in args
+    std.sys.arg(mut cmd, w)
+  let c =
+    std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+      stdin = .Inherit,
+      stdout = .Inherit,
+      stderr = .Capture,
+      own_group = false,
+      reset_sigpipe = false
+    })?
+  let relay = Relay {}
+  let some = std.bytes.Bytes.new()
+  while true
+    some.clear()
+    let got : Result u64 IoError = try c.read_stderr_within(mut some, PATIENCE_NS)
+    case got of
+      .Ok(0) -> break
+      .Ok(_) -> Stdio.write_err_bytes(relay.feed(some.view_of(), p.root, made)) ?? ()
+      -- Something the program started may keep its errors open after it ends.
+      .Err(e) if e.kind is .TimedOut ->
+        let ended = c.try_wait() ?? .None
+        if ended is .Some(_) then break
+      .Err(e) ->
+        c.abort()
+        fail e
+  Stdio.write_err_bytes(relay.finish(p.root, made)) ?? ()
+  c.close_exit()?

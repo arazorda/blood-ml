@@ -1,6 +1,6 @@
-This is a Blood package (`package.blood` + `.blood` files).
+This is a Blood package written in blood-ml: `src/*.mbl` is the source, and `src/generated/*.blood` is what blood-ml makes of it. Both are committed, so that plain `blood` can build it. Never edit the generated files.
 Run `blood guide` for syntax/laws, `blood guide std` for typed stdlib signatures, and `blood guide list` for all topics.
-Run `blood check` and `blood test` after edits (both auto-sync disk).
+After an edit, run `./blood-ml check` (which translates and checks), `blood build -o blood-ml`, and `blood test`. A syntax change takes two rounds: build a blood-ml that knows it first, then use it in `src`. Keep the last `blood-ml` that worked, in case the new one can't read its own source.
 
 ## What this is for
 
@@ -61,6 +61,5 @@ The `highlights.scm` files of `zed`, `nvim` and `tree-sitter` say the same thing
 ## Finish with
 
 ```sh
-blood check && blood test && blood lint
-examples/check.sh
+examples/check.sh && blood test && blood lint
 ```

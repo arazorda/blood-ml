@@ -1,0 +1,647 @@
+--- Writes blood-ml's tree as blood-ml, for `blood-ml convert`. `print_item` has the definitions.
+---
+--- Everything is tried on one line first. What doesn't fit there, or has comments or several steps in it,
+--- is written over several.
+module blood_ml
+
+const WIDTH : u64 = 110
+
+pub record Printer
+  --- The Blood file, which the tree's spans are in.
+  src     : str
+  --- Its comments, and the first one that isn't written yet.
+  notes   : Vec Note
+  next    : u64 = 0
+  text    : str = ""
+  depth   : u64 = 0
+  --- Writing on one line, and whether something turned out not to go there.
+  flat    : bool = false
+  failed  : bool = false
+  --- Right after a line that opens a block, where no blank line goes.
+  opening : bool = true
+  --- Full paths, and the names imported for them.
+  shorts  : Vec (str, str) = []
+  errors  : Vec Diag = []
+
+pub def Printer.put(mut p : Printer, s : str) = p.text.push(s)
+
+pub def Printer.line(mut p : Printer) =
+  p.text.push("\n")
+  p.text.push(repeat("  ", p.depth))
+
+pub def Printer.width(p : Printer) -> u64 = p.text.len() - (p.text.rfind("\n") ?? 0)
+
+-- ---------- Comments ----------
+
+--- Goes to a new line for what the Blood has at `at`, after any comments above it.
+pub def Printer.begin(mut p : Printer, at : u64) =
+  p.flush(at)
+  p.fresh_line(at)
+
+def Printer.fresh_line(mut p : Printer, at : u64) =
+  if not p.opening and blank_before(p.src, at) then p.put("\n")
+  if not p.text.is_empty() then p.line()
+  p.opening = false
+
+--- Writes the comments before `at`, each on its own line.
+pub def Printer.flush(mut p : Printer, at : u64) =
+  while p.next < p.notes.len() and p.notes[p.next].at < at
+    p.fresh_line(p.notes[p.next].at)
+    p.put_note()
+
+def Printer.put_note(mut p : Printer) =
+  let n = p.notes[p.next]
+  let rest = n.text[if n.doc then 3 else 2..n.text.len()].clone()
+  p.put(if n.doc then "---" else "--")
+  if rest.starts_with("-") then p.put(" ")
+  p.put(rest)
+  p.next += 1
+
+--- Writes the comment that ends the line of what ends at `hi`, if there is one.
+pub def Printer.trailing(mut p : Printer, hi : u64) =
+  if p.next >= p.notes.len() or p.notes[p.next].at < hi then return
+  if not p.src[hi..p.notes[p.next].at].trim() is ("" | "," | ";") then return
+  if p.src[hi..p.notes[p.next].at].contains("\n") then return
+  p.put(" ")
+  p.put_note()
+
+def blank_before(src : str, at : u64) -> bool =
+  let i = at
+  let breaks : u64 = 0
+  while i > 0 and src.byte(i - 1) is (' ' | '\n' | '\r' | '\t')
+    i -= 1
+    if src.byte(i) == '\n' then breaks += 1
+  breaks > 1
+
+pub def Printer.has_note(p : Printer, s : Span) -> bool = p.notes.any \n -> n.at > s.lo and n.at < s.hi
+
+-- ---------- Layout ----------
+
+--- Writes `id` on the rest of this line if it goes there, and otherwise nothing.
+def Printer.tries(mut p : Printer, a : Ast, id : ExprId, least : u64, last : bool) -> bool =
+  if p.flat then
+    p.expr(a, id, least, last)
+    return true
+  if p.has_note(a.exprs[id.raw].span) then return false
+  let before = p.text.len()
+  p.flat = true
+  p.failed = false
+  p.expr(a, id, least, last)
+  p.flat = false
+  if not p.failed and p.width() <= WIDTH then return true
+  p.failed = false
+  p.text = p.text[0..before].clone()
+  false
+
+pub def Printer.step(mut p : Printer, a : Ast, id : ExprId) = p.expr(a, id, 0, true)
+
+--- The steps of a body, one level further in.
+pub def Printer.nest(mut p : Printer, a : Ast, id : ExprId) =
+  if p.flat then
+    p.failed = true
+    return
+  p.depth += 1
+  p.opening = true
+  let e = a.exprs[id.raw]
+  if e.kind is .Block { stmts } then
+    for s in stmts
+      p.begin(a.exprs[s.raw].span.lo)
+      p.step(a, s)
+      p.trailing(a.exprs[s.raw].span.hi)
+    p.flush(e.span.hi)
+    if stmts.is_empty() then
+      p.line()
+      p.put("()")
+  else
+    p.begin(e.span.lo)
+    p.step(a, id)
+  p.depth -= 1
+  p.opening = false
+
+--- What follows a `=`, `then` or `->`: on this line if it goes there, or starting there if it reads well.
+pub def Printer.body(mut p : Printer, a : Ast, id : ExprId, last : bool) =
+  if a.exprs[id.raw].kind is .Block { .. } then
+    p.nest(a, id)
+    return
+  p.put(" ")
+  if p.tries(a, id, 0, last) then return
+  if hangs(a, id) then p.expr(a, id, 0, last)
+  else
+    p.text = p.text[0..p.text.len() - 1].clone()
+    p.nest(a, id)
+
+--- Whether `id` can start on a line and go on below it.
+def hangs(a : Ast, id : ExprId) -> bool =
+  case a.exprs[id.raw].kind of
+    .Case { .. } | .Construct { .. } | .List { .. } | .Together { .. } | .Scope { .. } | .WithTimeout { .. } | .Fork { .. } -> true
+    .Call { args, .. } -> args.any(\x -> a.exprs[x.value.raw].kind is .Lambda { .. }) or args.len() == 1 and hangs(a, args[0].value)
+    .Propagate { operand } | .Return { value = .Some(operand) } | .Fail { value = operand } -> hangs(a, operand)
+    _ -> false
+
+--- Things in brackets, on this line or on one each. `spans` are where the Blood has them.
+def Printer.row(mut p : Printer, open, close : str, spans : Vec Span, one : (mut Printer, u64) -> ()) =
+  let n = spans.len()
+  p.put(open)
+  if p.flat or n < 2 then
+    for i in 0..n
+      if i > 0 then p.put(", ")
+      one(mut p, i)
+  else
+    p.depth += 1
+    p.opening = true
+    for i in 0..n
+      p.begin(spans[i].lo)
+      one(mut p, i)
+      if i + 1 < n then p.put(",")
+      p.trailing(spans[i].hi)
+    p.depth -= 1
+    p.opening = false
+    p.line()
+  p.put(close)
+
+def spans_of(a : Ast, ids : Vec ExprId) -> Vec Span = [a.exprs[x.raw].span for x in ids]
+
+-- ---------- Expressions ----------
+
+--- How tightly `id` holds together, as blood-ml reads it. 0 is for what takes everything after it.
+def tight(a : Ast, id : ExprId) -> u64 =
+  case a.exprs[id.raw].kind of
+    .Default { .. } -> 1
+    .Unary { op, .. } if op == "!" -> 4
+    .Unary { .. } | .Move { .. } -> 13
+    .Binary { op, .. } -> ml_power(op)
+    .Is { .. } -> 5
+    .Call { callee, args } -> if gives_unit(a, callee, args) then 14 else 16
+    .Applied { .. } -> 14
+    .If { .. } | .Case { .. } | .Lambda { .. } | .Return { .. } | .Fail { .. } | .TryCatch { .. } | .TryResult { .. } -> 0
+    .Block { .. } | .Let { .. } | .Assign { .. } | .For { .. } | .While { .. } | .Assert { .. } | .Defer { .. } -> 0
+    .Provide { .. } | .Together { .. } | .Scope { .. } | .Fork { .. } | .WithTimeout { .. } | .Loop { .. } -> 0
+    _ -> 16
+
+def ml_power(op : str) -> u64 =
+  case op of
+    "||" -> 2
+    "&&" -> 3
+    "|" -> 7
+    "^" -> 8
+    "&" -> 9
+    "<<" | ">>" -> 10
+    "+" | "-" -> 11
+    "*" | "/" | "%" -> 12
+    _ -> 5
+
+--- `.Ok ()`
+def gives_unit(a : Ast, callee : ExprId, args : Vec Arg) -> bool =
+  args.len() == 1 and a.exprs[args[0].value.raw].kind is .Unit and case a.exprs[callee.raw].kind of
+    .Variant { name } | .Field { name, .. } | .Name { name } -> starts_upper(name)
+    _ -> false
+
+--- `id` where something that holds together at least as tightly as `least` goes. `last` says that nothing
+--- comes after it in this step.
+pub def Printer.expr(mut p : Printer, a : Ast, id : ExprId, least : u64, last : bool) =
+  if not p.flat and p.tries(a, id, least, last) then return
+  if tight(a, id) < least then
+    p.put("(")
+    p.expr(a, id, 0, false)
+    p.put(")")
+    return
+  let e = a.exprs[id.raw]
+  case e.kind of
+    .Lit { text } -> p.put(text)
+    .Unit -> p.put("()")
+    .Str { parts, block } -> p.string(a, parts, block, e.span)
+    .Name { name } -> p.put(name)
+    .Variant { name } -> p.put(".$name")
+    .Break -> p.put("break")
+    .Continue -> p.put("continue")
+    .Rethrow -> p.put("rethrow")
+    .Field { base, name } ->
+      let path = dotted(a, id)
+      if path.is_empty() then
+        p.expr(a, base, 15, false)
+        p.put(".$name")
+      else p.put(p.short(path))
+    .Applied { base, types } ->
+      p.expr(a, base, 15, false)
+      for t in types
+        p.put(" @")
+        p.atom(a, t)
+    .Call { callee, args } -> p.call(a, id, callee, args, last)
+    .Index { base, index } ->
+      p.expr(a, base, 15, false)
+      p.put("[")
+      p.expr(a, index, 0, false)
+      p.put("]")
+    .Slice { base, lo, hi } ->
+      p.expr(a, base, 15, false)
+      p.put("[")
+      if lo is .Some(x) then p.expr(a, x, 1, false)
+      p.put("..")
+      if hi is .Some(x) then p.expr(a, x, 1, false)
+      p.put("]")
+    .Construct { head, fields, rest } -> p.construct(a, head, fields, rest)
+    .List { items } ->
+      if not p.flat and items.all(\x -> a.exprs[x.raw].kind is (.Lit { .. } | .Str { .. } | .Variant { .. } | .Name { .. })) then p.filled(a, items)
+      else p.row("[", "]", spans_of(a, items)) \(mut p, i) -> p.expr(a, items[i], 0, false)
+    .Each { source, keep } -> p.each(a, source, keep)
+    .Tuple { items }       -> p.row("(", ")", spans_of(a, items)) \(mut p, i) -> p.expr(a, items[i], 0, false)
+    .Unary { op, operand } ->
+      p.put(if op == "!" then "not " else op)
+      if op == "-" and a.exprs[operand.raw].kind is .Unary { .. } then p.put(" ")
+      p.expr(a, operand, if op == "!" then 6 else 13, last)
+    .Binary { op, lhs, rhs } -> p.binary(a, op, lhs, rhs, last)
+    .Default { value, fallback } ->
+      p.expr(a, value, 2, false)
+      if a.exprs[fallback.raw].kind is .Block { .. } then
+        p.put(" ??")
+        p.nest(a, fallback)
+        return
+      p.put(" ?? ")
+      p.expr(a, fallback, if tight(a, fallback) == 0 then 0 else 1, last)
+    .Is { value, pat } ->
+      p.expr(a, value, 6, false)
+      p.put(" is ")
+      if a.pats[pat.raw].kind is .Or { .. } then
+        p.put("(")
+        p.pat(a, pat)
+        p.put(")")
+      else p.pat(a, pat)
+    .Propagate { operand } ->
+      p.expr(a, operand, 15, false)
+      p.put("?")
+    .Move { operand } ->
+      p.put("move ")
+      p.expr(a, operand, 15, false)
+    .Lambda { params, body }   -> p.lambda(a, params, body, last)
+    .If { cond, then_, else_ } -> p.if_(a, cond, then_, else_, last)
+    .Case { subject, arms } ->
+      p.put("case ")
+      p.expr(a, subject, 0, false)
+      p.put(" of")
+      p.arms(a, arms, e.span.hi)
+    .Let { pat, ty, value, otherwise } ->
+      p.put("let ")
+      p.pat(a, pat)
+      if ty is .Some(t) then
+        p.put(" : ")
+        p.ty(a, t)
+      p.put(" =")
+      p.body(a, value, otherwise is .None)
+      if otherwise is .Some(x) then
+        p.put(" else")
+        p.body(a, x, last)
+    .Assign { place, op, value } ->
+      p.expr(a, place, 15, false)
+      p.put(" $op")
+      p.body(a, value, last)
+    .For { access, pat, start, end, inclusive, body } ->
+      p.put("for ")
+      p.source(a, access, pat, start, end, inclusive)
+      p.nest(a, body)
+    .While { cond, body } ->
+      p.put("while ")
+      p.expr(a, cond, 0, false)
+      p.nest(a, body)
+    .Return { value } ->
+      p.put("return")
+      if value is .Some(x) then
+        p.put(" ")
+        p.expr(a, x, 0, last)
+    .Fail { value } ->
+      p.put("fail ")
+      p.expr(a, value, 0, last)
+    .Assert { cond } ->
+      p.put("assert ")
+      p.expr(a, cond, 0, last)
+    .Defer { on_failure, action } ->
+      p.put(if on_failure then "errdefer" else "defer")
+      p.body(a, action, last)
+    .Provide { layers, body } ->
+      p.put("provide ")
+      for i in 0..layers.len()
+        if i > 0 then p.put(", ")
+        p.expr(a, layers[i], 0, false)
+      p.nest(a, body)
+    .TryCatch { body, arms } ->
+      if p.flat then p.failed = true
+      p.put("try")
+      p.body(a, body, false)
+      p.line()
+      p.put("catch")
+      p.arms(a, arms, e.span.hi)
+    .TryResult { operand } ->
+      p.put("try")
+      if a.exprs[operand.raw].kind is .Block { .. } then
+        p.nest(a, operand)
+        return
+      p.put(" ")
+      p.expr(a, operand, 2, last)
+    .Together { word, branches } ->
+      if p.flat then p.failed = true
+      p.put(word)
+      p.depth += 1
+      p.opening = true
+      for x in branches
+        p.begin(a.exprs[x.raw].span.lo)
+        p.step(a, x)
+      p.depth -= 1
+    .Scope { limit, body } ->
+      p.put("scope")
+      if limit is .Some(x) then
+        p.put("(max_concurrency = ")
+        p.expr(a, x, 0, false)
+        p.put(")")
+      p.nest(a, body)
+    .Fork { body } ->
+      p.put("fork")
+      p.body(a, body, last)
+    .WithTimeout { limit, body } ->
+      p.put("with_timeout(")
+      p.expr(a, limit, 0, false)
+      p.put(")")
+      p.nest(a, body)
+    .Block { .. } ->
+      if p.flat then p.failed = true else p.refuse(e.span, "a block in the middle of a line", "name its value with `let` first")
+    .Pipe { .. } | .Loop { .. } | .Gap -> ()
+
+def Printer.refuse(mut p : Printer, span : Span, what, help : str) =
+  p.errors.push(bad(span, "blood-ml has no way to write $what", help))
+
+--- What `full` is called with the imports: `Fs.exists` for `std.sys.Fs.exists`.
+pub def Printer.short(p : Printer, full : str) -> str =
+  for (path, name) in p.shorts
+    if full == path then return name.clone()
+    if full.starts_with("$path.") then return "$name${full[path.len()..full.len()]}"
+  full.clone()
+
+def Printer.string(mut p : Printer, a : Ast, parts : Vec StrPart, block : bool, span : Span) =
+  let quote = if block then "\"\"\"" else "\""
+  let flat = std.mem.replace(mut p.flat, true)
+  let failed = std.mem.replace(mut p.failed, false)
+  p.put(quote)
+  for part in parts
+    case part of
+      .Text { raw }  -> p.put(raw)
+      .Name { name } -> p.put("$$$name")
+      .Hole { expr } ->
+        p.put("$${")
+        p.expr(a, expr, 0, false)
+        p.put("}")
+  p.put(quote)
+  if p.failed then p.refuse(span, "a string with a whole block in it", "name that value with `let` first")
+  p.flat = flat
+  p.failed = failed
+
+def Printer.call(mut p : Printer, a : Ast, id : ExprId, callee : ExprId, args : Vec Arg, last : bool) =
+  p.expr(a, callee, if a.exprs[callee.raw].kind is .Applied { .. } then 14 else 15, false)
+  if gives_unit(a, callee, args) then
+    p.put(" ()")
+    return
+  let n = args.len()
+  let ends = n > 0 and a.exprs[args[n - 1].value.raw].kind is .Lambda { .. }
+  -- A lambda that hung on the call in Blood does so here, if nothing follows it.
+  if ends and last and p.src.byte(a.exprs[id.raw].span.hi - 1) == '}' then
+    if n > 1 then p.arguments(a, args, n - 1)
+    p.put(" ")
+    p.expr(a, args[n - 1].value, 0, true)
+    return
+  p.arguments(a, args, n)
+
+def Printer.arguments(mut p : Printer, a : Ast, args : Vec Arg, n : u64) =
+  p.put("(")
+  p.depth += 1
+  for i in 0..n
+    if i > 0 then p.put(",")
+    let before = p.text.len()
+    if i > 0 then p.put(" ")
+    p.put(access_word(args[i].access))
+    if p.flat or p.tries(a, args[i].value, 0, false) then
+      if p.flat then p.expr(a, args[i].value, 0, false)
+      continue
+    -- What doesn't go on this line may go on one of its own, and a lambda goes on below.
+    if i > 0 and not hangs(a, args[i].value) and not a.exprs[args[i].value.raw].kind is .Lambda { .. } then
+      p.text = p.text[0..before].clone()
+      p.line()
+      p.put(access_word(args[i].access))
+      p.expr(a, args[i].value, 0, false)
+      continue
+    p.depth -= 1
+    p.expr(a, args[i].value, 0, false)
+    p.depth += 1
+  p.depth -= 1
+  p.put(")")
+
+def Printer.construct(mut p : Printer, a : Ast, head : ExprId, fields : Vec FieldInit, rest : Option ExprId) =
+  p.expr(a, head, if a.exprs[head.raw].kind is .Applied { .. } then 14 else 15, false)
+  let spans : Vec Span = []
+  for f in fields
+    spans.push(Span { lo = f.name.span.lo, hi = if f.value is .Some(v) then a.exprs[v.raw].span.hi else f.name.span.hi })
+  if rest is .Some(r) then spans.push(a.exprs[r.raw].span)
+  let n = spans.len()
+  if n == 0 then
+    p.put(" {}")
+    return
+  p.row(if p.flat or n < 2 then " { " else " {", if p.flat or n < 2 then " }" else "}", spans) \(mut p, i) ->
+    if i < fields.len() then
+      p.put(fields[i].name.text)
+      if fields[i].value is .Some(v) then
+        p.put(" =")
+        p.body(a, v, false)
+    else if rest is .Some(r) then
+      p.put("..")
+      p.expr(a, r, 1, false)
+
+--- Short items over several lines, as many on each as fit.
+def Printer.filled(mut p : Printer, a : Ast, items : Vec ExprId) =
+  p.put("[")
+  p.depth += 1
+  p.line()
+  for i in 0..items.len()
+    let before = p.text.len()
+    p.expr(a, items[i], 0, false)
+    if i + 1 < items.len() then p.put(",")
+    if p.width() > WIDTH then
+      let item = p.text[before..p.text.len()].clone()
+      p.text = p.text[0..before].trim()
+      p.line()
+      p.put(item)
+    if i + 1 < items.len() then p.put(" ")
+  p.depth -= 1
+  p.line()
+  p.put("]")
+
+def Printer.each(mut p : Printer, a : Ast, source : ExprId, keep : Option ExprId) =
+  let .For { access, pat, start, end, inclusive, body } = a.exprs[source.raw].kind else return
+  p.put("[")
+  p.expr(a, body, 0, false)
+  p.put(" for ")
+  p.source(a, access, pat, start, end, inclusive)
+  if keep is .Some(x) then
+    p.put(" if ")
+    p.expr(a, x, 0, false)
+  p.put("]")
+
+--- `x in xs` or `i in a..b`
+def Printer.source(mut p : Printer, a : Ast, access : Access, pat : PatId, start : ExprId, end : Option ExprId, inclusive : bool) =
+  p.pat(a, pat)
+  p.put(" in ${access_word(access)}")
+  p.expr(a, start, 1, false)
+  if end is .Some(x) then
+    p.put(if inclusive then "..=" else "..")
+    p.expr(a, x, 1, false)
+
+def Printer.binary(mut p : Printer, a : Ast, op : str, lhs, rhs : ExprId, last : bool) =
+  let power = ml_power(op)
+  -- Comparisons don't chain, and nobody should have to remember how bit operators group.
+  let bits = power > 6 and power < 11
+  let word = case op of
+    "&&" -> "and"
+    "||" -> "or"
+    _    -> op
+  -- `a / b * c` is clearer with the first two in brackets.
+  let mixed = power == 12 and a.exprs[lhs.raw].kind is .Binary { op = inner, .. } and ml_power(inner) == 12 and (op != "*" or inner != "*")
+  p.expr(a, lhs, if bits or mixed then 13 else if power == 5 then 6 else power, false)
+  if p.flat or not (op is ("&&" | "||")) then p.put(" $word ")
+  else
+    p.depth += 1
+    p.line()
+    p.put("$word ")
+    p.depth -= 1
+  p.expr(a, rhs, if bits then 13 else power + 1, last)
+
+def Printer.lambda(mut p : Printer, a : Ast, params : Vec LambdaParam, body : ExprId, last : bool) =
+  let bare = params.len() == 1 and params[0].access is .Read and params[0].ty is .None
+  p.put(if bare then "\\" else "\\(")
+  for i in 0..params.len()
+    if i > 0 then p.put(", ")
+    p.put(access_word(params[i].access))
+    p.put(params[i].name.text)
+    if params[i].ty is .Some(t) then
+      p.put(" : ")
+      p.ty(a, t)
+  p.put(if bare then " ->" else ") ->")
+  p.body(a, body, last)
+
+def Printer.if_(mut p : Printer, a : Ast, cond, then_ : ExprId, else_ : Option ExprId, last : bool) =
+  p.put("if ")
+  p.expr(a, cond, 0, false)
+  p.put(" then")
+  -- An `else` belongs to the last `if` on its line.
+  if else_ is .Some(_) and ends_open(a, then_) then p.nest(a, then_) else p.body(a, then_, else_ is .None and last)
+  let .Some(x) = else_ else return
+  if p.flat then p.put(" ") else p.line()
+  p.put("else")
+  if a.exprs[x.raw].kind is .If { cond = c, then_ = t, else_ = e } and not p.flat then
+    p.put(" ")
+    p.if_(a, c, t, e, last)
+  else p.body(a, x, last)
+
+--- Whether an `else` after `id` on its line would be taken for its own.
+def ends_open(a : Ast, id : ExprId) -> bool =
+  case a.exprs[id.raw].kind of
+    .If { else_, .. } -> if else_ is .Some(x) then ends_open(a, x) else true
+    .Assign { value = x, .. } | .Return { value = .Some(x) } | .Fail { value = x } | .Lambda { body = x, .. } | .Default { fallback = x, .. } | .Binary { rhs = x, .. } | .Unary { operand = x, .. } | .TryResult { operand = x } -> ends_open(a, x)
+    _ -> false
+
+--- The cases, which end at `hi` in the Blood.
+def Printer.arms(mut p : Printer, a : Ast, arms : Vec Arm, hi : u64) =
+  if p.flat then
+    p.failed = true
+    return
+  p.depth += 1
+  p.opening = true
+  for arm in arms
+    p.begin(a.pats[arm.pat.raw].span.lo)
+    p.pat(a, arm.pat)
+    if arm.guard is .Some(g) then
+      p.put(" if ")
+      p.expr(a, g, 0, false)
+    p.put(" ->")
+    p.body(a, arm.body, true)
+    p.trailing(a.exprs[arm.body.raw].span.hi)
+  p.flush(hi)
+  p.depth -= 1
+  p.opening = false
+
+-- ---------- Types ----------
+
+--- A type where a function type can go without brackets.
+pub def Printer.ty(mut p : Printer, a : Ast, id : TypeId) =
+  case a.types[id.raw].kind of
+    .Path { name, args } ->
+      p.put(p.short(name))
+      for x in args
+        p.put(" ")
+        p.atom(a, x)
+    .Unit -> p.put("()")
+    .Tuple { items } -> p.types(a, "(", items, ")")
+    .Slice { elem } -> p.types(a, "[", [elem], "]")
+    .Array { elem, len } -> p.types(a, "[", [elem], "; $len]")
+    .View { elem } ->
+      p.put("view ")
+      p.plain(a, elem)
+    .Fn { params, ret, fails = errors } ->
+      let one = params.len() == 1 and params[0].access is .Read and not a.types[params[0].ty.raw].kind is (.Tuple { .. } | .Unit | .Fn { .. })
+      if one then p.ty(a, params[0].ty)
+      else
+        p.put("(")
+        for i in 0..params.len()
+          if i > 0 then p.put(", ")
+          p.put(access_word(params[i].access))
+          p.ty(a, params[i].ty)
+        p.put(")")
+      p.put(" -> ")
+      p.plain(a, ret)
+      for x in errors
+        p.put(" fails ")
+        p.plain(a, x)
+
+pub def Printer.types(mut p : Printer, a : Ast, open : str, items : Vec TypeId, close : str) =
+  p.put(open)
+  for i in 0..items.len()
+    if i > 0 then p.put(", ")
+    p.ty(a, items[i])
+  p.put(close)
+
+--- A type where a function type needs brackets.
+pub def Printer.plain(mut p : Printer, a : Ast, id : TypeId) =
+  if a.types[id.raw].kind is .Fn { .. } then p.types(a, "(", [id], ")") else p.ty(a, id)
+
+--- A type beside others, as in `Vec a`.
+def Printer.atom(mut p : Printer, a : Ast, id : TypeId) =
+  let long = case a.types[id.raw].kind of
+    .Path { args, .. } -> not args.is_empty()
+    .Fn { .. } | .View { .. } -> true
+    _ -> false
+  if long then p.types(a, "(", [id], ")") else p.ty(a, id)
+
+-- ---------- Patterns ----------
+
+pub def Printer.pat(mut p : Printer, a : Ast, id : PatId) =
+  case a.pats[id.raw].kind of
+    .Wild -> p.put("_")
+    .Name { name } -> p.put(name)
+    .Lit { text } -> p.put(text)
+    .Tuple { items } -> p.pats(a, "(", items, ", ", ")")
+    .Or { alts } -> p.pats(a, "", alts, " | ", "")
+    .Variant { path, items } ->
+      p.put(p.short(path))
+      if not items.is_empty() then p.pats(a, "(", items, ", ", ")")
+    .Record { path, fields, rest } ->
+      p.put(p.short(path))
+      p.put(" { ")
+      for i in 0..fields.len()
+        if i > 0 then p.put(", ")
+        p.put(fields[i].name.text)
+        if fields[i].pat is .Some(sub) then
+          p.put(" = ")
+          p.pat(a, sub)
+      if rest then p.put(if fields.is_empty() then ".." else ", ..")
+      p.put(" }")
+
+def Printer.pats(mut p : Printer, a : Ast, open : str, items : Vec PatId, sep, close : str) =
+  p.put(open)
+  for i in 0..items.len()
+    if i > 0 then p.put(sep)
+    p.pat(a, items[i])
+  p.put(close)

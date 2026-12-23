@@ -1,0 +1,245 @@
+--- The lexer. Layout needs no tokens of its own: each token records whether it opens a line and at
+--- which column, and the parser reads blocks from that.
+module blood_ml
+
+pub data Tok = Word | Number | Text | Char | Op | Bad | End deriving Copy, Eq
+
+pub record Token
+  pub kind         : Tok
+  pub span         : Span
+  --- 1-based column in bytes; indentation is spaces only, so this is the visible column.
+  pub col          : u64
+  pub line_start   : bool
+  pub space_before : bool
+  deriving Copy
+
+--- One `---` line, documenting the token at index `before`.
+pub record DocLine
+  pub text   : str
+  pub before : u64
+
+pub record Lexed
+  pub tokens : Vec Token
+  pub docs   : Vec DocLine
+  pub errors : Vec Diag
+
+const OPS3 : [str; 1] = ["..="]
+
+const OPS2 : [str; 17] = [
+  "->", "|>", "??", "==", "!=", "<=", ">=", "+=", "-=", "*=", "/=", "%=", "..", "<<", ">>", "&&", "||"
+]
+
+const OPS1 : str = "()[]{},:=.?+-*/%<>|&^~\\!;@"
+
+pub def is_word_start(b : u8) -> bool = b >= 'a' and b <= 'z' or b >= 'A' and b <= 'Z' or b == '_'
+pub def is_digit(b : u8) -> bool = b >= '0' and b <= '9'
+pub def is_word_byte(b : u8) -> bool = is_word_start(b) or is_digit(b)
+
+def oops(lo, hi : u64, message, help : str) -> Diag =
+  Diag { span = Span { lo, hi }, message = message.clone(), help = help.clone() }
+
+--- The offset just past the string literal opening at `at`, reading through `${ .. }` holes.
+pub def text_end(src : str, at, end : u64) -> u64
+  fails Diag =
+  let i = at + 1
+  while i < end
+    let b = src.byte(i)
+    if b == '\\' and i + 1 < end and src.byte(i + 1) != '\n' then i += 2
+    else if b == '"' then return i + 1
+    else if b == '\n' then break
+    else if b == '$' and i + 1 < end and src.byte(i + 1) == '$' then i += 2
+    else if b == '$' and i + 1 < end and src.byte(i + 1) == '{' then i = hole_end(src, i + 2, end)? + 1
+    else i += 1
+  fail oops(at, at + 1, "this string never ends",
+    "add a closing `\"`; a line break inside a string is written `\\n`")
+
+--- The offset just past the `"""` that closes the one opening at `at`. It starts its line, and how far in
+--- it stands is what every line of the text loses.
+pub def block_text_end(src : str, at, end : u64) -> u64
+  fails Diag =
+  let i = at + 3
+  if line_end(src, i) >= end or not src[i..line_end(src, i)].trim().is_empty() then
+    fail oops(at, at + 3, "the text starts on the line after `\"\"\"`",
+      "break the line here; for text on one line, use `\"`")
+  while i < end
+    let b = src.byte(i)
+    if b == '\\' and i + 1 < end then
+      i += 2
+      continue
+    if b == '$' and i + 1 < end and src.byte(i + 1) == '$' then
+      i += 2
+      continue
+    if b == '$' and i + 1 < end and src.byte(i + 1) == '{' then
+      i = hole_end(src, i + 2, end)? + 1
+      continue
+    if b == '"' and spells(src, i, end, "\"\"\"") then
+      if src[line_start(src, i)..i].trim().is_empty() then return i + 3
+      fail oops(i, i + 3, "this `\"\"\"` has text before it", "put it on a line of its own")
+    i += 1
+  fail oops(at, at + 3, "this text never ends", "close it with a line that starts with `\"\"\"`")
+
+--- Where the raw string at `at` ends, such as `r"\d"` or `r#"say "hi""#`, or 0 when none starts there.
+pub def raw_text_end(src : str, at, end : u64) -> u64
+  fails Diag =
+  let i = at + 1
+  while i < end and src.byte(i) == '#'
+    i += 1
+  if src.byte(at) != 'r' or i >= end or src.byte(i) != '"' then return 0
+  let close = "\"${repeat("#", i - at - 1)}"
+  let found =
+    src[i + 1..end].find(close) ?? fail oops(at, i + 1, "this string never ends", "close it with `$close`")
+  i + 1 + found + close.len()
+
+--- The offset of the `}` closing a `${` hole whose expression starts at `at`.
+pub def hole_end(src : str, at, end : u64) -> u64
+  fails Diag =
+  let i = at
+  let depth : u64 = 0
+  while i < end
+    let b = src.byte(i)
+    if b == '"' then
+      i = text_end(src, i, end)?
+      continue
+    if b == '\'' then
+      -- A brace or quote in a character, such as `'}'`, closes nothing.
+      i += if i + 1 < end and src.byte(i + 1) == '\\' then 4 else 3
+      continue
+    if b == '{' then depth += 1
+    if b == '}' then
+      if depth == 0 then return i
+      depth -= 1
+    i += 1
+  fail oops(at - 2, at, "this `$${` never closes", "add a closing `}`")
+
+pub def number_end(src : str, at, end : u64, whole : bool) -> u64 =
+  let i = at
+  while i < end and is_word_byte(src.byte(i))
+    i += 1
+  if whole then return i
+  if i + 1 < end and src.byte(i) == '.' and is_digit(src.byte(i + 1)) then
+    i += 1
+    while i < end and is_word_byte(src.byte(i))
+      i += 1
+  let hex = at + 1 < end and src.byte(at) == '0' and src.byte(at + 1) == 'x'
+  if not hex and i + 1 < end and (src.byte(i - 1) == 'e' or src.byte(i - 1) == 'E')
+    and (src.byte(i) == '-' or src.byte(i) == '+')
+    and is_digit(src.byte(i + 1)) then
+    i += 1
+    while i < end and is_word_byte(src.byte(i))
+      i += 1
+  i
+
+--- Compares bytes, since a slice could end inside a character.
+def spells(src : str, at, end : u64, op : str) -> bool =
+  if at + op.len() > end then return false
+  for i in 0..op.len()
+    if src.byte(at + i) != op.byte(i) then return false
+  true
+
+def op_len(src : str, at, end : u64) -> u64 =
+  for op in OPS3
+    if spells(src, at, end, op) then return 3
+  for op in OPS2
+    if spells(src, at, end, op) then return 2
+  for i in 0..OPS1.len()
+    if OPS1.byte(i) == src.byte(at) then return 1
+  0
+
+pub def lex(src : str) -> Lexed = lex_range(src, 0, src.len(), true)
+
+--- Tokens of `src[lo..hi]`, with spans into the whole of `src`. `layout` is false inside a string's
+--- `${ .. }` hole, where line breaks mean nothing. Whatever can't be read is one `Bad` token, up to the
+--- end of its line, and an error.
+pub def lex_range(src : str, lo, hi : u64, layout : bool) -> Lexed =
+  let tokens : Vec Token = []
+  let docs : Vec DocLine = []
+  let errors : Vec Diag = []
+  let i = lo
+  let line = lo
+  let fresh = layout
+  let space = true
+  while i < hi
+    let b = src.byte(i)
+    if b == '\n' then
+      i += 1
+      line = i
+      fresh = layout
+      space = true
+      continue
+    if b == ' ' or b == '\r' then
+      i += 1
+      space = true
+      continue
+    if b == '\t' then
+      let from_ = i
+      while i < hi and src.byte(i) == '\t'
+        i += 1
+      if fresh then
+        errors.push(oops(from_, i, "indentation must use spaces, not tabs", "replace this tab with spaces"))
+      space = true
+      continue
+    if b == '-' and i + 1 < hi and src.byte(i + 1) == '-' then
+      let stop = line_end(src, i)
+      let doc = i + 2 < stop and src.byte(i + 2) == '-' and not (i + 3 < stop and src.byte(i + 3) == '-')
+      if doc then docs.push(DocLine { text = src[i + 3..stop].trim(), before = tokens.len() })
+      i = stop
+      continue
+    let after_dot =
+      tokens.len() > 0 and not space
+        and src[tokens[tokens.len() - 1].span.lo..tokens[tokens.len() - 1].span.hi] == "."
+    let (kind, end) = case try token_at(src, i, hi, after_dot) of
+      .Ok(found) -> found
+      .Err(e) ->
+        errors.push(e)
+        let stop = line_end(src, i)
+        (Tok.Bad, if stop < hi then stop else hi)
+    tokens.push(Token {
+      kind,
+      span = Span { lo = i, hi = end },
+      col = i - line + 1,
+      line_start = fresh,
+      space_before = space
+    })
+    fresh = false
+    space = false
+    i = end
+  tokens.push(Token {
+    kind = .End,
+    span = Span { lo = hi, hi },
+    col = 0,
+    line_start = layout,
+    space_before = true
+  })
+  Lexed { tokens, docs, errors }
+
+--- The kind of the token at `i`, and where it ends.
+def token_at(src : str, i, hi : u64, after_dot : bool) -> (Tok, u64)
+  fails Diag =
+  let b = src.byte(i)
+  if b == 'r' and not after_dot then
+    let e = raw_text_end(src, i, hi)?
+    if e > 0 then return (Tok.Text, e)
+  if is_word_start(b) then
+    let e = i
+    while e < hi and is_word_byte(src.byte(e))
+      e += 1
+    return (Tok.Word, e)
+  if is_digit(b) then return (Tok.Number, number_end(src, i, hi, after_dot))
+  if b == '"' then
+    if spells(src, i, hi, "\"\"\"") then return (Tok.Text, block_text_end(src, i, hi)?)
+    return (Tok.Text, text_end(src, i, hi)?)
+  if b == '\'' then
+    let long = src[i..std.num.min(i + 4, hi)].starts_with("'\\u{")
+    let e = if long then i + (src[i..hi].find("}") ?? 0) + 1 else if i + 1 < hi and src.byte(i + 1) == '\\' then i + 3 else i + 2
+    if e >= hi or src.byte(e) != '\'' then
+      fail oops(i, i + 1, "a character is one ASCII letter in quotes, like `'a'`", "use `\"..\"` for text")
+    return (Tok.Char, e + 1)
+  let n = op_len(src, i, hi)
+  if n == 0 then fail oops(i, char_end(src, i, hi), "this character isn't part of blood-ml", "")
+  (Tok.Op, i + n)
+
+pub def char_end(src : str, at, end : u64) -> u64 =
+  let i = at + 1
+  while i < end and not src.is_char_boundary(i)
+    i += 1
+  i

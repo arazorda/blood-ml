@@ -1,0 +1,134 @@
+--- Asks `blood lsp` about names in the copy of a project. It checks everything afresh each time it is
+--- told of a change, so it is only started, and only told, when there is a question.
+module blood_ml
+
+import std.sys (Process, Fs, IoError)
+import std.json (Value)
+
+--- A `blood lsp` that has said hello, or none yet.
+pub linear record Asker
+  pub talks : Vec Talk
+
+--- `about` is the one file it has open, and `known` marks the state of the project it last saw.
+linear record Talk
+  child  : std.sys.IoChild
+  folder : str
+  inbox  : Inbox
+  about  : str
+  known  : u64
+  count  : u64
+
+--- How long an answer may take: the first check of a big project takes several seconds.
+const ANSWER_NS : u64 = 20_000_000_000
+
+pub def Asker.new() -> Asker = Asker { talks = [] }
+pub def Asker.is_open(a : Asker) -> bool = a.talks.len() > 0
+
+pub def Asker.close(move a : Asker)
+  needs Process =
+  let Asker { talks } = move a
+  for t in move talks
+    t.stop()
+
+--- Ends the talk. `blood lsp` keeps hundreds of megabytes, so one nobody asks isn't worth having.
+pub def Asker.hang_up(mut a : Asker)
+  needs Process =
+  while a.talks.len() > 0
+    case try a.talks.pop() of
+      .Ok(t)  -> t.stop()
+      .Err(_) -> ()
+
+def Talk.stop(move t : Talk)
+  needs Process =
+  let Talk { child, .. } = move t
+  child.abort()
+
+--- `blood`'s answer about the byte at `offset` of file `d` in the Blood of `k`, if it has one.
+--- `question` is `hover` or `definition`.
+pub def Asker.ask(mut a : Asker, question : str, k : Checked, d, offset : u64) -> Option Value
+  needs Fs, Process =
+  let got : Result (Option Value) IoError = try a.answer_to(question, k, d, offset)
+  -- One that broke off is started again for the next question.
+  case got of
+    .Ok(v) -> v
+    .Err(_) ->
+      a.hang_up()
+      .None
+
+def Asker.answer_to(mut a : Asker, question : str, k : Checked, d, offset : u64) -> Option Value
+  needs Fs, Process
+  fails IoError =
+  if a.talks.len() > 0 and a.talks[0].folder != k.folder then a.hang_up()
+  if a.talks.is_empty() then
+    let cmd = std.sys.command("blood")
+    std.sys.arg(mut cmd, "lsp")
+    std.sys.in_dir(mut cmd, k.folder)
+    let child =
+      std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin = .Pipe,
+        stdout = .Capture,
+        stderr = .Null,
+        own_group = false,
+        reset_sigpipe = false
+      })?
+    a.talks.push(Talk {
+      child,
+      folder = k.folder.clone(),
+      inbox = Inbox {},
+      about = "",
+      known = 0,
+      count = 0
+    })
+    let _ =
+      a.talks[0].request("initialize",
+        "{\"processId\":null,\"rootUri\":${std.json.encode(file_uri(k.folder))},\"capabilities\":{\"general\":{\"positionEncodings\":[\"utf-8\"]}}}")?
+    a.talks[0].notify("initialized", "{}")?
+  let state : u64 = 0
+  for x in k.drafts
+    state = state.wrapping_mul(31).wrapping_add(std.hash.fnv1a(std.bytes.of_str(x.made.text)))
+  let file = "${k.folder}/${k.drafts[d].made.to_}"
+  let text = Fs.read_text(file) ?? return .None
+  a.talks[0].show(file, text, state)?
+  let v =
+    a.talks[0].request("textDocument/$question",
+      "{\"textDocument\":{\"uri\":${std.json.encode(file_uri(file))}},\"position\":${position_json(text, offset, true)}}")?
+  if v.is_null() then .None else .Some(v)
+
+--- Has `file` open with `text`. Telling it again makes `blood` look at the rest of the project too.
+def Talk.show(mut t : Talk, file, text : str, state : u64)
+  fails IoError =
+  let uri = std.json.encode(file_uri(file))
+  t.count += 1
+  if t.about != file then
+    if not t.about.is_empty() then
+      t.notify("textDocument/didClose", "{\"textDocument\":{\"uri\":${std.json.encode(file_uri(t.about))}}}")?
+    t.notify("textDocument/didOpen",
+      "{\"textDocument\":{\"uri\":$uri,\"languageId\":\"blood\",\"version\":${t.count},\"text\":${std.json.encode(text)}}}")?
+  else if t.known != state then
+    t.notify("textDocument/didChange",
+      "{\"textDocument\":{\"uri\":$uri,\"version\":${t.count}},\"contentChanges\":[{\"text\":${std.json.encode(text)}}]}")?
+  t.about = file.clone()
+  t.known = state
+
+def Talk.notify(mut t : Talk, method, params : str)
+  fails IoError =
+  t.child.write_all(std.bytes.of_str(framed("{\"jsonrpc\":\"2.0\",\"method\":\"$method\",\"params\":$params}")))?
+
+--- The result of a request; null when it is refused.
+def Talk.request(mut t : Talk, method, params : str) -> Value
+  fails IoError =
+  t.count += 1
+  let id = t.count
+  t.child.write_all(std.bytes.of_str(framed("{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"$method\",\"params\":$params}")))?
+  let some = std.bytes.Bytes.new()
+  while true
+    while t.inbox.next() is .Some(body)
+      let v = Value.parse(body) ?? continue
+      if field_at(v, "id") is .Some(x) and x.as_u64() == .Some(id) then
+        return field_at(v, "result") ?? nothing()
+    some.clear()
+    if t.child.read_stdout_within(mut some, ANSWER_NS)? == 0 then return nothing()
+    t.inbox.add(some.view_of())
+  nothing()
+
+def nothing() -> Value = Value.parse("null") ?? Value.from_u64(0)
