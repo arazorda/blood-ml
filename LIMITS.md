@@ -61,6 +61,13 @@ These hold in hand-written `.blood` files too.
 | A `try` that keeps a failure can only keep one type of them: `parse_u64(s)?` has two. | Add a `catch`, or give them one `data` type. |
 | A `fork` can fail with only one type of error. `fork parse_u64(s)?` has two. | Catch inside it, or wrap both in one `data` type. |
 
+### FFI
+
+| What happens | Do this |
+|---|---|
+| An `@indirect` op in an `extern service` refuses `std.ffi.CFn<fn(...) -> ...>` (and `std.ffi.Ptr<T>`) during lowering with `[lower] unsupported effects`. Reported as [anomalyco/blood#567](https://github.com/anomalyco/blood/issues/567). | Pass the function pointer as a raw `u64` (e.g. `fp.raw()`). |
+| When `[lower] unsupported effects` fires after an `if ... { return ... }`, the error points at an unrelated earlier expression instead of the failing call. Reported as [anomalyco/blood#568](https://github.com/anomalyco/blood/issues/568). | Check the `extern service` calls later in the function. |
+
 ## blood-ml's limits
 
 ### Syntax
