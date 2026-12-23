@@ -10,7 +10,7 @@ repository = "https://github.com/arazorda/blood-ml"
 # `editors/tree-sitter`, push, and put the new commit here.
 [grammars.mbl]
 repository = "https://github.com/arazorda/blood-ml"
-rev = "5c652d5d2adcdb0629fe8041d2410e75cbb93cc7"
+rev = "807cb8aff44b01d767256428aa7dd311ddc333f3"
 path = "editors/tree-sitter"
 
 [language_servers.blood-ml]
