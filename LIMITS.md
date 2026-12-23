@@ -95,6 +95,8 @@ These hold in hand-written `.blood` files too.
 | A `quote` builds with a `std.meta.Builder`, which has to be called `b`. | Take `mut b : Builder`, or start with `let b = std.meta.builder(s)`. |
 | A `quote` can't call a `where` helper. | Make the helper a `def` of its own. |
 | A `case` or `if` with steps can't go in a string's `${..}`. | Name the value with `let` first. |
+| A `quote` can't hold a lambda, a `$` in a string, a list with `for` or a pattern that takes something apart (`.Some(x)`), nor call a method on a value, and every name in it needs a type: `let n : u64 = 0`, `for i : u64 in xs`. | Put that code in a `def`, and call it in the `quote`. For a method, name the type: `Vec.len(xs)`. |
+| Names given to arguments aren't those of a function's parameters. `f(1, width = 2)` is short for `f(1, .{ width = 2 })`: together they fill in one record. | Take the options as a record with defaults. |
 | `from nothing` says that a result borrows nothing, so with it no parameter can be called `nothing`. | Give it another name. |
 | `do` is only for steps where one value goes, as in `f(do ..)`, or for a scope of its own. After `=`, `then` and `->` it is refused. | Leave it out there. |
 
@@ -120,6 +122,7 @@ These hold in hand-written `.blood` files too.
 * It reads older Blood too, such as `|x| x + 1` closures, but not a file without a `namespace`.
 * A `match` or a block inside a string is refused. Give it a name in the Blood first.
 * When `package.blood` lists its files in `batches`, those paths have to follow: a converted `pkg/tea/core/*.blood` is now `pkg/tea/generated/core/*.blood`. Until then Blood says that they "matched no files".
+* A program that reads its own `.blood` source while it runs looks for it where it was. 14 tests of Blood's `ui` do, and fail after `--replace`. Point them at `generated`.
 
 ### In the editor
 

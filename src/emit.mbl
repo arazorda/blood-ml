@@ -403,12 +403,14 @@ def Emitter.pat_path(o : Emitter, path : str) -> str =
 
 -- ---------- Expressions ----------
 
+--- Whether `id` holds together by itself.
+def is_term(a : Ast, id : ExprId) -> bool =
+  a.exprs[id.raw].kind is (.Lit { .. } | .Str { .. } | .Unit | .Name { .. } | .Variant { .. } | .Field { .. } | .Call { .. } | .Index { .. } | .Slice { .. } | .List { .. } | .Each { .. } | .Repeat { .. } | .Applied { .. } | .Tuple { .. } | .Propagate { .. } | .Construct { .. } | .Pipe { .. } | .Tagged { .. } | .Splice { .. } | .Splices { .. } | .SpliceField { .. })
+
 --- `id` where Blood needs a single term: brackets go round anything looser.
 def Emitter.operand(mut o : Emitter, a : Ast, id : ExprId) =
   let e = a.exprs[id.raw]
-  let atomic =
-    e.kind is (.Lit { .. } | .Str { .. } | .Unit | .Name { .. } | .Variant { .. } | .Field { .. } | .Call { .. } | .Index { .. } | .Slice { .. } | .List { .. } | .Each { .. } | .Repeat { .. } | .Applied { .. } | .Tuple { .. } | .Propagate { .. } | .Construct { .. } | .Pipe { .. } | .Tagged { .. } | .Splice { .. } | .Splices { .. } | .SpliceField { .. })
-  if atomic then
+  if is_term(a, id) then
     o.expr(a, id)
     return
   let lo = o.text.len()
@@ -458,6 +460,10 @@ pub def Emitter.header(mut o : Emitter, a : Ast, id : ExprId) =
     o.insert(lo, "(")
     o.put(")")
     o.mark(lo, a.exprs[id.raw].span)
+
+--- One end of a loop's range, which is in its header too.
+def Emitter.bound(mut o : Emitter, a : Ast, id : ExprId) =
+  if is_term(a, id) then o.header(a, id) else o.operand(a, id)
 
 --- Calls the thing `id` names: a helper, with the parameters it reads; a newtype, which is a record
 --- in Blood; or anything else.
@@ -590,6 +596,9 @@ pub def Emitter.expr(mut o : Emitter, a : Ast, id : ExprId) =
     .Unit -> o.put("()")
     .Str { parts, block } -> o.string(a, parts, block, e.span)
     .Name { name } ->
+      if o.helper_at(a, id) is .Some(k) then
+        o.kept_helper(a, k, e.span)
+        return
       o.note(name, e.span)
       o.put(o.resolved(name))
     .Variant { name } -> o.put(".${escaped(name)}")
@@ -702,9 +711,9 @@ pub def Emitter.expr(mut o : Emitter, a : Ast, id : ExprId) =
       o.put(" in ${access_word(access)}")
       case end of
         .Some(x) ->
-          o.operand(a, start)
+          o.bound(a, start)
           o.put(if inclusive then "..=" else "..")
-          o.operand(a, x)
+          o.bound(a, x)
         .None -> o.header(a, start)
       o.rebind(move bound)
       o.put(" ")

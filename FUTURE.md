@@ -399,7 +399,7 @@ test "adding goes either way" (a, b : u32) =
 ```
 
 * **The aim was that everything Blood can say can be said here.** `convert` now takes 5,570 of the 5,577 files that make up Blood itself: 3,249 of the 3,251 of its library, packages and apps, and 2,321 of the 2,326 of its compiler, tools and examples. The other seven have a whole `match` inside a string (4), a function called `quote` (2) or no `namespace` (1).
-* **Converted code is still good Blood.** All 2,137 converted files of Blood's packages were checked together, and its compiler accepts them. **[tested]**
+* **Converted code is still good Blood.** All 2,137 converted files of Blood's packages were checked together, and its compiler accepts them. Of the 11,772 tests that ran, all but 14 end as they did before; those 14 read Blood files that had moved. **[tested]**
 * **`quote` is a word of its own, as `$` is only a sign there and in strings.** `$x` puts in what `x` holds, `$(f(x))` what a call gives, and `..$xs` each of a list. It replaces what templates do in Haskell.
 * **A lambda goes where a `fn` is wanted**: in a record's field, a list, or a `let` with a type.
 * **A layer's `let` can stand between its functions**, in the order they happen.

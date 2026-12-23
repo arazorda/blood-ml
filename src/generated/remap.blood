@@ -176,6 +176,9 @@ pub fn explain(m: Made, r: Refusal, span: Span) -> Diag {
             let whose = if lender.len() > 0 { "`${lender[0]}`" } else { "another value" }
             bad(span, "this borrows from ${whose}, so it can't be kept or handed back", "add `.clone()` to keep a copy")
         }
+        _ if message.contains("a quoted method call's receiver") => {
+            bad(span, "a `quote` can't call a method on a value", "name the type instead, as in `Vec.len(xs)`")
+        }
         "type_mismatch" if message.contains("type is still open") => {
             bad(span, "this needs a type", "write it on the binding or the argument, such as `let n : u64 = ..`")
         }
@@ -211,6 +214,15 @@ pub fn explain(m: Made, r: Refusal, span: Span) -> Diag {
                 bad(span, "this test has the same name as `${name}`, at ${first}", "give the test a title of two words or more")
             } else { bad(span, "`${name}` is already defined, at ${first}", "rename one of them") }
         }
+        _ if message.starts_with("duplicate member ") && q.len() > 0 => {
+            bad(span, "`${last_part(q[0])}` is here twice", "rename one of them")
+        }
+        "privacy_violation" if starts_upper(message) && !message.contains(" ") => {
+            bad(span, "`${message}` is private to the module it is in", "leave out its `priv` there, or call a function that module offers for this")
+        }
+        _ if message.contains(" binding inside `quote") => {
+            bad(span, "a name in a `quote` needs its type", "write it after the name, as in `let x : u64 = 1` or `for x : u64 in xs`")
+        }
         "privacy_violation" if message.starts_with("priv struct ") => {
             let wrote = m.src[span.lo..span.hi].clone()
             let name = {
@@ -231,8 +243,17 @@ pub fn explain(m: Made, r: Refusal, span: Span) -> Diag {
         "not_built_yet" if message.starts_with("closure: ") => {
             bad(span, "this function can't be kept", "one that is kept can only use its own inputs, and needs a `fn` type; or pass it straight to a call")
         }
+        "not_built_yet" if message is "quote" | "construct: quote" => {
+            bad(span, "a `quote` can't hold this yet", "put it in a `def`, and call that in the `quote`")
+        }
         "not_built_yet" if !message.contains("layer_step") => {
             bad(span, "Blood can't compile this yet", "Blood calls what is missing `${message}`")
+        }
+        _ if message.starts_with("inferred struct literal") && message.contains("not a struct") => {
+            bad(span, "this should be `${ml_type(m.known, between(message, "expected ", ", not a struct"))}`, not a record", "arguments with names fill in one record together, so a plain parameter takes its value without one")
+        }
+        _ if message.contains("` delegates to the outer `") => {
+            bad(span, "`..` passes the rest on to the `${last_part(q[1])}` outside, which this layer doesn't ask for", "add `needs ${last_part(q[1])}`")
         }
         _ if message.contains("layer_step") => {
             bad(span, "a layer's state can only be a plain value or one call to a `def`", "put the work in a `def`, and call that here")

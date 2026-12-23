@@ -449,3 +449,18 @@ test "what else can be said" {
     assert (blood_of("def f() = g(.{ x = 1 }, .all(2))").contains("g(.{ x: 1 }, .r#all(2))"))
     assert (blood_of("def A.of(x : u64) = ()\nmodule o\nimport p (q)\ndef g() = q()").ends_with("namespace o\n\npriv fn g() {\n    p.q()\n}"))
 }
+
+test "a helper that is kept" {
+    let kept = "def f(n : u64) =\n  let g : fn u64 -> u64 = h\n  g(1)\n  where\n    def h(x : u64) -> u64 = x"
+    assert (blood_of(kept).contains("let g: fn(u64) -> u64 = { x => f_h(x) }"))
+    assert (complaint("${kept} + n").contains("can't be kept, because it uses `n`"))
+    assert complaint("def f() -> u64 = h\n  where\n    def h() -> u64 = 1").contains("not its result")
+}
+
+test "a lambda in the head of a loop" {
+    assert (blood_of("def f() =\n  for i in 0..g(n = 1, \\x -> x)\n    h(i)").contains("for i in 0..(g(n: 1) { x => x }) {"))
+}
+
+test "one field on a line" {
+    assert complaint("record R\n  from, to : u64").contains("a line of its own")
+}

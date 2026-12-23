@@ -111,17 +111,44 @@ def blood_words(src : str, written : Vec Token, braces : bool) -> Vec Word =
   out
 
 --- A string without what can be written in two ways: `$x` and `${x}`, a line break and `\n`, and a dollar
---- that stands for itself, which is `@@` here. In its holes brackets don't count, so nor do they anywhere.
+--- that stands for itself, which is `@@` here. In its holes brackets don't count.
 def canonical(s : str) -> str =
-  let out = ""
   let whole = s.replace("r#", "").replace("$$$$", "@@").replace("\n", "\\n")
-  for part in whole.split("$$")
-    let begins = part.starts_with("{") or not part.is_empty() and is_word_start(part.byte(0))
-    if not out.is_empty() and not begins then out.push("@@")
-    out.push(part)
-  for c in ["_", "{", "}", "(", ")", " ", ";", ","]
-    out = out.replace(c, "")
+  let out = ""
+  -- What is open: 0 for a string, and for a hole one more than the braces in it.
+  let open_ : Vec u64 = []
+  let i : u64 = 0
+  while i < whole.len()
+    let b = whole.byte(i)
+    let next = std.num.min(i + char_size(b), whole.len())
+    let depth = if open_.is_empty() then 0 else open_[open_.len() - 1]
+    if depth > 0 then
+      if b == '{' then open_[open_.len() - 1] += 1
+      else if b == '}' and depth > 1 then open_[open_.len() - 1] -= 1
+      else if b == '}' then
+        out.push("}")
+        open_.truncate(open_.len() - 1)
+      else if not (b is ('_' | '(' | ')' | ' ' | ';' | ',')) then
+        if b == '"' then open_.push(0)
+        out.push(whole[i..next])
+    else if b == '$' and whole[next..whole.len()].starts_with("{") then
+      out.push("{")
+      open_.push(1)
+      next += 1
+    else if b == '$' and next < whole.len() and is_word_start(whole.byte(next)) then
+      let word = word_at(whole, next)
+      out.push("{${word.replace("_", "")}}")
+      next += word.len()
+    else if b == '$' then out.push("@@")
+    else
+      if b == '\\' and next < whole.len() then next += char_size(whole.byte(next))
+      if b == '"' and not open_.is_empty() then open_.truncate(open_.len() - 1)
+      out.push(whole[i..next])
+    i = next
   out
+
+--- How many bytes the character has that begins with `b`.
+def char_size(b : u8) -> u64 = if b < 0x80 then 1 else if b < 0xe0 then 2 else if b < 0xf0 then 3 else 4
 
 --- Where `a` and `b` first say something else, as a place in `a`, and what each says. With `loose`,
 --- brackets don't count, and neither does what names stand for: a type variable, or a word that is a
@@ -141,7 +168,7 @@ def apart(a, b : Vec Word, loose : bool, caught, bare : u64) -> Option (Span, st
       else if b[k].text == "?" and w.text != "?" and asks > 0 then asks -= 1
       else if b[k].text is ("=>" | "->") and w.text != b[k].text and arrows > 0 then arrows -= 1
       -- The fields of a private record are private here, as nobody else has one.
-      else if b[k].text == "priv" and w.text != "priv" then ()
+      else if b[k].text == "priv" and w.text != "priv" and k + 2 < b.len() and b[k + 2].text == ":" then ()
       else if b[k].text == ":" and w.text != ":" and k + 1 < b.len() and renamed(before, b[k + 1].text) then k += 1
       else if not b[k].soft then break
       k += 1

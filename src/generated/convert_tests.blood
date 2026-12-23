@@ -520,3 +520,10 @@ test "types that go with the name before the dot" {
     assert (converted("fn f() { g(Option<u64>.None.is_some(), Vec<u8>.new()) }\n") == "pub def f() = g((Option.None @u64).is_some(), Vec.new @u8())\n")
     assert (converted("fn f<T: Zero>(t: u64) -> T { T.zero(t) }\n") == "pub def f(t : u64) -> a\n  given Zero a =\n  a.zero(t)\n")
 }
+
+test "what counts as the same string" {
+    assert (canonical("\"$$x and $${y_z}\"") == canonical("\"$${x} and $$y_z\""))
+    assert canonical("\"a b, (c)\"") != canonical("\"ab c\"")
+    assert (canonical("\"$${f(\"a b\")}\"") != canonical("\"$${f(\"ab\")}\""))
+    assert (canonical("\"$${xs[ 0 ]} é\"") == canonical("\"$${xs[0]} é\""))
+}

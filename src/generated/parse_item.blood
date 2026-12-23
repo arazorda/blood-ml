@@ -134,9 +134,10 @@ priv fn parse_field(mut p: Parser) -> FieldDecl fails { Diag } {
     let attrs = p.attrs(mut docs)?
     let public = !p.next_is(":") && p.eat("pub")
     if p.at("priv") && !p.next_is(":") { fail bad(p.here().span, "a field has no `priv`", "leave it out: what isn't `pub` is private already") }
-    if is_clause(p.here_text()) && !p.next_is(":") {
+    if is_clause(p.here_text()) && !p.next_is(":") && !p.next_is(",") {
         fail bad(p.here().span, "`${p.here_text()}` goes above the fields", "put it on the first lines below the name")
     }
+    if p.next_is(",") { fail bad(p.here().span, "each field has a line of its own", "write `${p.here_text()} : ..`, and the next one below it") }
     let name = if p.next_is(":") { p.foreign_name("a field")? } else { p.name("a field")? }
     let _ = p.expect(":")?
     let ty = p.full_type()?

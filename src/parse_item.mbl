@@ -137,8 +137,9 @@ def parse_field(mut p : Parser) -> FieldDecl
   let attrs = p.attrs(mut docs)?
   let public = not p.next_is(":") and p.eat("pub")
   if p.at("priv") and not p.next_is(":") then fail bad(p.here().span, "a field has no `priv`", "leave it out: what isn't `pub` is private already")
-  if is_clause(p.here_text()) and not p.next_is(":") then
+  if is_clause(p.here_text()) and not p.next_is(":") and not p.next_is(",") then
     fail bad(p.here().span, "`${p.here_text()}` goes above the fields", "put it on the first lines below the name")
+  if p.next_is(",") then fail bad(p.here().span, "each field has a line of its own", "write `${p.here_text()} : ..`, and the next one below it")
   -- After a dot any word can be a name, so any can name a field.
   let name = if p.next_is(":") then p.foreign_name("a field")? else p.name("a field")?
   let _ = p.expect(":")?

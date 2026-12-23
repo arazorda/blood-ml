@@ -305,6 +305,16 @@ pub fn Emitter.helper_lambda(mut o: Emitter, a: Ast, k: u64, span: Span) {
     o.mark(lo, span)
 }
 
+/// A helper named where a value goes, as in `let f : fn u64 -> u64 = double`.
+pub fn Emitter.kept_helper(mut o: Emitter, a: Ast, k: u64, span: Span) {
+    let h = o.helpers[k].clone()
+    if h.inputs.is_empty() {
+        o.errors.push(bad(span, "`${h.name}` is a function here, not its result", "write `${h.name}()`"))
+    } else if !h.reads.is_empty() {
+        o.errors.push(bad(span, "`${h.name}` can't be kept, because it uses `${h.reads[0]}`", "hand it what it needs as an input, or pass it straight to a call"))
+    } else { o.helper_lambda(a, k, span) }
+}
+
 /// The same for the variables of a type or trait, which are all in its head.
 pub fn Emitter.asked(mut o: Emitter, a: Ast, params: Vec<str>, asked: Asked, at: Name) {
     o.check_given(a, params, asked.given_)

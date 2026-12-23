@@ -490,13 +490,15 @@ priv fn Emitter.pat_path(o: Emitter, path: str) -> str {
     if path.starts_with(".") { escaped_tail(path) } else { o.type_path(path) }
 }
 
+/// Whether `id` holds together by itself.
+priv fn is_term(a: Ast, id: ExprId) -> bool {
+    a.exprs[id.raw].kind is .Lit { .. } | .Str { .. } | .Unit | .Name { .. } | .Variant { .. } | .Field { .. } | .Call { .. } | .Index { .. } | .Slice { .. } | .List { .. } | .Each { .. } | .Repeat { .. } | .Applied { .. } | .Tuple { .. } | .Propagate { .. } | .Construct { .. } | .Pipe { .. } | .Tagged { .. } | .Splice { .. } | .Splices { .. } | .SpliceField { .. }
+}
+
 /// `id` where Blood needs a single term: brackets go round anything looser.
 priv fn Emitter.operand(mut o: Emitter, a: Ast, id: ExprId) {
     let e = a.exprs[id.raw]
-    let atomic = {
-        e.kind is .Lit { .. } | .Str { .. } | .Unit | .Name { .. } | .Variant { .. } | .Field { .. } | .Call { .. } | .Index { .. } | .Slice { .. } | .List { .. } | .Each { .. } | .Repeat { .. } | .Applied { .. } | .Tuple { .. } | .Propagate { .. } | .Construct { .. } | .Pipe { .. } | .Tagged { .. } | .Splice { .. } | .Splices { .. } | .SpliceField { .. }
-    }
-    if atomic {
+    if is_term(a, id) {
         o.expr(a, id)
         return
     }
@@ -554,6 +556,11 @@ pub fn Emitter.header(mut o: Emitter, a: Ast, id: ExprId) {
         o.put(")")
         o.mark(lo, a.exprs[id.raw].span)
     }
+}
+
+/// One end of a loop's range, which is in its header too.
+priv fn Emitter.bound(mut o: Emitter, a: Ast, id: ExprId) {
+    if is_term(a, id) { o.header(a, id) } else { o.operand(a, id) }
 }
 
 /// Calls the thing `id` names: a helper, with the parameters it reads; a newtype, which is a record
@@ -712,6 +719,10 @@ pub fn Emitter.expr(mut o: Emitter, a: Ast, id: ExprId) {
         .Unit => o.put("()"),
         .Str { parts, block } => o.string(a, parts, block, e.span),
         .Name { name } => {
+            if o.helper_at(a, id) is .Some(k) {
+                o.kept_helper(a, k, e.span)
+                return
+            }
             o.note(name, e.span)
             o.put(o.resolved(name))
         }
@@ -843,9 +854,9 @@ pub fn Emitter.expr(mut o: Emitter, a: Ast, id: ExprId) {
             o.put(" in ${access_word(access)}")
             match end {
                 .Some(x) => {
-                    o.operand(a, start)
+                    o.bound(a, start)
                     o.put(if inclusive { "..=" } else { ".." })
-                    o.operand(a, x)
+                    o.bound(a, x)
                 }
                 .None => o.header(a, start),
             }
