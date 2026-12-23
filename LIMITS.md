@@ -18,7 +18,7 @@ These hold in hand-written `.blood` files too.
 | A `case` can't mix plain numbers and values of a refined type: with `Percent` results, `.A -> 0` beside `.B { off } -> off` fails with "should be `u64`, but it is `Percent`". An `if` can. Reported as [anomalyco/blood#442](https://github.com/anomalyco/blood/issues/442). | Write `Percent(0)`. |
 | A `type` over `str` or `Vec` can't use their methods: `title.len()` fails with "no method `.len`". Slicing, indexing and `for` are refused too. One over a number can use its methods. Asked for in [anomalyco/blood#512](https://github.com/anomalyco/blood/issues/512). | Pass it to a function that takes a `str` or `Vec`. |
 | Rules aren't worked out across names: `n < m and m <= 100` doesn't prove `n <= 100`. | Check `n <= 100` itself. |
-| `ensures` is checked while running, and callers can't rely on it. | Give the result a refined type. |
+| `ensures` is checked while running, and callers can't rely on it. Asked for in [anomalyco/blood#583](https://github.com/anomalyco/blood/issues/583). | Give the result a refined type. |
 | `deriving Clone` is refused, because everything that isn't linear can already be cloned. | Leave it out. |
 | Another module can't write `Tasks {}` when any field is private, even if every field has a default. | Offer a `Tasks.new()`. |
 | Some numbers need a type: `let n = 0` is fine if later lines settle it, but not on its own. | `let n : u64 = 0`. |

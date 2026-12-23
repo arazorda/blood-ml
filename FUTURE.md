@@ -363,7 +363,7 @@ theorem clamp_stays_inside(x, lo, hi : u64)
 | Associated types, GATs, const generics, GADTs, guaranteed tail calls | Missing |
 
 ### Order of work
-1. **Let callers rely on `ensures`, and add relational facts.** Best return for the effort.
+1. **Let callers rely on `ensures`, and add relational facts.** Best return for the effort. The first half is asked for upstream in [anomalyco/blood#583](https://github.com/anomalyco/blood/issues/583), so wait for an answer before building it in the fork.
 2. **`proved` mode.** The checker already answers Proven, Violated or Unknown for call preconditions. Make Unknown an error where asked.
 3. **Lean 4 extraction for a pure subset.** First target: the 97-line trusted core of `compiler/prove/witness.blood`, which has no allocation or recursion. Not TLS or crypto.
 4. **Associated types**, for iterators that lend `view T` without cloning.
