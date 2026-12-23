@@ -1,0 +1,4 @@
+namespace refused.far
+struct A { n: u64 }
+  const T: A = A { n: 7 }
+  const t: A = A { n: 8 }

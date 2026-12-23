@@ -14,3 +14,4 @@ editors/zed/*.wasm
 editors/vscode/node_modules/
 editors/vscode/dist/
 editors/vscode/*.vsix
+tests/convert/.work/

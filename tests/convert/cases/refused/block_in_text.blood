@@ -1,0 +1,4 @@
+// refused: blood-ml has no way to write a string with a whole block in it
+namespace refused.block_in_text
+fn f(n: u64) -> str { "${ { let m = n + 1; m } }" }
+test "a block in text" { assert f(1) == "2" }

@@ -1,6 +1,6 @@
 #!/bin/sh
-# Builds blood-ml, checks that it still makes itself, tests every example with it, and checks that all of
-# it is formatted.
+# Builds blood-ml, checks that it still makes itself, tests every example with it, checks that all of it is
+# formatted, and that converted Blood means the same.
 set -e
 cd "$(dirname "$0")/.."
 blood build -o blood-ml
@@ -17,3 +17,4 @@ for example in examples/*/; do
     echo "$example"
     (cd "$example" && { [ ! -f package.lock ] || blood pkg fetch; } && "$tool" test && "$tool" fmt --check)
 done
+tests/convert/run.py

@@ -1,0 +1,7 @@
+// refused: `T` is a type variable here, and something else too
+namespace refused.constant
+struct A { n: u64 }
+const r#T: A = A { n: 7 }
+const r#t: A = A { n: 8 }
+fn f<T>(x: T) -> u64 { T.n }
+test "a constant" { assert f(true) == 7 }

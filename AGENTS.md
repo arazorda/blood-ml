@@ -63,3 +63,11 @@ The `highlights.scm` files of `zed`, `nvim` and `tree-sitter` say the same thing
 ```sh
 examples/check.sh && blood test && blood lint
 ```
+
+After a change to `convert`, and before every tag, also convert Blood's own packages and run their tests, which takes about half an hour:
+
+```sh
+tests/convert/run.py ~/path/to/blood
+```
+
+When `convert` got something wrong, add the smallest Blood that shows it to `tests/convert/cases`: to `refused` when it can't be right, and otherwise with a test that fails if the meaning changes.

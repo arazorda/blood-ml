@@ -1,0 +1,13 @@
+// refused: `T` is a type variable here, and something else too
+namespace refused.lambda
+trait Get { fn get() -> u64 }
+impl Get for bool { fn get() -> u64 { 8 } }
+struct T {}
+fn T.get() -> u64 { 7 }
+
+fn on(f: (u64) -> u64) -> u64 { f(1) }
+fn f<T: Get>(x: T) -> u64 {
+    let _ = on({ T => T + 1 })
+    T.get()
+}
+test "after a lambda" { assert f(true) == 8 }

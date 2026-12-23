@@ -1,0 +1,110 @@
+// What happens, and in which order.
+namespace meaning.steps
+
+enum Shape {
+    Dot
+    Round { r: u64 }
+    Box(u64, u64)
+}
+
+struct Bad { code: u64 }
+
+fn size(s: Shape) -> u64 {
+    match s {
+        .Dot => 0
+        .Round { r } if r > 100 => 100
+        .Round { r } => r
+        .Box(1 | 2, h) => h
+        .Box(w, h) => w * h
+    }
+}
+
+fn check(n: u64) -> u64 fails { Bad } {
+    if n > 2 { fail Bad { code: n } }
+    n
+}
+
+fn first_bad(xs: [u64]) -> u64 {
+    try {
+        for x in xs { let _ = check(x)? }
+        0
+    } catch {
+        Bad { code } => code
+    }
+}
+
+fn closes(mut to: Vec<u64>, fails_: bool) -> u64 fails { Bad } {
+    defer to.push(1)
+    defer to.push(2)
+    errdefer to.push(3)
+    if fails_ { fail Bad { code: 9 } }
+    to.push(4)
+    5
+}
+
+fn gcd(a: u64, b: u64) -> u64 {
+    loop (x = a, y = b) {
+        if y == 0 { break x }
+        continue(y, x % y)
+    }
+}
+
+fn find(xs: [u64], want: u64) -> Option<u64> {
+    let i = 0
+    while i < xs.len() {
+        if xs[i] == want { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+fn apply(n: u64, f: (u64) -> u64) -> u64 { f(f(n)) }
+
+test "the first branch that fits" {
+    assert size(.Dot) == 0 && size(.Round { r: 500 }) == 100 && size(.Round { r: 5 }) == 5
+    assert size(.Box(2, 9)) == 9 && size(.Box(3, 9)) == 27
+}
+
+test "failures stop where they did" { assert first_bad([1, 2, 7, 9]) == 7 && first_bad([1]) == 0 }
+
+test "what is put off runs backwards" {
+    let seen: Vec<u64> = []
+    assert (closes(mut seen, false) ?? 0) == 5 && seen == [4, 2, 1]
+    seen.clear()
+    assert (closes(mut seen, true) ?? 0) == 0 && seen == [3, 2, 1]
+}
+
+test "loops" {
+    assert gcd(48, 18) == 6
+    assert find([4, 5, 6], 6) is .Some(2) && find([4], 6).is_none()
+    let sum = 0u64
+    for i in 0u64..=4u64 {
+        if i == 1 { continue }
+        if i == 4 { break }
+        sum += i
+    }
+    assert sum == 5
+    assert [x * 2 for x in [1u64, 2u64, 3u64] if x != 2] == [2, 6]
+}
+
+test "lambdas" {
+    let by = 10u64
+    assert apply(1) { n => n * by } == 100
+    let xs: Vec<u64> = [1, 2, 3]
+    assert xs.fold(0u64, { sum, x => sum * 10 + x }) == 123
+}
+
+test "a name hides another until its block ends" {
+    let n = 1u64
+    if true { let n = n + 1; assert n == 2 }
+    assert n == 1
+    let n = n * 5
+    assert n == 5
+}
+
+fn place(n: u64) -> u64 {
+    let .Some(at) = find([10, 20], n) else { return 99 }
+    at
+}
+
+test "`let` with a way out" { assert place(20) == 1 && place(3) == 99 }

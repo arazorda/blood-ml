@@ -1,0 +1,39 @@
+// Type variables beside other things of nearly the same name. Each test fails if one is taken for another.
+namespace names.variables
+
+trait Get { fn get() -> u64 }
+impl Get for bool { fn get() -> u64 { 8 } }
+impl Get for str { fn get() -> u64 { 9 } }
+
+struct Pair { n: u64 }
+
+fn of_type<T: Get>(x: T) -> u64 { T.get() }
+fn long_name<Key: Get>(x: Key) -> u64 { Key.get() }
+fn two<K: Get, V: Get>(k: K, v: V) -> u64 { K.get() * 10 + V.get() }
+fn in_text<T: Get>(x: T) -> str { "got ${T.get()}" }
+
+// `t`, `a` and `k` are taken, so the variables need other letters.
+const r#t: u64 = 1
+fn a() -> u64 { 2 }
+fn uses_all<T: Get, K: Get>(x: T, k: K) -> u64 { t + a() * 10 + T.get() * 100 + K.get() * 1000 }
+
+// A local of the name the variable would get.
+fn local_t<T: Get>(x: T) -> u64 {
+    let t = 3
+    t + T.get()
+}
+
+// A capital local where there is no such variable.
+fn capital() -> u64 {
+    let T = 5u64
+    let N = Pair { n: 1 }
+    N.n + T
+}
+
+test "a variable is asked" { assert of_type(true) == 8 }
+test "a long variable is asked" { assert long_name("x") == 9 }
+test "each variable is asked" { assert two(true, "x") == 89 }
+test "a variable in text" { assert in_text("x") == "got 9" }
+test "taken letters" { assert uses_all(true, "x") == 9821 }
+test "a local beside a variable" { assert local_t(true) == 11 }
+test "capital locals" { assert capital() == 6 }

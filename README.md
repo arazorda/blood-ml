@@ -91,7 +91,7 @@ Your files are never touched while you type: unsaved text is checked in a copy u
 
 <img src="examples/today/today.png" width="420" alt="The to-do list: a progress bar, a text field, a filter and five tasks, two of them ticked">
 
-`examples/check.sh` tests all five. The first run downloads `ui`.
+`examples/check.sh` tests all five. The first run downloads `ui`. It also converts the Blood in [tests/convert](tests/convert) and checks that its tests end as before, which needs Python 3.
 
 ## What may surprise you
 

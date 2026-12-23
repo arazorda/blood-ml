@@ -1,0 +1,4 @@
+// refused: `quote` is a keyword in blood-ml
+namespace refused.keyword
+fn quote(n: u64) -> u64 { n }
+test "a keyword of its own" { assert quote(1) == 1 }

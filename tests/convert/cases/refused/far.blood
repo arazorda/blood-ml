@@ -1,0 +1,4 @@
+// refused: `T` is a type variable here, and something else too
+namespace refused.far
+fn f<T>(x: T) -> u64 { T.n }
+test "a constant of another file" { assert f(true) == 7 }

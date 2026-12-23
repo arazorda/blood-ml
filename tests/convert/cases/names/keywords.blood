@@ -1,0 +1,28 @@
+// Names that are words of blood-ml, and helpers that look made up.
+namespace names.keywords
+
+struct Of { of: u64, def: u64, then: str }
+
+fn sum(of: u64, where: u64) -> u64 {
+    let def = of * 2
+    let of_ = 100
+    def + where + of_
+}
+
+fn nested(case: u64) -> u64 {
+    let data = if case > 1 { let case = 7; case } else { case }
+    data * 10 + case
+}
+
+fn pair(newtype: Of) -> str {
+    let Of { of, def, then } = newtype
+    "$then: ${of + def}"
+}
+
+fn sum_of() -> u64 { 1 }
+fn sum_of_() -> u64 { 2 }
+
+test "keywords as parameters" { assert sum(1, 2) == 104 }
+test "keywords that hide each other" { assert nested(3) == 73 && nested(1) == 11 }
+test "keywords as fields" { assert pair(Of { of: 1, def: 2, then: "x" }) == "x: 3" }
+test "names with underscores" { assert sum_of() * 10 + sum_of_() == 12 }

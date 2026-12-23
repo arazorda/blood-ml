@@ -1,0 +1,45 @@
+// Traits, services and layers: which of several is used.
+namespace meaning.services
+
+trait Named {
+    fn called(x: Self) -> str
+    fn greet(x: Self) -> str { "hi ${x.called()}" }
+}
+struct Cat {}
+struct Dog {}
+impl Named for Cat { fn called(x: Cat) -> str { "cat" } }
+impl Named for Dog {
+    fn called(x: Dog) -> str { "dog" }
+    fn greet(x: Dog) -> str { "WOOF" }
+}
+
+service Count {
+    fn next() -> u64
+}
+layer Count.From(start: u64): Count {
+    let at: std.sync.Atomic<u64> = std.sync.Atomic.new(start)
+    fn next() -> u64 { at.fetch_add(1, .Relaxed) + 1 }
+}
+layer Count.Always: Count { fn next() -> u64 { 7 } }
+
+fn twice() -> u64 needs { Count } { Count.next() * 100 + Count.next() }
+
+fn total<T: Named>(xs: Vec<T>, len: (str) -> u64) -> u64 {
+    let n = 0
+    for x in xs { n += len(x.called()) }
+    n
+}
+
+test "a trait's own function, and one in its place" { assert Cat {}.greet() == "hi cat" && Dog {}.greet() == "WOOF" }
+
+test "the nearest layer is used" {
+    provide { Count.From(4) } {
+        assert twice() == 506
+        provide { Count.Always } { assert twice() == 707 }
+        assert Count.next() == 7
+    }
+}
+
+test "a callback for each" { let cats: Vec<Cat> = [Cat {}, Cat {}]
+    assert total(cats, { s => s.len() }) == 6
+ }

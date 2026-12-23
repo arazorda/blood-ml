@@ -1,0 +1,20 @@
+# What `run.py` lets pass when it converts Blood's own packages.
+
+# blood-ml has no way to write a string with a whole block in it.
+file pkg/abi/bridge_derive.blood
+
+# These read `.blood` files of their own package while they run, and those have moved to `generated`.
+test ui.engine.ShellCore.close_host and Window.close enforce close-guard contract, idempotence, and close order
+test ui.host_quick_wins_tests.host_clipboard_write rejects zero/headless handles and native hosts allow zero-length clear, macOS Edit/Window menus, and gated headless script
+test ui.linux_shell_tests.LinuxShell supports SurfaceMode with Wayland/X11 markers and fail-closed ENOSYS headless stubs
+test ui.linux_shell_tests.present copies strokes and images inside its call, teardown drains the GPU first, the window takes the caller's title, and no app is built in
+test ui.mac_shell_tests.macOS native host source contracts, shared ui_host_table wiring, and zero hardcoded app names
+test ui.mac_shell_tests.macOS shell guards off-main-thread windowed close, shares the fd-watch cancel helper, rotates hotkey signatures, and asserts IME repeat resets
+test ui.mac_shell_tests.macOS shell syncs NSWindow appearance and keeps standard windows opaque with lazy glass/frost views
+test ui.s_tier_motion_a11y_tests.P1-13: live-resize EV_TICK yields to pending Cmds.after timers and idle flushes the display link inactive
+test ui.win_shell_tests.shell_win.c and uia_win.c wire DirectComposition, Per-Monitor V2 DPI, DWM backdrop/dark-mode, IMM32 IME, zero-polling wake, and dynamic UIA provider
+test ui.window_host_tests.Retina backing-scale sync_next_present, same-size live_relayout_cb Paint, and Linux 16384.0f clamp & EV_RESIZE coalesce
+test ui.window_host_tests.Window.adopt resets per-generation host state and Window.detach hands off a live handle without closing
+test ui.window_host_tests.blood_ui_present_frame carries FrameBuffers.clips on every host, and ui_clips.h keeps them in slots 0..fb_cn ahead of shaped clips
+test ui.window_host_tests.blood_ui_wait caps waits, guards live callbacks, and Runner.next waits on zero windows
+test ui.window_host_tests.ios Surface.frame builds spliced fb.text on active IME preedit and forwards it

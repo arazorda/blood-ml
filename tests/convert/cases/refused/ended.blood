@@ -1,0 +1,12 @@
+// refused: `T` is a type variable here, and something else too
+namespace refused.ended
+trait Get { fn get() -> u64 }
+impl Get for bool { fn get() -> u64 { 8 } }
+struct T {}
+fn T.get() -> u64 { 7 }
+
+fn f<T: Get>(x: T) -> u64 {
+    if true { let T = 1u64 }
+    T.get()
+}
+test "after its block" { assert f(true) == 8 }
