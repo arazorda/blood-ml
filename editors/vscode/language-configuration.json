@@ -1,0 +1,20 @@
+{
+  "comments": { "lineComment": "--" },
+  "brackets": [["{", "}"], ["[", "]"], ["(", ")"]],
+  "autoClosingPairs": [
+    { "open": "{", "close": "}" },
+    { "open": "[", "close": "]" },
+    { "open": "(", "close": ")" },
+    { "open": "\"", "close": "\"", "notIn": ["string", "comment"] }
+  ],
+  "surroundingPairs": [["{", "}"], ["[", "]"], ["(", ")"], ["\"", "\""]],
+  "folding": { "offSide": true },
+  "wordPattern": "[A-Za-z_][A-Za-z0-9_]*",
+  "indentationRules": {
+    "increaseIndentPattern": "^(?!\\s*(--|needs\\b|fails\\b|given\\b|allows\\b|requires\\b|ensures\\b)).*((^|[^=<>!])=|->|\\b(of|then|else|try|catch|where|all|race|race_ok|scope|fork|defer)|\\b(with_timeout|scope)\\(.*\\))\\s*(--.*)?$|^\\s*(for|while|provide)\\b.*$|^(pub )?(trait|impl|(shareable )?service|layer|(linear )?record)\\b[^=]*$|^\\s*(pub )?def\\b[^=]*\\)( ->[^=]*)?$",
+    "decreaseIndentPattern": "^\\s*(else|catch)\\b.*$"
+  },
+  "onEnterRules": [
+    { "beforeText": "^\\s*---.*$", "action": { "indent": "none", "appendText": "--- " } }
+  ]
+}

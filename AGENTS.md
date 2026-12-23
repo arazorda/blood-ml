@@ -50,7 +50,13 @@ Keep `FUTURE.md` true as well: when something is built or a plan changes, update
 
 ## Editors
 
-A new word in the syntax also goes in `editors/tree-sitter/grammar.js`. Run `tree-sitter generate` there, check that every example still parses, push, and put the new commit in `editors/zed/extension.toml`.
+A new word in the syntax also goes in:
+
+* `editors/tree-sitter/grammar.js`, for Zed and Neovim. Run `tree-sitter generate` there, check that every example still parses, push, and put the new commit in `editors/zed/extension.toml`.
+* `editors/vscode/syntaxes/mbl.tmLanguage.json`, for VS Code.
+* The indent rules, if a block can follow it: Zed's `config.toml`, VS Code's `language-configuration.json` and `opens` in `editors/nvim/lua/blood-ml.lua`.
+
+The `highlights.scm` files of `zed`, `nvim` and `tree-sitter` say the same thing, with some of Neovim's names being its own.
 
 ## Finish with
 

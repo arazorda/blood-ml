@@ -1,0 +1,41 @@
+{
+  "name": "blood-ml",
+  "displayName": "blood-ml",
+  "description": "blood-ml: readable, ML-style syntax for Blood. Colours, errors as you type, hover, go to definition and formatting.",
+  "version": "0.5.0",
+  "publisher": "arazorda",
+  "license": "MIT",
+  "repository": { "type": "git", "url": "https://github.com/arazorda/blood-ml.git", "directory": "editors/vscode" },
+  "categories": ["Programming Languages", "Formatters"],
+  "engines": { "vscode": "^1.91.0" },
+  "main": "./dist/extension.js",
+  "activationEvents": [],
+  "contributes": {
+    "languages": [
+      { "id": "mbl", "aliases": ["blood-ml"], "extensions": [".mbl"], "configuration": "./language-configuration.json" }
+    ],
+    "grammars": [
+      { "language": "mbl", "scopeName": "source.mbl", "path": "./syntaxes/mbl.tmLanguage.json" }
+    ],
+    "commands": [{ "command": "blood-ml.restart", "title": "Restart the language server", "category": "blood-ml" }],
+    "configuration": {
+      "title": "blood-ml",
+      "properties": {
+        "blood-ml.path": { "type": "string", "default": "blood-ml", "description": "The blood-ml program, if it isn't on your PATH.", "scope": "machine-overridable" }
+      }
+    },
+    "configurationDefaults": {
+      "[mbl]": { "editor.tabSize": 2, "editor.insertSpaces": true, "editor.formatOnSave": true, "editor.wordBasedSuggestions": "off" }
+    }
+  },
+  "scripts": {
+    "build": "esbuild src/extension.js --bundle --platform=node --target=node20 --external:vscode --minify --outfile=dist/extension.js",
+    "vscode:prepublish": "npm run build",
+    "package": "vsce package --no-git-tag-version -o blood-ml.vsix"
+  },
+  "devDependencies": {
+    "@vscode/vsce": "^3.0.0",
+    "esbuild": "^0.25.0",
+    "vscode-languageclient": "^9.0.1"
+  }
+}

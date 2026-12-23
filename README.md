@@ -72,15 +72,11 @@ blood-ml fmt                 # one look for every .mbl file; --check only lists
 
 The Blood goes to `src/generated/`, or to `generated/` when the package has no `src`. blood-ml only replaces or deletes files there that it wrote itself. `.mbl` and `.blood` files can share a package and a module, so anything blood-ml lacks can go in a `.blood` file beside it.
 
-## In Zed
+## In your editor
 
-The extension gives you colours, errors as you type, definitions on hover, go to definition, and formatting when you save.
+There are extensions for Zed, VS Code (and Cursor) and Neovim: colours, errors as you type, definitions on hover, go to definition, and formatting. [editors](editors) says how to install each.
 
-1. Put `blood-ml` on your `PATH`: `blood build -o ~/.blood/bin/blood-ml` in this folder.
-2. In Zed, run `zed: install dev extension` and choose this repository's `editors/zed` folder. Zed builds it with [Rust](https://rustup.rs).
-3. Open a `.mbl` file.
-
-Your files are never touched: what you type is checked in a copy under `~/.cache/blood-ml`. Any other editor that speaks the language server protocol can run `blood-ml lsp`, and [editors/tree-sitter](editors/tree-sitter) has the grammar.
+Your files are never touched while you type: unsaved text is checked in a copy under `~/.cache/blood-ml`.
 
 ## Examples
 

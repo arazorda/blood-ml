@@ -132,7 +132,7 @@ Stages are in order, not dated. From v0.3 on, stages only **add** syntax; code f
 | **v0.1** Everyday code | types, functions, effects, loops, tests | stock Blood | **Built** (`src/`, see `README.md`) |
 | **v0.2** Abstractions | traits, services, layers, helpers, concurrency | stock Blood | **Built** |
 | **v0.3** Errors and tools | nothing | stock Blood | **Built** |
-| **v0.4** Editor support | nothing | stock Blood | **Built**, for Zed |
+| **v0.4** Editor support | nothing | stock Blood | **Built** |
 | **v0.5** Formatter | nothing; goes last, once the syntax has settled | stock Blood | **Built** |
 | **v1** Native frontend | nothing — same source, native errors | fork | Dropped; see §2 |
 | **v2** Proofs | `proved` | fork of Blood, still through blood-ml | Design; opens the fork |
@@ -268,7 +268,7 @@ No new syntax:
 * `blood-ml lsp`, a language server: errors as you type, definitions on hover, go to definition.
 * Parsing goes on after a mistake. A half-typed line costs itself and the rest of its block; what comes before it, and every other function, is still checked. `blood-ml check` reports several mistakes at once for the same reason.
 * Errors come from `blood check` in a copy of the project, which takes 0.1 to 0.5 s after an edit. `blood lsp` checks everything afresh each time (0.1 s for a tiny package, about 2 s for the examples), so it only answers questions about names. **[tested]**
-* A Zed extension (`editors/zed`) and a tree-sitter grammar (`editors/tree-sitter`). The grammar knows words, not layout, so it can't disagree with blood-ml about what is right.
+* Extensions for Zed, VS Code and Neovim (`editors`), with a tree-sitter grammar. The grammar knows words, not layout, so it can't disagree with blood-ml about what is right.
 
 ### v0.5 — Formatter (stock Blood)
 
