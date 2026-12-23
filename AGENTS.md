@@ -64,10 +64,10 @@ The `highlights.scm` files of `zed`, `nvim` and `tree-sitter` say the same thing
 examples/check.sh && blood test && blood lint
 ```
 
-After a change to `convert`, and before every tag, also convert Blood's own packages and run their tests, which takes about half an hour:
+After a change to `convert`, and before every tag, also convert Blood's own packages and run their tests, which takes about 15 minutes. `tests/convert/run.py --help` says what to install for it first:
 
 ```sh
-tests/convert/run.py ~/path/to/blood
+tests/convert/run.py ~/path/to/blood --linux
 ```
 
 When `convert` got something wrong, add the smallest Blood that shows it to `tests/convert/cases`: to `refused` when it can't be right, and otherwise with a test that fails if the meaning changes.
