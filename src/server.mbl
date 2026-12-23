@@ -226,6 +226,60 @@ def Server.tell(mut s : Server, message : str)
   if not message.is_empty() then
     send("\"method\":\"window/showMessage\",\"params\":{\"type\":1,\"message\":${std.json.encode(message)}}")?
 
+pub record Checked
+  pub project : Project
+  pub folder  : str
+  pub drafts  : Vec Draft = []
+  pub trees   : Vec Parsed = []
+  names       : Names = Names {}
+  helpers     : Vec (Vec str) = []
+
+pub def Checked.refresh(mut k : Checked, open : Map str str)
+  needs Fs
+  fails IoError, Malformed =
+  let (files, names) = project_files(k.project, open)?
+  let same =
+    if files.len() != k.drafts.len() then false
+    else
+      for i in 0..files.len()
+        if files[i].0 != k.drafts[i].made.from_ or files[i].1 != k.drafts[i].made.to_ then break false
+      else true
+  if not same then
+    k.trees.clear()
+    k.drafts.clear()
+    k.helpers.clear()
+  let sources : Vec str = []
+  let changed : Vec bool = []
+  for i in 0..files.len()
+    let f = files[i].0
+    let src = open.get_cloned(f) ?? Fs.read_text("${k.project.root}/$f")?
+    let fresh = not same or k.drafts[i].made.src != src
+    if not same then k.trees.push(parse(src))
+    else if fresh then k.trees[i] = parse(src)
+    names.add(k.trees[i].module)
+    changed.push(fresh)
+    sources.push(src)
+  let reuse =
+    same and names.defs == k.names.defs and names.newtypes == k.names.newtypes
+      and names.changing == k.names.changing and names.reading == k.names.reading and names.words == k.names.words
+  k.names = names.clone()
+  for i in 0..files.len()
+    -- Emitting a file adds just its lifted helpers to the names later files have to avoid.
+    if reuse and not changed[i] then
+      for h in k.helpers[i]
+        names.defs.push(h.clone())
+      continue
+    let before = names.defs.len()
+    let d = translate_one(files[i].0, sources[i], files[i].1, k.trees[i], mut names)
+    let added = names.defs.slice(before, names.defs.len())
+    if same then
+      if added != k.helpers[i] then reuse = false
+      k.helpers[i] = added
+      k.drafts[i] = d
+    else
+      k.helpers.push(added)
+      k.drafts.push(d)
+
 --- Checks `p` and shows what is wrong. Returns what is wrong with no file in particular.
 def Server.check(mut s : Server, move p : Project) -> str
   needs Fs, Process, Stdio, Env
@@ -251,7 +305,7 @@ def Server.check_drafts(mut s : Server, k : Checked) -> str
   fails IoError, Malformed =
   let p = k.project
   let drafts = k.drafts
-  let problems : Vec (Vec Diag) = [d.errors.clone() for d in drafts]
+  let problems : Vec (Vec (Diag, Option (u64, Span))) = [[(e.clone(), Option.None @(u64, Span)) for e in d.errors] for d in drafts]
   let folder = k.folder
   mirror(p, folder, drafts)?
   let there = Project {
@@ -260,29 +314,30 @@ def Server.check_drafts(mut s : Server, k : Checked) -> str
     packages = p.packages.clone(),
     srcs = p.srcs.clone()
   }
+  let made = [d.made.clone() for d in drafts]
   let theirs : Vec Refused = []
   let trouble = ""
   let ran =
-    blood(there, ["--all-errors", "check"]) ??
+    blood(there, ["--all-errors", "--no-color", "check"]) ??
       -- What is wrong with the files themselves can still be shown.
       trouble = "blood-ml can't start `blood`. Install it, or add its folder (usually ~/.blood/bin) to PATH."
       std.sys.Output { status = .Code { code = 0 }, stdout = "", stderr = "" }
   if exit_code(ran.status) != 0 then
     let report = "${ran.stdout}${ran.stderr}"
-    let made = [d.made.clone() for d in drafts]
     let found = placed(report, folder, made)
     for f in found
-      if not excused(drafts, f) then problems[f.file].push(f.diag.clone())
+      if not excused(drafts, f) then problems[f.file].push((f.diag.clone(), f.first))
     for r in read_report(report)
       if not made.any(\m -> m.to_ == r.path) then theirs.push(r.clone())
     if found.is_empty() and theirs.is_empty() then trouble = rewrite_places(report, folder, made).trim()
   let now : Set str = Set.new()
-  let hand : Vec str = []
-  for src in p.srcs
-    for f in move written_by_hand(p, src)?
-      hand.push(f)
+  let hand = local_blood_files(p)?
   let clean = trouble.is_empty() and exit_code(ran.status) == 0 and drafts.all(\d -> d.errors.is_empty())
-  let advice = if clean then warnings(k, hand) else []
+  let advice : Vec Finding =
+    if clean then
+      let raw = if (try blood(there, ["lint", "--json"])) is .Ok(out) then out.stdout else "{\"findings\":[]}"
+      local_lints(p.root, made, hand, raw) ?? []
+    else []
   for i in 0..drafts.len()
     let m = drafts[i].made
     s.publish(mut now, p.root, "${p.root}/${m.from_}", m.src, problems[i], advice, drafts)?
@@ -290,14 +345,14 @@ def Server.check_drafts(mut s : Server, k : Checked) -> str
     if not theirs.any(\r -> r.path == file) and not advice.any(\w -> w.path == file) then continue
     let path = "${p.root}/$file"
     let text = Fs.read_text(path) ?? continue
-    let list : Vec Diag = []
+    let list : Vec (Diag, Option (u64, Span)) = []
     for r in theirs
       if r.path != file then continue
       let at = offset_of(text, r.line - 1, r.col - 1)
-      list.push(Diag {
+      list.push((Diag {
         span = Span { lo = at, hi = at },
         message = if r.message.is_empty() then r.code.clone() else r.message.clone()
-      })
+      }, .None))
     s.publish(mut now, p.root, path, text, list, advice, drafts)?
   let files = [d.made.from_.clone() for d in drafts]
   for f in move hand
@@ -332,22 +387,22 @@ def Server.check_alone(mut s : Server, path : str)
   fails IoError =
   let now : Set str = Set.new()
   if s.open.get_cloned(path) is .Some(text) then
-    let list = parse(text).errors
+    let list = [(e.clone(), Option.None @(u64, Span)) for e in parse(text).errors]
     if not list.is_empty() then s.publish(mut now, path, path, text, list, [], [])?
   s.clear(now, path, [path.clone()])?
 
 --- Shows `list` in the file at `path`, as part of the project at `root`.
-def Server.publish(mut s : Server, mut now : Set str, root, path, src : str, list : Vec Diag, advice : Vec Warning, drafts : Vec Draft)
+def Server.publish(mut s : Server, mut now : Set str, root, path, src : str, list : Vec (Diag, Option (u64, Span)), advice : Vec Finding, drafts : Vec Draft)
   needs Stdio
   fails IoError =
   let shown : Vec str = []
-  for d in list
-    shown.push(diagnostic(src, d, s.bytes, 1, related(s, root, d, drafts)))
+  for (d, first) in list
+    shown.push(lsp_diagnostic(src, d, s.bytes, .Error, related_json(s, root, first, drafts)))
   for w in advice
     if "$root/${w.path}" != path or w.diag.span.hi > src.len() then continue
-    shown.push(diagnostic(src, w.diag, s.bytes, w.level, ""))
+    shown.push(lsp_diagnostic(src, w.diag, s.bytes, w.level, ""))
   if shown.is_empty() then return
-  s.errors.insert(path.clone(), list.clone())
+  s.errors.insert(path.clone(), [d.clone() for (d, _) in list])
   let _ = now.insert(path.clone())
   s.shown.insert(path.clone(), root.clone())
   send("\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":${std.json.encode(s.address(path))},\"diagnostics\":[${std.text.join(shown, ",")}]}")?
@@ -442,27 +497,33 @@ def Server.definition(s : Server, mut asker : Asker, path : str, at : u64) -> Op
   let (file, text, span) = s.target(mut asker, path, at)?
   .Some("{\"uri\":${std.json.encode(s.address(file))},\"range\":${range_json(text, span, s.bytes)}}")
 
+pub def external(m : Made, at : u64) -> Option str =
+  for l in m.links
+    if l.at.lo <= at and at < l.at.hi and stands_at(m.src, l.at.lo, l.name) and l.to_ is .Far(path) and path.contains(".") then
+      return .Some(path.clone())
+  .None
+
 --- What is at `at`: the first lines of its definition when that is in a `.mbl` file, else what `blood`
 --- says about it.
 def Server.hover(s : Server, mut asker : Asker, path : str, at : u64) -> Option str
   needs Fs, Process =
   let (c, d) = s.find(path)?
   let k = s.checked[c]
-  let quick = ""
-  if linked(k.drafts, d, at) is .Some((i, span)) then
-    for n in k.index[i].locals
-      if n.span == span and not n.text.is_empty() then quick = "```mbl\n${n.text}\n```"
-    if quick.is_empty() then quick = headline(k.drafts[i].made.src, span.lo)
-  else if external(k.index[d], k.drafts[d].made, at) is .Some(full) then
-    quick = shown_name(k, full) ?? ""
+  let shown : Option str =
+    if linked(k.drafts, d, at) is .Some((i, span)) then
+      let label =
+        if binding_at(k.trees[i].module, k.drafts[i].made.src, span) is .Some((_, text)) then text
+        else ""
+      .Some(if label.is_empty() then headline(k.drafts[i].made.src, span.lo) else "```mbl\n$label\n```")
+    else if external(k.drafts[d].made, at) is .Some(full) then shown_name(k, full)
+    else .None
   let said =
-    if not quick.is_empty() then quick
+    if shown is .Some(text) then text
     else if s.target(mut asker, path, at) is .Some((file, text, span)) and file.ends_with(".mbl") then
       headline(text, span.lo)
     else
-      let (c, d) = s.find(path)?
-      let offset = blood_offset(s.checked[c].drafts[d].made, at)?
-      let v = asker.ask("hover", s.checked[c], d, offset)?
+      let offset = blood_offset(k.drafts[d].made, at)?
+      let v = asker.ask("hover", k, d, offset)?
       -- About a name it knows nothing of, `blood` describes the whole definition around it.
       if number_at(v, "range.start.line") != number_at(v, "range.end.line") then return .None
       text_at(v, "contents.value")

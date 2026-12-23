@@ -22,62 +22,67 @@ priv const USAGE: str = """
 
   """
 
+@derive(Copy, Eq)
+priv enum NewKind {
+    App
+    Lib
+    Workspace
+}
+
 pub fn main() -> () {
     provide { std.sys.Host, std.os.Libc } {
         let args = std.os.args()
         let code = {
             try { command(args)? } catch {
                 std.sys.IoError { kind, path } => {
-                    failed_command(args, if path == "blood" {
+                    failed(args, if path == "blood" {
                         "blood-ml: can't start `blood`; install it, or add its folder (usually ~/.blood/bin) to PATH\n"
                     } else { "blood-ml: ${path}: ${kind.message()}\n" })
                 }
-                Malformed { .. } => failed_command(args, "blood-ml: a source file isn't valid UTF-8\n"),
-                Occupied { message } => failed_command(args, "blood-ml: ${message}\n"),
+                Malformed { .. } => failed(args, "blood-ml: a source file isn't valid UTF-8\n"),
+                Occupied { message } => failed(args, "blood-ml: ${message}\n"),
             }
         }
         std.sys.Process.exit(code)
     }
 }
 
-priv fn complain(s: str) needs { std.sys.Stdio } {
-    std.sys.Stdio.write_err_bytes(s) ?? ()
-}
-
-priv fn wants_json(args: Vec<str>) -> bool {
-    args.len() > 0 && (args[0] is "check" | "lint") && args.contains("--json")
-}
-
-priv fn failed_command(args: Vec<str>, message: str) -> u8 needs { std.sys.Stdio } {
-    let out = Diagnostics { json: wants_json(args) }
+priv fn failed(args: Vec<str>, message: str) -> u8 needs { std.sys.Stdio } {
+    let out = Diagnostics { json: args.len() > 0 && (args[0] is "check" | "lint") && args.contains("--json") }
     out.problem(message)
     out.finish() ?? 1
 }
 
 pub fn command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, std.os.Libc } fails { std.sys.IoError, Malformed, Occupied } {
     let verb = if args.len() > 0 { args[0].clone() } else { "" }
-    if verb is "--version" | "-V" {
-        std.sys.Stdio.write_out("blood-ml ${VERSION}\n")?
-        return 0
+    let rest = if args.len() > 1 { args.slice(1, args.len()) } else { [] }
+    match verb {
+        "--version" | "-V" => {
+            std.sys.Stdio.write_out("blood-ml ${VERSION}\n")?
+            return 0
+        }
+        "lsp" => return serve()?,
+        "fmt" => return format_cli(rest)?,
+        "convert" => return convert_cli(rest)?,
+        "new" => {
+            let n = new_project(args)?
+            if n == 2 { std.sys.Stdio.write_err_bytes(USAGE) ?? () }
+            return n
+        }
+        "check" | "lint" | "clean" | "build" | "test" | "run" | "bench" | "profile" => (),
+        _ => {
+            std.sys.Stdio.write_err_bytes(USAGE) ?? ()
+            return if verb is "help" | "--help" { 0 } else { 2 }
+        }
     }
-    if verb == "lsp" { return serve()? }
-    if verb == "fmt" { return format_files([ args[i].clone() for i in 1..args.len() ])? }
-    if verb == "convert" { return convert_files([ args[i].clone() for i in 1..args.len() ])? }
-    if verb == "new" {
-        let n = new_project(args)?
-        if n == 2 { complain(USAGE) }
-        return n
-    }
-    if !(verb is "check" | "lint" | "clean" | "build" | "test" | "run" | "bench" | "profile") {
-        complain(USAGE)
-        return if verb == "help" || verb == "--help" { 0 } else { 2 }
-    }
+    let strict = verb is "check" | "lint" | "clean"
     let mode = std.sys.ColorMode.Auto
+    let json = false
     let pass: Vec<str> = [verb.clone()]
     let i: u64 = 1
     while i < args.len() {
         let a = args[i]
-        if a == "--" && !(verb is "check" | "lint" | "clean") {
+        if a == "--" && !strict {
             for j in i..args.len() {
                 pass.push(args[j].clone())
             }
@@ -85,20 +90,20 @@ pub fn command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, std.sy
         }
         if a.starts_with("--color=") {
             mode = std.sys.ColorMode.parse(a[8..a.len()].clone()) ?? {
-                let _ = failed_command(args, "blood-ml: use --color=auto, --color=always or --color=never\n")
+                let _ = failed(args, "blood-ml: use --color=auto, --color=always or --color=never\n")
                 return 2
             }
-        } else if a == "--json" && (verb is "check" | "lint") { () } else if verb == "lint" && a == "--entry" && i + 1 < args.len() && !args[i + 1].starts_with("-") {
+        } else if a == "--json" && (verb is "check" | "lint") { json = true } else if verb == "lint" && a == "--entry" && i + 1 < args.len() && !args[i + 1].starts_with("-") {
             pass.push(a.clone())
             i += 1
             pass.push(args[i].clone())
-        } else if verb == "lint" && (a == "--dead" || a.starts_with("--entry=")) { pass.push(a.clone()) } else if verb is "check" | "lint" | "clean" {
-            let _ = failed_command(args, if verb == "lint" && a == "--fix" { "blood-ml: `--fix` would edit generated files; apply the suggestions to the source instead\n" } else { "blood-ml: unexpected option `${a}` for `${verb}`\n${USAGE}" })
+        } else if verb == "lint" && (a == "--dead" || a.starts_with("--entry=")) { pass.push(a.clone()) } else if strict {
+            let _ = failed(args, if verb == "lint" && a == "--fix" { "blood-ml: `--fix` would edit generated files; apply the suggestions to the source instead\n" } else { "blood-ml: unexpected option `${a}` for `${verb}`\n${USAGE}" })
             return 2
         } else { pass.push(a.clone()) }
         i += 1
     }
-    let out = Diagnostics { json: wants_json(args), color: mode.is_enabled(2) }
+    let out = Diagnostics { json, color: mode.is_enabled(2) }
     let p = find_project(".")? ?? {
         out.problem("blood-ml: no package.blood or workspace.blood here or above; `blood-ml new NAME` makes a package\n")
         let _ = out.finish()?
@@ -137,29 +142,66 @@ pub fn command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, std.sy
     exit_code(run_program(p, b.made, pass)?)
 }
 
-/// Lays out the files named in `args`, or every `.mbl` file of the package or workspace, and says which
-/// ones changed. With `--check` nothing is written, and any that would change is a failure.
-priv fn format_files(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, Malformed, Occupied } {
-    format_cli(args)?
-}
-
-priv fn last_name(path: str) -> str {
-    let at = path.rfind("/") ?? return path.clone()
-    path[(at + 1)..path.len()].clone()
-}
-
-/// Writes the files named in `args` as blood-ml, next to them. One that can't be is left alone, and so is
-/// every file until all of them were read.
-priv fn convert_files(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, Malformed } {
-    if (args.any({ a => last_name(a) is "package.blood" | "workspace.blood" })) {
-        complain("blood-ml: use `convert --package DIR` with the package's folder instead of its manifest\n")
-        return 2
-    }
-    try { convert_cli(args)? } catch {
-        Occupied { message } => {
-            complain("blood-ml: ${message}\n")
-            1
+priv fn valid_module(name: str) -> bool {
+    if (name is "blood" | "std") || name.starts_with("blood.") || name.starts_with("std.") { return false }
+    for part in name.split(".") {
+        if part.is_empty() || part == "_" || !is_word_start(part.byte(0)) || word_end(part, 0, part.len()) != part.len() || escaped(part) != part || is_reserved(part) {
+            return false
         }
-        _ => ?,
     }
+    true
+}
+
+pub fn new_project(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, Occupied } {
+    let (dir, name) = ("", "")
+    let kind = NewKind.App
+    let i: u64 = 1
+    while i < args.len() {
+        let arg = args[i]
+        if arg == "--name" && name.is_empty() && i + 1 < args.len() {
+            i += 1
+            name = args[i].clone()
+            if name.is_empty() || name.starts_with("-") { return 2 }
+        } else if arg.starts_with("--name=") && arg.len() > 7 && name.is_empty() { name = arg[7..arg.len()].clone() } else if arg == "--lib" && kind == .App { kind = .Lib } else if arg == "--workspace" && kind == .App { kind = .Workspace } else if !arg.starts_with("-") && dir.is_empty() { dir = arg.clone() } else { return 2 }
+        i += 1
+    }
+    if dir.is_empty() { dir = "." }
+    if std.sys.Fs.exists(dir)? && !std.sys.Fs.list(dir)?.is_empty() {
+        fail Occupied { message: "${dir} isn't empty; choose an empty folder" }
+    }
+    if name.is_empty() {
+        let path = if std.sys.Fs.exists(dir)? { std.sys.Fs.resolve(dir)? } else { dir.clone() }
+        for part in path.split("/") {
+            if !part.is_empty() { name = part.replace("-", "_") }
+        }
+    }
+    if !valid_module(name) {
+        fail Occupied { message: "use --name to choose a module name, such as my_app" }
+    }
+    let root = if kind == .Workspace { "${dir}/app" } else { dir.clone() }
+    let entry = if kind == .Lib { "" } else { "    entry: \"${name}.main\"\n" }
+    let main_ = if kind == .Lib { "" } else { """
+
+    pub def main()
+      needs std.sys.Stdio
+      fails std.sys.IoError =
+      std.sys.Stdio.write_out(greet())?
+
+    """ }
+    let starter = """
+    module ${name}
+
+    pub def greet() -> str = "hello from ${name}\\n"
+    ${main_}
+    test "greeting names the package" =
+      assert greet() == "hello from ${name}\\n"
+
+    """
+    let file = if kind == .Lib { "lib" } else { "main" }
+    std.sys.Fs.make_dir_all("${root}/src")?
+    std.sys.write_text("${root}/package.blood", "Package {\n    name: \"${name}\"\n    version: \"0.1.0\"\n${entry}}\n")?
+    std.sys.write_text("${root}/src/${file}.mbl", starter)?
+    if kind == .Workspace { std.sys.write_text("${dir}/workspace.blood", "Workspace { members: [\"app\"] }\n")? }
+    std.sys.Stdio.write_out("created ${root}/src/${file}.mbl\n")?
+    0
 }

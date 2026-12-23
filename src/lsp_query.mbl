@@ -1,0 +1,539 @@
+--- Editor queries over parsed trees and links: outlines, references, local rename, completion, call tips, and quick fixes.
+module blood_ml
+
+import std.json (Value)
+import std.sys (Process)
+
+data CompleteAt = Attr | Derive | ImportMod str | Fields str | Members { parent : str, qualify : bool } | Scope
+
+data SymKind = Fn | Method | Field | Const | Data | Trait | Layer | Type | Variant | Impl deriving Copy, Eq
+
+def SymKind.lsp(k : SymKind) -> u64 = case k of
+  .Layer   -> 2
+  .Impl    -> 5
+  .Method  -> 6
+  .Field   -> 8
+  .Data    -> 10
+  .Trait   -> 11
+  .Fn      -> 12
+  .Const   -> 14
+  .Variant -> 22
+  .Type    -> 23
+
+--- Outline entry in source order. A child follows its parent, and a helper has no module path.
+record Symbol
+  name   : Name
+  whole  : Span
+  kind   : SymKind
+  depth  : u64 = 0
+  path   : str = ""
+  public : bool = false
+  params : Vec Param = []
+
+def piece(src : str, span : Span) -> str = src[span.lo..span.hi].clone()
+
+def array_json(items : Vec str) -> str = "[${std.text.join(items, ",")}]"
+
+def location(uri, src : str, at : Span, bytes : bool) -> str =
+  "{\"uri\":${std.json.encode(uri)},\"range\":${range_json(src, at, bytes)}}"
+
+def text_edit(src : str, at : Span, bytes : bool, replacement : str) -> str =
+  "{\"range\":${range_json(src, at, bytes)},\"newText\":${std.json.encode(replacement)}}"
+
+def edits_for(uri : str, edits : Vec str) -> str =
+  "{\"changes\":{${std.json.encode(uri)}:${array_json(edits)}}}"
+
+def inside(span : Span, at : u64) -> bool = span.lo <= at and at <= span.hi
+
+-- ---------- On-demand AST queries ----------
+
+def section_at(mod_ : Module, at : u64) -> (str, Vec Import) =
+  let home = mod_.name.text.clone()
+  let imports = mod_.imports.clone()
+  for it in mod_.items
+    if it.span.lo > at then break
+    if it.kind is .Section { name, imports = next } then
+      home = name.text.clone()
+      imports = next.clone()
+  (home, imports)
+
+def qualified(mod_ : Module, name : str, at : u64) -> str =
+  let first = name[0..name.find(".") ?? name.len()].clone()
+  for i in section_at(mod_, at).1
+    if i.alias.text == first then return "${i.path}${name[first.len()..name.len()]}"
+  for p in PRELUDE
+    if p == first then return "std.$name"
+  name.clone()
+
+def add_member_symbols(a : Ast, members : Vec Member, parent : str, depth : u64, helpers : bool, mut out : Vec Symbol) =
+  for member in members
+    let n = member.sig.name
+    let hi = if member.body is .Some(b) then a.exprs[b.raw].span.hi else promise_end(a, member.sig)
+    let path = if parent.is_empty() then "" else "$parent.${n.text}"
+    out.push(Symbol { name = n.clone(), whole = Span { lo = n.span.lo, hi }, kind = if helpers then .Fn else .Method, depth, path, public = not member.private, params = member.sig.params.clone() })
+    add_member_symbols(a, member.helpers, "", depth + 1, true, mut out)
+
+def add_field_symbols(a : Ast, fields : Vec FieldDecl, parent : str, depth : u64, mut out : Vec Symbol) =
+  for f in fields
+    out.push(Symbol { name = f.name.clone(), whole = Span { lo = f.name.span.lo, hi = a.types[f.ty.raw].span.hi }, kind = .Field, depth, path = "$parent.${f.name.text}", public = f.public })
+
+def file_symbols(mod_ : Module, src : str) -> Vec Symbol =
+  let out : Vec Symbol = []
+  let a = mod_.ast
+  let home = mod_.name.text.clone()
+  for it in mod_.items
+    let whole = it.span
+    case it.kind of
+      .Section { name, .. } ->
+        home = name.text.clone()
+        continue
+      .Test { title, params, .. } ->
+        out.push(Symbol { name = Name { text = title.clone(), span = Span { lo = whole.lo, hi = whole.lo + 4 } }, whole, kind = .Fn, params = params.clone() })
+        continue
+      .Impl { trait_, for_, members, .. } ->
+        let span = Span { lo = a.types[trait_.raw].span.lo, hi = a.types[for_.raw].span.hi }
+        out.push(Symbol { name = Name { text = "impl ${piece(src, span)}", span }, whole, kind = .Impl })
+        add_member_symbols(a, members, "", 1, false, mut out)
+        continue
+      _ -> ()
+    let n = item_name(it) ?? continue
+    let path = "$home.${n.text}"
+    let (kind, params) : (SymKind, Vec Param) = case it.kind of
+      .Def { sig, .. } -> (.Fn, sig.params.clone())
+      .Const { .. } -> (.Const, [])
+      .Data { .. } -> (.Data, [])
+      .Trait { .. } | .Service { .. } -> (.Trait, [])
+      .Layer { params, .. } -> (.Layer, params.clone())
+      .Bundle { .. } -> (.Layer, [])
+      _ -> (.Type, [])
+    out.push(Symbol { name = n, whole, kind, path = path.clone(), public = it.public, params })
+    case it.kind of
+      .Record { fields, .. } -> add_field_symbols(a, fields, path, 1, mut out)
+      .Data { variants, .. } ->
+        for v in variants
+          let full = "$path.${v.name.text}"
+          out.push(Symbol { name = v.name.clone(), whole = v.name.span, path = full.clone(), kind = .Variant, depth = 1, public = not v.private })
+          if v.shape is .Fields { fields } then add_field_symbols(a, fields, full, 2, mut out)
+      .Def { helpers, .. } -> add_member_symbols(a, helpers, "", 1, true, mut out)
+      .Trait { members, .. } | .Service { members, .. } | .Layer { members, .. } -> add_member_symbols(a, members, path, 1, false, mut out)
+      _ -> ()
+  out
+
+--- If `span` names a parameter or simple `let` binding, returns `(is_read_param, hover_label)`.
+pub def binding_at(mod_ : Module, src : str, span : Span) -> Option (bool, str) =
+  let a = mod_.ast
+  for sym in file_symbols(mod_, src)
+    for p in sym.params
+      if p.name.span == span then
+        return .Some((p.access == .Read, "${access_word(p.access)}${p.name.text} : ${piece(src, a.types[p.ty.raw].span)}"))
+  for e in a.exprs
+    if e.kind is .Let { pat, ty, .. } and a.pats[pat.raw].span == span then
+      if a.pats[pat.raw].kind is .Name { name } then
+        return .Some((false, if ty is .Some(t) then "$name : ${piece(src, a.types[t.raw].span)}" else ""))
+  .None
+
+def is_shorthand(a : Ast, span : Span) -> bool =
+  for e in a.exprs
+    if e.kind is .Construct { fields, .. } and fields.any(\f -> f.value is .None and f.name.span == span) then
+      return true
+  false
+
+-- ---------- Symbols, folding, references, rename ----------
+
+def outline(src : str, symbols : Vec Symbol, mut i : u64, depth : u64, bytes : bool) -> str =
+  let out : Vec str = []
+  while i < symbols.len() and symbols[i].depth == depth
+    let sym = symbols[i]
+    i += 1
+    let children = outline(src, symbols, mut i, depth + 1, bytes)
+    let whole = Span { lo = sym.whole.lo, hi = std.num.max(sym.whole.hi, symbols[i - 1].whole.hi) }
+    out.push("{\"name\":${std.json.encode(sym.name.text)},\"kind\":${sym.kind.lsp()},\"selectionRange\":${range_json(src, sym.name.span, bytes)},\"range\":${range_json(src, whole, bytes)},\"children\":$children}")
+  array_json(out)
+
+def workspace_symbols(s : Server, query : str) -> str =
+  let out : Vec str = []
+  let needle = std.text.ascii_lower_str(query)
+  for k in s.checked
+    for i in 0..k.drafts.len()
+      let m = k.drafts[i].made
+      let uri = s.address("${k.project.root}/${m.from_}")
+      for sym in file_symbols(k.trees[i].module, m.src)
+        if not std.text.ascii_lower_str(sym.name.text).contains(needle) then continue
+        out.push("{\"name\":${std.json.encode(sym.name.text)},\"kind\":${sym.kind.lsp()},\"location\":${location(uri, m.src, sym.name.span, s.bytes)}}")
+  array_json(out)
+
+def folding(src : str, mod_ : Module) -> str =
+  let out : Vec str = []
+  let spans = [it.span for it in mod_.items]
+  for e in mod_.ast.exprs
+    if e.kind is (.Block { .. } | .Case { .. } | .TryCatch { .. } | .List { .. } | .Construct { .. }) then spans.push(e.span)
+  for span in spans
+    let start = place_of(src, span.lo).line - 1
+    let end = place_of(src, span.hi).line - 1
+    if end <= start then continue
+    let fold = "{\"startLine\":$start,\"endLine\":$end}"
+    if not out.contains(fold) then out.push(fold)
+  array_json(out)
+
+def path_of(m : Made, span : Span) -> str =
+  for n in m.defs
+    if n.span == span then return n.text.clone()
+  ""
+
+def references(s : Server, k : Checked, file, at : u64, highlight, include : bool) -> str =
+  let (target, span) = linked(k.drafts, file, at) ?? return "[]"
+  let path = path_of(k.drafts[target].made, span)
+  let out : Vec str = []
+  for i in 0..k.drafts.len()
+    if highlight and file != i or path.is_empty() and target != i then continue
+    let m = k.drafts[i].made
+    let uri = s.address("${k.project.root}/${m.from_}")
+    let seen : Set u64 = Set.new()
+    for l in m.links
+      if not include and target == i and span == l.at then continue
+      if not stands_at(m.src, l.at.lo, l.name) or l.at.hi > m.src.len() or seen.contains(l.at.lo) then continue
+      let hit = case l.to_ of
+        .Here(to)  -> target == i and to == span
+        .Far(full) -> full == path
+      if not hit then continue
+      let _ = seen.insert(l.at.lo)
+      out.push(if highlight then "{\"range\":${range_json(m.src, l.at, s.bytes)}}" else location(uri, m.src, l.at, s.bytes))
+  array_json(out)
+
+--- Only bindings with a single, explicit declaration. A shorthand is also a field name, and a
+--- module-level function may have callers in Blood. Neither is safe to change by following links.
+def rename_at(k : Checked, file, at : u64, uri : str, bytes, prepare : bool, replacement : str) -> Option str =
+  let m = k.drafts[file].made
+  let mod_ = k.trees[file].module
+  let (target, span) = linked(k.drafts, file, at)?
+  if target != file or not k.drafts[file].errors.is_empty() then return .None
+  let ok = binding_at(mod_, m.src, span) is .Some(_)
+    or file_symbols(mod_, m.src).any(\s -> s.name.span == span and s.depth > 0 and s.kind == .Fn)
+  if not ok then return .None
+  let old = piece(m.src, span)
+  if old == "_" or old.is_empty() then return .None
+  let places : Vec Span = []
+  for l in m.links
+    if not (l.to_ is .Here(to) and to == span) then continue
+    if l.at.hi > m.src.len() or piece(m.src, l.at) != old or is_shorthand(mod_.ast, l.at) then return .None
+    if not places.contains(l.at) then places.push(l.at)
+  if prepare then
+    for p in places
+      if p.lo <= at and at < p.hi then return .Some(range_json(m.src, p, bytes))
+    return .None
+  if replacement.is_empty() or not is_word_start(replacement.byte(0)) or starts_upper(replacement)
+    or replacement is ("_" | "nothing" | "result") or is_reserved(replacement) or word_end(replacement, 0, replacement.len()) != replacement.len() then return .None
+  for it in k.drafts[file].items
+    if it.lo <= span.lo and span.hi <= it.hi then
+      for t in lex_range(m.src, it.lo, it.hi, false).tokens
+        if t.text(m.src) == replacement then return .None
+      for l in m.links
+        if it.lo <= l.at.lo and l.at.lo < it.hi and l.name == replacement then return .None
+  for imp in section_at(mod_, span.lo).1
+    if imp.alias.text == replacement or imp.path.starts_with("$replacement.") then return .None
+  for d in k.drafts
+    if d.made.defs.any(\n -> last_part(n.text) == replacement) then return .None
+  .Some(edits_for(uri, [text_edit(m.src, p, bytes, replacement) for p in places]))
+
+pub def symbol_query(s : Server, method, path : str, v : Value) -> Option str =
+  if method == "workspace/symbol" then return .Some(workspace_symbols(s, text_at(v, "params.query")))
+  let (c, d) = s.find(path)?
+  let k = s.checked[c]
+  let m = k.drafts[d].made
+  let at = s.asked_at(v, path)
+  case method of
+    "textDocument/documentSymbol" ->
+      let i : u64 = 0
+      .Some(outline(m.src, file_symbols(k.trees[d].module, m.src), mut i, 0, s.bytes))
+    "textDocument/foldingRange"      -> .Some(folding(m.src, k.trees[d].module))
+    "textDocument/documentHighlight" -> .Some(references(s, k, d, at, true, true))
+    "textDocument/references" ->
+      let include = field_at(v, "params.context.includeDeclaration") is .Some(flag) and flag.as_bool() == .Some(true)
+      .Some(references(s, k, d, at, false, include))
+    _ -> rename_at(k, d, at, s.address(path), s.bytes, method == "textDocument/prepareRename", text_at(v, "params.newName"))
+
+-- ---------- Completion and call tips ----------
+
+def add_params(mut out : Set str, params : Vec Param) =
+  for p in params
+    let _ = out.insert(p.name.text.clone())
+
+def add_pattern(mut out : Set str, a : Ast, pat : PatId) =
+  let names : Vec Name = []
+  pat_names(a, pat, mut names)
+  for n in names
+    let _ = out.insert(n.text.clone())
+
+def add_members(mut out : Set str, a : Ast, members : Vec Member, at : u64, helpers : bool) =
+  for member in members
+    if helpers then
+      let _ = out.insert(member.sig.name.text.clone())
+    if member.body is .Some(b) and inside(a.exprs[b.raw].span, at) then
+      add_params(mut out, member.sig.params)
+      add_members(mut out, a, member.helpers, at, true)
+
+def in_scope(mod_ : Module, at : u64) -> Set str =
+  let a = mod_.ast
+  let out : Set str = Set.new()
+  for it in mod_.items
+    if not inside(it.span, at) then continue
+    case it.kind of
+      .Def { sig, helpers, .. } ->
+        add_params(mut out, sig.params)
+        add_members(mut out, a, helpers, at, true)
+      .Test { params, .. } -> add_params(mut out, params)
+      .Trait { members, .. } | .Service { members, .. } | .Impl { members, .. } -> add_members(mut out, a, members, at, false)
+      .Layer { members, params, .. } ->
+        add_params(mut out, params)
+        add_members(mut out, a, members, at, false)
+      _ -> ()
+  for e in a.exprs
+    if not inside(e.span, at) then continue
+    case e.kind of
+      .Block { stmts } ->
+        for id in stmts
+          let step = a.exprs[id.raw]
+          if step.span.hi < at and step.kind is .Let { pat, .. } then add_pattern(mut out, a, pat)
+      .Lambda { params, body, .. } if inside(a.exprs[body.raw].span, at) ->
+        for p in params
+          if p.pat is .Some(pat) then add_pattern(mut out, a, pat)
+          else
+            let _ = out.insert(p.name.text.clone())
+      .For { over, body, .. } if inside(a.exprs[body.raw].span, at) -> add_pattern(mut out, a, over.pat)
+      .Case { arms, .. } | .TryCatch { arms, .. } ->
+        for arm in arms
+          if inside(a.exprs[arm.body.raw].span, at) then add_pattern(mut out, a, arm.pat)
+      .Loop { state, body, .. } | .Cycle { state, body } if inside(a.exprs[body.raw].span, at) ->
+        for v in state
+          let _ = out.insert(v.name.text.clone())
+        if e.kind is .Loop { name, .. } then
+          let _ = out.insert(name.text.clone())
+      _ -> ()
+  out
+
+--- The nearest unmatched opening bracket and the number of commas at its own depth.
+def enclosing(src : str, tokens : Vec Token) -> Option (u64, u64) =
+  let (depth, commas) : (u64, u64) = (0, 0)
+  let i = tokens.len()
+  while i > 0
+    i -= 1
+    let word = tokens[i].text(src)
+    if closes(word) then depth += 1
+    if word == "," and depth == 0 then commas += 1
+    if opens(word) then
+      if depth == 0 then return .Some((i, commas))
+      depth -= 1
+  .None
+
+def path_before(src : str, toks : Vec Token, i : u64) -> str =
+  if i == 0 or toks[i - 1].kind != .Word then return ""
+  let start = i - 1
+  while start >= 2 and toks[start - 1].text(src) == "." and not toks[start - 1].space_before and toks[start - 2].kind == .Word
+    start -= 2
+  src[toks[start].span.lo..toks[i - 1].span.hi].clone()
+
+pub def signature_help(k : Checked, file, at : u64) -> Option str =
+  let m = k.drafts[file].made
+  let toks = lex_range(m.src, 0, at, false).tokens
+  let (open, active) = enclosing(m.src, toks)?
+  if open == 0 or toks[open].text(m.src) != "(" or toks[open].space_before then return .None
+  let name = path_before(m.src, toks, open)
+  if name.is_empty() then return .None
+  let mod_ = k.trees[file].module
+  let to = linked(k.drafts, file, toks[open - 1].span.lo)
+  let full = qualified(mod_, name, at)
+  let home = section_at(mod_, at).0
+  for i in 0..k.trees.len()
+    let src = k.drafts[i].made.src
+    for sym in file_symbols(k.trees[i].module, src)
+      if not (sym.kind is (.Fn | .Method)) then continue
+      if to is .Some((target, span)) then
+        if target != i or span != sym.name.span then continue
+      else
+        if sym.path.is_empty() or sym.path != full and sym.path != "$home.$name" then continue
+        if in_scope(mod_, toks[open - 1].span.lo).contains(name) then return .None
+      let a = k.trees[i].module.ast
+      let labels = ["${access_word(p.access)}${p.name.text} : ${piece(src, a.types[p.ty.raw].span)}" for p in sym.params]
+      let label = "def $name(${std.text.join(labels, ", ")})"
+      let params = ["{\"label\":${std.json.encode(p)}}" for p in labels]
+      let current = if active < params.len() then active else 0
+      return .Some("{\"signatures\":[{\"label\":${std.json.encode(label)},\"parameters\":${array_json(params)}}],\"activeSignature\":0,\"activeParameter\":$current}")
+  .None
+
+--- For services, map omits operations; show --sig --docs lists both operations and enum variants.
+def library_names(k : Checked, parent : str) -> Vec str
+  needs Process =
+  let names : Vec str = []
+  if parent.is_empty() or parent == "std" then return names
+  if starts_upper(last_part(parent)) then
+    if query(k, ["show", "--sig", "--docs", "--json", parent.clone()]) is .Some(info) then
+      for line in text_at(info, "text").split("\n")
+        let part = line.trim()
+        if part.starts_with("fn ") then names.push(part[3..word_end(part, 3, part.len())].clone())
+      if not names.is_empty() then return names
+      if text_at(info, "sig").contains("enum ") and info.get_view("member_docs") is .Some(items) then
+        for i in 0..items.len()
+          let item = items.at(i) ?? continue
+          names.push(text_at(item, "name"))
+        if not names.is_empty() then return names
+  let v = query(k, ["map", "$parent.*", "--all", "--sig", "--json"]) ?? return names
+  let sigs = v.get_view("sigs") ?? return names
+  for i in 0..sigs.len()
+    let item = sigs.at(i) ?? continue
+    let full = text_at(item, "name")
+    if text_at(item, "visibility") != "pub" or not full.starts_with("$parent.") then continue
+    let tail = full[parent.len() + 1..full.len()].clone()
+    if not tail.contains(".") then names.push(tail)
+  names
+
+def complete_context(src, line : str, toks : Vec Token) -> CompleteAt =
+  if line.ends_with("@") then return .Attr
+  if line == "deriving" or line.starts_with("deriving ") then return .Derive
+  if line.starts_with("import ") or line == "import" then
+    if line.contains("(") then return .Members { parent = line[7..line.find("(") ?? line.len()].trim(), qualify = false }
+    return .ImportMod(if line.ends_with(".") and toks.len() >= 2 then path_before(src, toks, toks.len() - 2) else "")
+  if line.ends_with(".") and toks.len() >= 2 then return .Members { parent = path_before(src, toks, toks.len() - 2), qualify = true }
+  if enclosing(src, toks) is .Some((open, _)) and toks[open].text(src) == "{" and toks.len() >= 2 and toks[toks.len() - 2].text(src) is ("{" | ",") then
+    return .Fields(path_before(src, toks, open))
+  .Scope
+
+def add_children(k : Checked, home, full, parent : str, fields : bool, mut out : Set str) -> bool =
+  let local = false
+  for i in 0..k.trees.len()
+    let other = k.trees[i].module
+    for sym in file_symbols(other, k.drafts[i].made.src)
+      if sym.path == "$home.$parent" or sym.path == full then local = true
+      if fields != (sym.kind == .Field) or sym.path.is_empty() then continue
+      let last = last_part(sym.path)
+      if sym.path != "$full.$last" and sym.path != "$home.$parent.$last" then continue
+      if sym.public or section_at(other, sym.name.span.lo).0 == home then
+        let _ = out.insert(last)
+        local = true
+  local
+
+pub def complete(k : Checked, file, at : u64, mut cache : Map str (Vec str)) -> str
+  needs Process =
+  let src = k.drafts[file].made.src
+  let mod_ = k.trees[file].module
+  let (home, imports) = section_at(mod_, at)
+  let lo = at
+  while lo > 0 and is_word_byte(src.byte(lo - 1))
+    lo -= 1
+  let prefix = src[lo..at].clone()
+  let line = src[line_start(src, lo)..lo].trim()
+  let toks = lex_range(src, 0, lo, false).tokens
+  let out : Set str = Set.new()
+  case complete_context(src, line, toks) of
+    .Attr ->
+      for name in ["inline", "overflow", "export", "intrinsic", "c_symbol", "indirect"]
+        let _ = out.insert(name.clone())
+    .Derive ->
+      for name in ["Copy", "Eq", "Ord", "Hash", "Show", "Default"]
+        let _ = out.insert(name.clone())
+    .ImportMod parent ->
+      let start = if parent.is_empty() then "" else "$parent."
+      for t in k.trees
+        let names : Vec str = [t.module.name.text.clone()]
+        for it in t.module.items
+          if it.kind is .Section { name, .. } then names.push(name.text.clone())
+        for name in names
+          if name.starts_with(start) then
+            let _ = out.insert(name[start.len()..name.len()].clone())
+    .Fields parent ->
+      if not parent.is_empty() then
+        let _ = add_children(k, home, qualified(mod_, parent, at), parent, true, mut out)
+    .Members { parent, qualify } ->
+      if not parent.is_empty() then
+        let full = if qualify then qualified(mod_, parent, at) else parent.clone()
+        if not add_children(k, home, full, parent, false, mut out) and full != home
+          and (not qualify or full.starts_with("std.") or full != parent) then
+          let key = "${k.folder}:$full"
+          if not cache.contains(key) then
+            let names = library_names(k, full)
+            if not names.is_empty() then cache.insert(key.clone(), names)
+          for name in cache.get_cloned(key) ?? []
+            let _ = out.insert(name.clone())
+    .Scope ->
+      let here = if enclosing(src, toks) is .Some((open, _)) and open > 0 and not k.drafts[file].errors.is_empty() then toks[open - 1].span.lo else at
+      out = in_scope(mod_, here)
+      for imp in imports
+        let _ = out.insert(imp.alias.text.clone())
+      for p in PRELUDE
+        let _ = out.insert(p.clone())
+      let _ = add_children(k, home, home, home, false, mut out)
+  array_json(["{\"label\":${std.json.encode(name)}}" for name in out.items_view() if name.starts_with(prefix) and name != "_"])
+
+-- ---------- Diagnostics formatting and quick fixes ----------
+
+pub def lsp_diagnostic(src : str, d : Diag, bytes : bool, level : Severity, extra : str) -> str =
+  let help = if d.help.is_empty() then "" else "\n${d.help}"
+  "{\"range\":${range_json(src, visible_span(src, d.span), bytes)},\"severity\":${level.lsp()},\"source\":\"blood-ml\",\"message\":${std.json.encode("${d.message}$help")}$extra}"
+
+pub def related_json(s : Server, root : str, first : Option (u64, Span), drafts : Vec Draft) -> str =
+  let .Some((i, span)) = first else return ""
+  let m = drafts[i].made
+  let loc = location(s.address("$root/${m.from_}"), m.src, visible_span(m.src, span), s.bytes)
+  ",\"relatedInformation\":[{\"location\":$loc,\"message\":\"First declared here\"}]"
+
+def fix(src : str, d : Diag) -> Option (str, Span, str) =
+  let span = d.span
+  let wrote = piece(src, span)
+  if d.message.starts_with("blood-ml spells") then
+    return case wrote of
+      "&&" -> .Some(("Write and", span, " and "))
+      "||" -> .Some(("Write or", span, " or "))
+      "!"  -> .Some(("Write not", span, "not "))
+      _    -> .None
+  if wrote == "Clone" and d.message == "`Clone` can't be derived" then
+    let (start, end) = (line_start(src, span.lo), line_end(src, span.hi))
+    let (before, after) = (src[start..span.lo].trim(), src[span.hi..end].trim())
+    if before == "deriving" and after.is_empty() then
+      return .Some(("Remove deriving Clone", Span { lo = start, hi = std.num.min(end + 1, src.len()) }, ""))
+    if before.ends_with(",") then
+      return .Some(("Remove Clone", Span { lo = start + (src[start..span.lo].rfind(",") ?? return .None), hi = span.hi }, ""))
+    if after.starts_with(",") then
+      return .Some(("Remove Clone", Span { lo = span.lo, hi = span.hi + (src[span.hi..end].find(",") ?? return .None) + 1 }, ""))
+  if wrote == "mut" and d.help == "delete this `mut`" then
+    let hi = span.hi
+    while hi < src.len() and src.byte(hi) == ' '
+      hi += 1
+    return .Some(("Remove mut", Span { lo = span.lo, hi }, ""))
+  if d.help.starts_with("add `?` to pass") and wrote.ends_with(")") then
+    return .Some(("Propagate the failure with ?", Span { lo = span.hi, hi = span.hi }, "?"))
+  if d.message == "`$wrote` is only borrowed here, so it can't be given away" and d.help.contains("`$wrote.clone()`") then
+    return .Some(("Clone $wrote here", span, "$wrote.clone()"))
+  if d.help.starts_with("it may be the one you get with `import ") then
+    let names = quoted(d.help)
+    if names.len() != 1 then return .None
+    let mod_ = parse(src).module
+    let start = mod_.name.span.hi
+    for it in mod_.items
+      if it.kind is .Section { name, .. } and name.span.lo < span.lo then start = name.span.hi
+    let at = line_end(src, start)
+    return .Some((names[0].clone(), Span { lo = at, hi = at }, "\n${names[0]}"))
+  .None
+
+def access_fix(k : Checked, file : u64, d : Diag) -> Option (str, Span, str) =
+  let mode = if d.help.starts_with("write `mut` before the parameter") then "mut"
+  else if d.help.starts_with("plain parameters are borrows: write `move ") then "move"
+  else return .None
+  let (target, span) = linked(k.drafts, file, d.span.lo)?
+  let src = k.drafts[file].made.src
+  if target != file or inside(span, d.span.lo) or not (binding_at(k.trees[file].module, src, span) is .Some((true, _))) then return .None
+  .Some(("Declare $mode ${piece(src, span)}", Span { lo = span.lo, hi = span.lo }, "$mode "))
+
+pub def fixes(s : Server, path : str, v : Value) -> str =
+  let src = s.open.get_cloned(path) ?? return "[]"
+  let ds = s.errors.get_cloned(path) ?? return "[]"
+  let lo = offset_from(src, number_at(v, "params.range.start.line"), number_at(v, "params.range.start.character"), s.bytes)
+  let hi = offset_from(src, number_at(v, "params.range.end.line"), number_at(v, "params.range.end.character"), s.bytes)
+  let out : Vec str = []
+  let uri = s.address(path)
+  let found = s.find(path)
+  for d in ds
+    if d.span.hi < lo or d.span.lo > hi or d.span.hi > src.len() then continue
+    for change in [fix(src, d), if found is .Some((c, file)) then access_fix(s.checked[c], file, d) else .None]
+      let .Some((title, span, replacement)) = change else continue
+      let edit = edits_for(uri, [text_edit(src, span, s.bytes, replacement)])
+      out.push("{\"title\":${std.json.encode(title)},\"kind\":\"quickfix\",\"edit\":$edit}")
+  array_json(out)

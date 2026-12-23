@@ -166,7 +166,7 @@ def BloodReader.item_end(p : BloodReader) -> u64 =
       if depth == 0 then return i
       depth -= 1
       closed = word == "}"
-    else if closed and depth == 0 and (word is ("pub" | "priv" | "struct" | "enum" | "test" | "const" | "impl" | "trait" | "service" | "layer" | "namespace" | "@") or word == "fn" and p.word(i + 1) != "(") then
+    else if closed and depth == 0 and (word == "namespace" or blood_declaration(word) and not (word == "fn" and p.word(i + 1) == "(")) then
       return i
   p.toks.len()
 

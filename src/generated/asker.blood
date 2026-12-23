@@ -163,7 +163,7 @@ priv fn show_sig(sig: str) -> str {
             }
         }
     }
-    ml_type([], sig.replace("struct ", "record ").replace("enum ", "data ").replace("fn ", "def ").replace("needs { ", "needs ").replace("fails { ", "fails ").replace(" }", ""))
+    ml_wording([], sig).replace("fn ", "def ").replace("needs { ", "needs ").replace("fails { ", "fails ").replace(" }", "")
 }
 
 priv fn shown_name(k: Checked, path: str) -> Option<str> needs { std.sys.Process } {

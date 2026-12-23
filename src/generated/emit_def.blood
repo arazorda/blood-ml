@@ -35,7 +35,7 @@ pub struct Helper {
 /// `fn ..` for `sig`, with `body` if it has one. `owner` names its helpers.
 pub fn Emitter.define(mut o: Emitter, a: Ast, sig: Signature, body: Option<ExprId>, helpers: Vec<Member>, around: Around, owner: str) {
     let mark = o.r#scope.len()
-    let hidden = if helpers.is_empty() { [] } else { o.plan_helpers(a, sig, body, helpers, owner) }
+    let hidden = if helpers.is_empty() { [] } else { o.plan_helpers(a, sig, body, helpers, around, owner) }
     o.put("fn ")
     o.signature(a, sig, around, sig.params.len())
     if body is .Some(b) {
@@ -60,7 +60,7 @@ pub fn Emitter.define(mut o: Emitter, a: Ast, sig: Signature, body: Option<ExprI
 
 /// Finds what each helper reads by writing it once and throwing the text away. Returns the names
 /// helpers may not see.
-priv fn Emitter.plan_helpers(mut o: Emitter, a: Ast, sig: Signature, body: Option<ExprId>, helpers: Vec<Member>, owner: str) -> Vec<Bound> {
+priv fn Emitter.plan_helpers(mut o: Emitter, a: Ast, sig: Signature, body: Option<ExprId>, helpers: Vec<Member>, around: Around, owner: str) -> Vec<Bound> {
     let kept = o.unbind_since(0)
     let hidden: Vec<Bound> = [ Bound { name: b.name.clone(), kind: .Hidden, at: b.at } for b in kept ]
     if ((body is .Some(b)) && (a.exprs[b.raw].kind is .Block { stmts })) {
@@ -83,6 +83,10 @@ priv fn Emitter.plan_helpers(mut o: Emitter, a: Ast, sig: Signature, body: Optio
         }
         o.names.defs.push("${o.home}.${full}")
         o.helpers.push(Helper { name: h.sig.name.text.clone(), full, at: h.sig.name.span, reads: [], changes: [], inputs: [ (p.name.text.clone(), p.access) for p in h.sig.params ], fails_: h.sig.fails_.len() > 0 })
+    }
+    o.outer_types = Map.new()
+    for p in sig.params {
+        if o.user_type(a, p.ty, around) is .Some(ty_owner) { o.outer_types.insert(p.name.text.clone(), ty_owner) }
     }
     let calls: Vec<Vec<str>> = []
     for k in 0..helpers.len() {
@@ -143,7 +147,23 @@ priv fn Emitter.plan_helpers(mut o: Emitter, a: Ast, sig: Signature, body: Optio
         }
     }
     o.r#scope = move kept
+    o.outer_types = Map.new()
     hidden
+}
+
+/// The qualified owner type for `ty` when it is a user type (not `std`, prelude, or scalar).
+priv fn Emitter.user_type(o: Emitter, a: Ast, id: TypeId, around: Around) -> Option<str> {
+    let ty = if (a.types[id.raw].kind is .View { elem }) { elem } else { id }
+    let .Path { name, .. } = a.types[ty.raw].kind else { return .None }
+    if name == "Self" {
+        if around.kind is .Impl(t) { return o.user_type(a, t, Around {}) }
+        return if around.trait_name.is_empty() { .None } else { .Some("${o.home}.${around.trait_name}") }
+    }
+    for s in SCALARS {
+        if s == name { return .None }
+    }
+    let full = o.full_path(name)
+    if full.starts_with("std.") { .None } else { .Some(full) }
 }
 
 /// Adds the names `pat` binds to `out`.
@@ -170,7 +190,13 @@ priv fn Emitter.write_helpers(mut o: Emitter, a: Ast, outer: Signature, helpers:
     let segs = std.mem.take(mut o.segs)
     let depth = o.depth
     o.depth = 0
-    o.self_ty = if around.kind is .Impl(t) { .Some(t) } else { .None }
+    o.self_as = {
+        if !around.trait_name.is_empty() {
+            let bound = escaped_path(around.trait_name)
+            if !around.vars.is_empty() { bound.push("<${std.text.join(around.vars, ", ")}>") };
+            .Generic { var_: o.fresh("_self_type"), bound }
+        } else if around.kind is .Impl(t) { .Concrete(t) } else { .NoSelf }
+    }
     let parent = Around { vars: around.vars.clone(), given_: outer.given_.clone(), linear_vars: outer.linear_vars.clone(), kind: .Helper }
     for v in outer.forall_ {
         parent.vars.push(v.clone())
@@ -180,11 +206,6 @@ priv fn Emitter.write_helpers(mut o: Emitter, a: Ast, outer: Signature, helpers:
     }
     for v in around.linear_vars {
         parent.linear_vars.push(v.clone())
-    }
-    if !around.trait_name.is_empty() {
-        o.self_var = o.fresh("_self_type")
-        o.self_bound = escaped_path(around.trait_name)
-        if !around.vars.is_empty() { o.self_bound.push("<${std.text.join(around.vars, ", ")}>") }
     }
     for k in 0..helpers.len() {
         let h = helpers[k]
@@ -213,9 +234,7 @@ priv fn Emitter.write_helpers(mut o: Emitter, a: Ast, outer: Signature, helpers:
         o.mark(lo, h.sig.name.span)
         o.put("\n")
     }
-    o.self_ty = .None
-    o.self_var = ""
-    o.self_bound = ""
+    o.self_as = .NoSelf
     o.depth = depth
     let base = o.side.len()
     o.side.push(o.text)
@@ -318,8 +337,8 @@ pub fn Emitter.generics(mut o: Emitter, a: Ast, vars: Vec<str>, given_: Vec<Give
     o.put("<")
     for i in 0..vars.len() {
         if i > 0 { o.put(", ") }
-        if vars[i] == "Self" && !o.self_var.is_empty() {
-            o.put("${o.self_var}: ?Discard + ${o.self_bound}")
+        if (vars[i] == "Self" && (o.self_as is .Generic { var_, bound })) {
+            o.put("${var_}: ?Discard + ${bound}")
             continue
         }
         o.put(vars[i])
@@ -457,9 +476,9 @@ pub fn Emitter.signature(mut o: Emitter, a: Ast, sig: Signature, around: Around,
     for v in around.vars {
         named.push(v.clone())
     }
-    if !o.self_var.is_empty() { named.push("Self") }
+    if (o.self_as is .Generic { .. }) { named.push("Self") }
     let found: Vec<str> = []
-    let self_ty = o.self_ty
+    let self_ty: Option<TypeId> = if o.self_as is .Concrete(t) { .Some(t) } else { .None }
     for p in sig.params {
         type_vars(a, p.ty, named, self_ty, mut found)
     }

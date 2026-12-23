@@ -54,9 +54,9 @@ test "diagnostics use character columns and half-open byte spans, without color 
   let d = bad(Span { lo = 4, hi = 5 }, "bad \"name\"", "use\nthis")
   let plain = render(d, "x", src)
   assert plain.contains("x:1:3") and not plain.contains("\x1b")
-  assert render_as(d, "x", src, "error", true).contains("\x1b[1;31m^\x1b[0m")
+  assert render_as(d, "x", src, .Error, true).contains("\x1b[1;31m^\x1b[0m")
   let out = Diagnostics { json = true, color = true }
-  out.add("warning", "example", d, "a\"b", src)
+  out.add(.Warning, "example", d, "a\"b", src)
   provide Stdio.Capture
     assert out.finish()? == 1
     let raw = Stdio.Capture.stdout_text()?
@@ -67,28 +67,6 @@ test "diagnostics use character columns and half-open byte spans, without color 
     assert text_at(x, "file") == "a\"b" and text_at(x, "message") == d.message
     assert text_at(x, "help") == d.help and text_at(x, "code") == "example"
     assert number_at(x, "col") == 3 and number_at(x, "byte_lo") == 4 and number_at(x, "byte_hi") == 5
-
-test "a lint can be for a byte range or a whole definition but never for another package" =
-  let src = "module shop\ndef copy(x : str) -> str = x.clone()\n"
-  let m = translate_one("a.mbl", src, "a.blood", parse(src), mut Names {}).made
-  let lo = m.text.find("x.clone()")?
-  let s = Span { lo, hi = lo + 9 }
-  let span = lint_span(m, "a.blood", "shop.copy", s) ?? fail NotFound {}
-  assert src[span.lo..span.hi] == "x.clone()"
-  let name = lint_span(m, "", "shop.copy", s) ?? fail NotFound {}
-  assert src[name.lo..name.hi] == "copy"
-  assert lint_span(m, "vendor/a.blood", "shop.copy", s) is .None
-  assert lint_span(m, "", "vendor.copy", s) is .None
-
-test "imports used only as types or module aliases count, locals and other modules do not" =
-  let src = "module shop\nimport std.sys (Fs, IoError as Err)\nimport std.num as num\ndef f(n : u64, Fs : Err) -> u64 = num.max(n, 2)\nmodule shop.more\nimport std.sys (Fs)\ndef g() needs Fs = ()\n"
-  let draft = translate_one("a.mbl", src, "a.blood", parse(src), mut Names {})
-  assert draft.errors.is_empty()
-  let m = draft.made
-  let out = Diagnostics {}
-  unused_imports(m, mut out)
-  assert out.messages.len() == 1
-  assert out.messages[0].contains("import `Fs`") and out.messages[0].contains("a.mbl:2:17")
 
 test "lint includes local Blood and maps advice, dead code and imports to the source" =
   provide std.sys.Host

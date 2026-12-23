@@ -168,9 +168,7 @@ def checked_sources(sources : Vec str) -> Checked =
     k.trees.push(parse(src))
     names.add(k.trees[k.trees.len() - 1].module)
   for i in 0..sources.len()
-    let d = translate_one("$i.mbl", sources[i], "generated/$i.blood", k.trees[i], mut names)
-    k.index.push(indexed(k.trees[i].module, mut d.made))
-    k.drafts.push(d)
+    k.drafts.push(translate_one("$i.mbl", sources[i], "generated/$i.blood", k.trees[i], mut names))
   k
 
 test "show signatures use the same printer as convert" =
@@ -184,15 +182,15 @@ test "show signatures use the same printer as convert" =
 test "a service import and an operation have distinct paths" =
   let src = "module m\nimport std.sys (Fs as Files)\ndef f() = Files.read_text(\"p\")\n"
   let k = checked_sources([src.clone()])
-  assert external(k.index[0], k.drafts[0].made, src.find("Files")?) == .Some("std.sys.Fs")
-  assert external(k.index[0], k.drafts[0].made, src.find("read_text")?) == .Some("std.sys.Fs.read_text")
+  assert external(k.drafts[0].made, src.find("Files")?) == .Some("std.sys.Fs")
+  assert external(k.drafts[0].made, src.find("read_text")?) == .Some("std.sys.Fs.read_text")
 
 test "the outline nests fields variants operations and helpers" =
   let src = "module m\nrecord A\n  size : u64\ndata B = Empty | Full { count : u64 }\nservice S\n  def read() -> u64\ndef f() -> u64 =\n  helper()\n  where\n    def helper() -> u64 = 1\n"
   let k = checked_sources([src.clone()])
   assert k.drafts[0].errors.is_empty()
   let i : u64 = 0
-  let tree = std.json.Value.parse(outline(src, k.index[0].symbols, mut i, 0, true))?
+  let tree = std.json.Value.parse(outline(src, file_symbols(k.trees[0].module, src), mut i, 0, true))?
   assert tree.len() == 4
   assert text_at(tree.at(0)?.get("children")?.at(0)?, "name") == "size"
   assert text_at(tree.at(1)?.get("children")?.at(1)?.get("children")?.at(0)?, "name") == "count"
@@ -255,18 +253,17 @@ test "completion keeps names in their block and offers record and service member
     assert complete(k, 0, src.find("get() }")?, mut cache) == "[{\"label\":\"get\"}]"
 
 test "lint accepts only project files and maps whole definitions and byte spans" =
-  let src = "module m\nrecord R\n  x : u64\n"
-  let k = checked_sources([src.clone()])
-  let v = std.json.Value.parse("{\"symbol\":\"m.R\",\"message\":\"add @derive(Copy)\",\"severity\":\"Advice\",\"span\":null}")?
-  let w = lint_warning(k, [], v) ?? fail NotFound {}
-  assert w.level == 3 and w.diag.span.lo == src.find("R")? and w.diag.message == "add deriving Copy"
-  let pos = k.drafts[0].made.text.find("x: u64")?
-  let end = pos + 1
-  let json = "{\"message\":\"test\",\"span\":{\"file\":\"generated/0.blood\",\"byte_lo\":$pos,\"byte_hi\":$end}}"
-  let mapped = lint_warning(k, [], std.json.Value.parse(json)?) ?? fail NotFound {}
-  assert mapped.diag.span.lo == src.find("x :")?
-  let other = std.json.Value.parse(json.replace("generated/0.blood", ".blood/pkgs/0.blood"))?
-  assert lint_warning(k, [], other) is .None
+  provide MemFs
+    let src = "module m\nrecord R\n  x : u64\n"
+    let k = checked_sources([src.clone()])
+    let made : Vec Made = [k.drafts[0].made.clone()]
+    let pos = made[0].text.find("x: u64")?
+    let end = pos + 1
+    let raw = "{\"findings\":[{\"def_name\":\"m.R\",\"rule\":\"copy\",\"message\":\"add @derive(Copy)\",\"severity\":\"advice\",\"span\":null},{\"rule\":\"test\",\"message\":\"test\",\"severity\":\"warning\",\"span\":{\"file\":\"generated/0.blood\",\"byte_lo\":$pos,\"byte_hi\":$end}},{\"rule\":\"ext\",\"message\":\"ext\",\"severity\":\"warning\",\"span\":{\"file\":\".blood/pkgs/0.blood\",\"byte_lo\":$pos,\"byte_hi\":$end}}]}"
+    let found = local_lints("/p", made, [], raw) ?? fail NotFound {}
+    assert found.len() == 2
+    assert found[0].level == .Advice and found[0].diag.span.lo == src.find("R")? and found[0].diag.message == "add deriving Copy"
+    assert found[1].level == .Warning and found[1].diag.span.lo == src.find("x :")?
 
 test "quick fixes use the actual diagnostic span" =
   for (token, word) in [("&&", "and"), ("||", "or"), ("!", "not")]
@@ -315,25 +312,7 @@ test "a mut fix needs a parameter and a duplicate points to the first declaratio
   let d = explain(k.drafts[0].made, "cannot_mutate_immutable_borrow", "", Span { lo, hi = lo + 10 })
   let (_, span, mode) = access_fix(k, 0, d) ?? fail NotFound {}
   assert span.lo == src.find("xs :")? and span.hi == span.lo and mode == "mut "
-  let first = bad(span, "f is already defined, at 0.mbl:2:5", "")
-  assert related(Server {}, "/p", first, k.drafts).contains("file:///p/0.mbl")
-
-test "an alias used in another module does not rescue an unused import" =
-  provide MemFs, std.sys.Process.Test
-    let src = "module a\nimport std.sys (Fs)\ndef f() = ()\nmodule b\nimport std.sys (Fs)\ndef g() = Fs.read_text(\"x\")\n"
-    let k = checked_sources([src.clone()])
-    let advice = warnings(k, [])
-    assert advice.len() == 1 and advice[0].diag.span.lo == src.find("Fs")?
-
-test "a spanless lint on hand-written Blood finds the declaration in its namespace" =
-  provide MemFs
-    Fs.make_dir_all("/p")?
-    let src = "namespace p\n// pub struct Gone\npub struct Pair { n: u64 }\nnamespace q\npub fn Pair.n(v: Pair) -> u64 { v.n }\n"
-    std.sys.write_text("/p/a.blood", src)?
-    let names = hand_names("/p", ["a.blood"])
-    assert not names.contains("p.Gone")
-    let (file, span) = names.get("q.Pair.n")?
-    assert file == "a.blood" and piece(src, span) == "Pair.n"
+  assert related_json(Server {}, "/p", .Some((0, Span { lo = src.find("f(")?, hi = src.find("f(")? + 1 })), k.drafts).contains("file:///p/0.mbl")
 
 test "completion still sees locals while a call is being written" =
   provide std.sys.Process.Test

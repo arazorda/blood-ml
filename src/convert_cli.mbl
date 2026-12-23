@@ -1,64 +1,71 @@
---- Converting files, packages and pasted Blood.
+--- Converting files, packages, explicit batch paths, and pasted Blood.
 module blood_ml
 
 import std.sys (Fs, Stdio, IoError)
 
-def usage_convert() -> u8
-  needs Stdio
-  fails IoError =
-  Stdio.write_err_bytes("usage: blood-ml convert --stdin | [--replace] (FILES | --package [DIR])\n")?
-  2
+data ConvertMode = Stdin | Package str | Files (Vec str)
+data BatchScope = Outside | Batches | Paths deriving Copy, Eq
 
-def manifest(path : str) -> bool = (std.path.file_name(path) ?? "") is ("package.blood" | "workspace.blood")
+def parse_convert(args : Vec str) -> Option (ConvertMode, bool) =
+  let stdin = args.contains("--stdin")
+  let pkg = args.contains("--package")
+  let replace = args.contains("--replace")
+  let files = [a.clone() for a in args if not a is ("--stdin" | "--package" | "--replace")]
+  if files.any(\f -> f.starts_with("-")) then return .None
+  if stdin then return if args.len() == 1 then .Some((.Stdin, false)) else .None
+  if pkg then return if files.len() <= 1 then .Some((.Package(if files.is_empty() then "." else files[0].clone()), replace)) else .None
+  if files.is_empty() or files.any(\f -> not f.ends_with(".blood")) then return .None
+  .Some((.Files(files), replace))
 
 pub def convert_cli(args : Vec str) -> u8
   needs Fs, Stdio
   fails IoError, Malformed, Occupied =
-  if args.contains("--stdin") then
-    if args.len() != 1 then return usage_convert()?
-    let src = stdin_source()?
-    case pasted(src) of
-      .Ok(out) ->
-        Stdio.write_out(out)?
-        return 0
-      .Err(errors) ->
-        for e in errors
-          Stdio.write_err_bytes(render(e, "<stdin>", src))?
-        return 1
-  let replace = args.contains("--replace")
-  let files = [a.clone() for a in args if not a is ("--replace" | "--package")]
-  if files.any(\f -> f.starts_with("-")) then return usage_convert()?
+  if args.any(\a -> is_manifest(a)) then
+    Stdio.write_err_bytes("blood-ml: use `convert --package DIR` with the package's folder instead of its manifest\n")?
+    return 2
+  let .Some((mode, replace)) = parse_convert(args) else
+    Stdio.write_err_bytes("usage: blood-ml convert --stdin | [--replace] (FILES | --package [DIR])\n")?
+    return 2
+  let files : Vec str = []
   let package : Option (Project, u64) = .None
   let (root, names) = ("", Names {})
-  if args.contains("--package") then
-    if files.len() > 1 then return usage_convert()?
-    let dir = if files.is_empty() then "." else files[0].clone()
-    if not files.is_empty() and not Fs.exists("$dir/package.blood")? then
-      Stdio.write_err_bytes("blood-ml: no package.blood in $dir\n")?
-      return 2
-    let p =
-      find_project(dir)? ??
-        Stdio.write_err_bytes("blood-ml: no package.blood here or above $dir\n")?
+  case move mode of
+    .Stdin ->
+      let src = stdin_source()?
+      return case pasted(src) of
+        .Ok(out) ->
+          Stdio.write_out(out)?
+          0
+        .Err(errors) ->
+          for e in errors
+            Stdio.write_err_bytes(render(e, "<stdin>", src))?
+          1
+    .Package dir ->
+      if dir != "." and not Fs.exists("$dir/package.blood")? then
+        Stdio.write_err_bytes("blood-ml: no package.blood in $dir\n")?
         return 2
-    stays_home(p)?
-    let at = p.packages.find_index(\rel -> std.path.join(p.root, rel) == p.home) ??
-      Stdio.write_err_bytes("blood-ml: name a package in this workspace with --package DIR\n")?
-      return 2
-    let src = p.srcs[at]
-    if is_unread(joined(src, "file.blood")) then
-      Stdio.write_err_bytes("blood-ml: $src is a generated or hidden folder, so it was left alone\n")?
-      return 1
-    files = ["${p.root}/$f" for f in written_by_hand(p, src)? if not manifest(f)]
-    names = package_names(p)?
-    package = .Some((p, at))
-  else if files.is_empty() or files.any(\f -> not f.ends_with(".blood") or manifest(f)) then return usage_convert()?
+      let p =
+        find_project(dir)? ??
+          Stdio.write_err_bytes("blood-ml: no package.blood here or above $dir\n")?
+          return 2
+      stays_home(p)?
+      let at = p.packages.find_index(\rel -> std.path.join(p.root, rel) == p.home) ??
+        Stdio.write_err_bytes("blood-ml: name a package in this workspace with --package DIR\n")?
+        return 2
+      if is_unread(joined(p.srcs[at], "file.blood")) then
+        Stdio.write_err_bytes("blood-ml: ${p.srcs[at]} is a generated or hidden folder, so it was left alone\n")?
+        return 1
+      files = ["${p.root}/$f" for f in written_by_hand(p, p.srcs[at])?]
+      names = package_names(p)?
+      package = .Some((p, at))
+    .Files list -> files = move list
 
   -- Read every input before writing anything, so names stay the same throughout.
   let made : Vec (str, str) = []
   let failed = false
   let seen : Set str = Set.new()
   for path in files
-    let to = ml_path(path)
+    let to = "${path[0..path.len() - 6]}.mbl"
     if Fs.exists(to)? then
       failed = true
       Stdio.write_err_bytes("blood-ml: $to is already there, so $path was left alone\n")?
@@ -95,11 +102,15 @@ pub def convert_cli(args : Vec str) -> u8
 
   let edit : Option (str, str) = .None
   if replace and package is .Some((p, at)) and not made.is_empty() then
-    let moved = [path[p.root.len() + 1..path.len()].clone() for (path, _) in made]
-    let left = [path[p.root.len() + 1..path.len()].clone() for path in files if not made.any(\m -> m.0 == path)]
-    edit = batch_edit(p, p.srcs[at], moved, left)?
+    let mpath = "${p.home}/package.blood"
+    let text = Fs.read_text(mpath)?
+    if text.contains("batches") then
+      let moved = [path[p.root.len() + 1..path.len()].clone() for (path, _) in made]
+      let left = [path[p.root.len() + 1..path.len()].clone() for path in files if not made.any(\m -> m.0 == path)]
+      let changed = follow_batches(text, p.srcs[at], moved, left)?
+      if changed != text then edit = .Some((mpath, changed))
   for (path, out) in made
-    let to = ml_path(path)
+    let to = "${path[0..path.len() - 6]}.mbl"
     let fd = Fs.open(to, .CreateNew)?
     let wrote = try Fs.write_all(fd, out)
     Fs.close(move fd)?
@@ -112,8 +123,6 @@ pub def convert_cli(args : Vec str) -> u8
   else if not made.is_empty() then
     Stdio.write_err_bytes("Delete the .blood files to use these: a package can't define a name twice.\n")?
   if failed then 1 else 0
-
-def ml_path(path : str) -> str = "${path[0..path.len() - 6]}.mbl"
 
 --- Only stdin accepts fragments. Put them through both comparisons in a fresh module,
 --- and remove just the lines we supplied. Diagnostics count from the first pasted byte.
@@ -158,3 +167,66 @@ def unindent(body : str) -> str =
     out.push("${body[at..end]}\n")
     at = end + 1
   out
+
+--- Only strings in a batch's include and exclude lists are paths. Splice at their
+--- token spans to leave everything else, including comments, byte for byte.
+pub def follow_batches(text, src : str, moved, left : Vec str) -> str
+  fails Occupied =
+  let tokens = case try lex_blood(text) of
+    .Ok(b)  -> b.tokens
+    .Err(_) -> fail Occupied { message = "can't read package.blood to update its batches, so nothing was changed" }
+  let prefix = joined(src, "")
+  let out = ""
+  let (from, depth) : (u64, u64) = (0, 0)
+  let part = BatchScope.Outside
+  for i in 0..tokens.len()
+    let t = tokens[i]
+    let s = t.text(text)
+    if opens(s) then depth += 1
+    if closes(s) and depth > 0 then depth -= 1
+    if depth < 2 then part = .Outside
+    else if depth < 4 and part == .Paths then part = .Batches
+    if s == "[" and i >= 2 and tokens[i - 1].text(text) == ":" then
+      let field = tokens[i - 2].text(text)
+      if depth == 2 and field == "batches" then part = .Batches
+      if part == .Batches and depth == 4 and field is ("include" | "exclude") then part = .Paths
+    if part != .Paths or depth != 4 or t.kind != .Text then continue
+    let spec = s[1..s.len() - 1].clone()
+    let update = false
+    for f in moved
+      let to = joined(src, "generated/${f[prefix.len()..f.len()]}")
+      let was = matches_batch(spec, f)
+      if was == matches_batch(spec, to) then continue
+      if not was or not spec.starts_with(prefix) then
+        fail Occupied { message = "moving $f would change which files `$spec` selects in package.blood; list those files explicitly first" }
+      update = true
+    if not update then continue
+    let next = joined(src, "generated/${spec[prefix.len()..spec.len()]}")
+    out.push(text[from..t.span.lo])
+    if left.any(\f -> matches_batch(spec, f)) then out.push("$s, ")
+    out.push("\"${next}\"")
+    from = t.span.hi
+  out.push(text[from..text.len()])
+  out
+
+--- Blood's literal paths also name directories. Its only wildcard is `*`, which crosses slashes.
+def matches_batch(pattern, path : str) -> bool =
+  if not pattern.contains("*") then
+    return pattern == path or path.starts_with(if pattern.ends_with("/") then pattern else "$pattern/")
+  let (i, j, matched) : (u64, u64, u64) = (0, 0, 0)
+  let star : Option u64 = .None
+  while j < path.len()
+    if i < pattern.len() and pattern.byte(i) == '*' then
+      i += 1
+      star = .Some(i)
+      matched = j
+    else if i < pattern.len() and pattern.byte(i) == path.byte(j) then
+      i += 1
+      j += 1
+    else
+      i = star ?? return false
+      matched += 1
+      j = matched
+  while i < pattern.len() and pattern.byte(i) == '*'
+    i += 1
+  i == pattern.len()

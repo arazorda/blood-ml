@@ -46,11 +46,7 @@ def oops(lo, hi : u64, message, help : str) -> Diag =
   Diag { span = Span { lo, hi }, message = message.clone(), help = help.clone() }
 
 --- The offset just past the string literal opening at `at`, reading through `${ .. }` holes.
-pub def text_end(src : str, at, end : u64, multiline : bool) -> u64
-  fails Diag =
-  nested_text_end(src, at, end, multiline, 0)?
-
-def nested_text_end(src : str, at, end : u64, multiline : bool, nesting : u64) -> u64
+pub def text_end(src : str, at, end : u64, multiline : bool, nesting : u64 = 0) -> u64
   fails Diag =
   let i = at + 1
   while i < end
@@ -59,18 +55,14 @@ def nested_text_end(src : str, at, end : u64, multiline : bool, nesting : u64) -
     else if b == '"' then return i + 1
     else if not multiline and b == '\n' then break
     else if b == '$' and i + 1 < end and src.byte(i + 1) == '$' then i += 2
-    else if b == '$' and i + 1 < end and src.byte(i + 1) == '{' then i = nested_hole_end(src, i + 2, end, nesting + 1)? + 1
+    else if b == '$' and i + 1 < end and src.byte(i + 1) == '{' then i = hole_end(src, i + 2, end, nesting + 1)? + 1
     else i += 1
   fail oops(at, at + 1, "this string never ends",
     if multiline then "" else "add a closing `\"`; a line break inside a string is written `\\n`")
 
 --- The offset just past the `"""` that closes the one opening at `at`. It starts its line, and how far in
 --- it stands is what every line of the text loses.
-pub def block_text_end(src : str, at, end : u64) -> u64
-  fails Diag =
-  nested_block_text_end(src, at, end, 0)?
-
-def nested_block_text_end(src : str, at, end : u64, nesting : u64) -> u64
+pub def block_text_end(src : str, at, end : u64, nesting : u64 = 0) -> u64
   fails Diag =
   let i = at + 3
   if line_end(src, i) >= end or not src[i..line_end(src, i)].trim().is_empty() then
@@ -80,7 +72,7 @@ def nested_block_text_end(src : str, at, end : u64, nesting : u64) -> u64
     let b = src.byte(i)
     if b == '\\' and i + 1 < end then i += 2
     else if b == '$' and i + 1 < end and src.byte(i + 1) == '$' then i += 2
-    else if b == '$' and i + 1 < end and src.byte(i + 1) == '{' then i = nested_hole_end(src, i + 2, end, nesting + 1)? + 1
+    else if b == '$' and i + 1 < end and src.byte(i + 1) == '{' then i = hole_end(src, i + 2, end, nesting + 1)? + 1
     else if b == '"' and spells(src, i, end, "\"\"\"") then
       if src[line_start(src, i)..i].trim().is_empty() then return i + 3
       fail oops(i, i + 3, "this `\"\"\"` has text before it", "put it on a line of its own")
@@ -108,11 +100,7 @@ pub def prefixed_text_end(src : str, at, end : u64) -> u64
   fail oops(at, at + 2, "this string never ends", "add a closing `\"`")
 
 --- The offset of the `}` closing a `${` hole whose expression starts at `at`.
-pub def hole_end(src : str, at, end : u64) -> u64
-  fails Diag =
-  nested_hole_end(src, at, end, 0)?
-
-def nested_hole_end(src : str, at, end : u64, nesting : u64) -> u64
+pub def hole_end(src : str, at, end : u64, nesting : u64 = 0) -> u64
   fails Diag =
   if nesting > DEEPEST then fail oops(at - 2, at, "this is nested too deeply", "name part of the string with `let`")
   let i = at
@@ -124,7 +112,7 @@ def nested_hole_end(src : str, at, end : u64, nesting : u64) -> u64
       i = raw
       continue
     if b == '"' then
-      i = if spells(src, i, end, "\"\"\"") then nested_block_text_end(src, i, end, nesting)? else nested_text_end(src, i, end, false, nesting)?
+      i = if spells(src, i, end, "\"\"\"") then block_text_end(src, i, end, nesting)? else text_end(src, i, end, false, nesting)?
       continue
     if b == '\'' then
       -- A brace or quote in a character, such as `'}'`, closes nothing.

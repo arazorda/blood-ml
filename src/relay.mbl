@@ -3,13 +3,15 @@ module blood_ml
 
 import std.sys (Stdio, IoError)
 
+--- Whether the current line streams straight through, is matching a crash/dbg prefix, or is held whole.
+pub data RelayState = Pass | Check | Hold deriving Copy, Eq
+
 --- Tests can put a location anywhere in a line. A running program can be prompting
 --- without a newline, so only hold a possible trap, assertion failure or dbg() there.
 pub record Relay
-  pub lines   : bool = false
-  pub held    : Vec u8 = []
-  pub waiting : bool = true
-  matched     : bool = false
+  pub lines : bool = false
+  pub held  : Vec u8 = []
+  state     : RelayState = .Check
 
 def starts_like(bytes : Vec u8, prefix : str) -> bool =
   if bytes.len() > prefix.len() then return false
@@ -17,37 +19,37 @@ def starts_like(bytes : Vec u8, prefix : str) -> bool =
     if bytes[i] != prefix.byte(i) then return false
   true
 
-def Relay.possible(mut r : Relay, made : Vec Made) -> bool =
-  if r.lines or r.matched then return true
+def Relay.step(mut r : Relay, made : Vec Made) -> bool =
+  if r.lines or r.state == .Hold then return true
   for prefix in ["blood trap: ", "blood failure: "]
     if starts_like(r.held, prefix) then
-      r.matched = r.held.len() == prefix.len()
+      if r.held.len() == prefix.len() then r.state = .Hold
       return true
   for m in made
     if starts_like(r.held, m.to_) then
-      r.matched = r.held.len() == m.to_.len()
+      if r.held.len() == m.to_.len() then r.state = .Hold
       return true
   false
 
 pub def Relay.feed(mut r : Relay, bytes : [u8], root : str, made : Vec Made) -> Vec u8 =
   let out : Vec u8 = []
   for b in bytes
-    if not r.waiting then
+    if r.state == .Pass then
       out.push(b)
-      r.waiting = b == '\n'
+      if b == '\n' then r.state = if r.lines then .Hold else .Check
       continue
     r.held.push(b)
     -- Bound the space taken by a single line, even for binary output.
-    if b != '\n' and r.held.len() < 65536 and r.possible(made) then continue
-    r.waiting = b == '\n'
+    if b != '\n' and r.held.len() < 65536 and r.step(made) then continue
     for x in r.finish(root, made)
       out.push(x)
+    r.state = if b != '\n' then .Pass else if r.lines then .Hold else .Check
   out
 
 pub def Relay.finish(mut r : Relay, root : str, made : Vec Made) -> Vec u8 =
   let held = std.mem.take(mut r.held)
-  if not r.lines and not r.matched then return held
-  r.matched = false
+  if not r.lines and r.state != .Hold then return held
+  r.state = if r.lines then .Hold else .Check
   let line = std.text.from_utf8_slice(held) ?? return held
   if not line.contains(".blood:") then return held
   std.bytes.of_str(rewrite_places(line, root, made))
@@ -77,10 +79,10 @@ pub def run_program(p : Project, made : Vec Made, args : Vec str) -> std.sys.Exi
   let (out_open, err_open) = (not program, true)
   while out_open or err_open
     let idle = true
+    let wait : u64 = if program then 200_000_000 else 40_000_000
     for err in [true, false]
       if err and not err_open or not err and not out_open then continue
       some.clear()
-      let wait : u64 = if program then 200_000_000 else 40_000_000
       let got : Result u64 IoError =
         if err then try c.read_stderr_within(mut some, wait)
         else try c.read_stdout_within(mut some, wait)

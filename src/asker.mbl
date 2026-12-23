@@ -160,7 +160,7 @@ def show_sig(sig : str) -> str =
         let text = o.text[line_end(o.text, 0)..o.text.len()].trim()
         if fn_ then return before_body(text)
         return text
-  ml_type([], sig.replace("struct ", "record ").replace("enum ", "data ").replace("fn ", "def ").replace("needs { ", "needs ").replace("fails { ", "fails ").replace(" }", ""))
+  ml_wording([], sig).replace("fn ", "def ").replace("needs { ", "needs ").replace("fails { ", "fails ").replace(" }", "")
 
 def shown_name(k : Checked, path : str) -> Option str
   needs Process =

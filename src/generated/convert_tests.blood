@@ -609,7 +609,7 @@ test "names of the package count wherever they are written" {
     let names = Names {}
     add_blood_names("namespace m\n\n  const r#t: u64 = 8\n@inline\npub fn S.a.get<T>(mut s: S) { let x = { const_ } }\nservice Fs { fn no() }\n", mut names)
     assert names.defs == ["m.t", "m.S.a.get", "m.Fs"]
-    assert names.changing == ["get"]
+    assert names.changing == ["m.S.a.get"]
     let out = convert("namespace m\n\nfn f<T: Zero>(x: T) -> T { T.zero() }\n", names)
     assert (out is .Ok(s)) && s.contains("a.zero()")
 }

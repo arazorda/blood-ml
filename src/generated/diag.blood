@@ -16,6 +16,40 @@ pub struct Diag {
     pub help: str = ""
 }
 
+@derive(Copy, Eq)
+pub enum Severity {
+    Error
+    Warning
+    Advice
+    Note
+}
+
+pub fn Severity.name(s: Severity) -> str {
+    match s {
+        .Error => "error",
+        .Warning => "warning",
+        .Advice => "advice",
+        .Note => "note",
+    }
+}
+
+pub fn Severity.ink(s: Severity) -> str {
+    match s {
+        .Error => "1;31",
+        .Warning => "1;33",
+        _ => "1;36",
+    }
+}
+
+pub fn Severity.lsp(s: Severity) -> u64 {
+    match s {
+        .Error => 1,
+        .Warning => 2,
+        .Advice => 3,
+        .Note => 4,
+    }
+}
+
 /// A 1-based line and column; the column counts characters, not bytes.
 @derive(Copy, Eq)
 pub struct Place {
@@ -80,20 +114,15 @@ pub fn offset_of(src: str, line: u64, col: u64) -> u64 {
 
 /// `d` as a terminal message: what, where, the source line with the span underlined, and the fix.
 pub fn render(d: Diag, path: str, src: str) -> str {
-    render_as(d, path, src, "error", false)
+    render_as(d, path, src, .Error, false)
 }
 
 priv fn painted(text: str, ink: str, color: bool) -> str {
     if color { "\x1b[${ink}m${text}\x1b[0m" } else { text.clone() }
 }
 
-pub fn render_as(d: Diag, path: str, src: str, level: str, color: bool) -> str {
-    let ink = match level {
-        "error" => "1;31",
-        "warning" => "1;33",
-        _ => "1;36",
-    }
-    let label = painted("${level}:", ink, color)
+pub fn render_as(d: Diag, path: str, src: str, level: Severity, color: bool) -> str {
+    let ink = level.ink()
     let at = place_of(src, d.span.lo)
     let lo = line_start(src, d.span.lo)
     let end = line_end(src, d.span.lo)
@@ -102,7 +131,7 @@ pub fn render_as(d: Diag, path: str, src: str, level: str, color: bool) -> str {
     let stop = if d.span.hi < end { d.span.hi } else { end }
     let width = if stop > d.span.lo { count_chars(src, d.span.lo, stop) } else { 1 }
     let out = {
-        "${label} ${d.message}\n${pad} --> ${path}:${at.line}:${at.col}\n${pad} |\n${gutter} | ${src[lo..end]}\n${pad} | "
+        "${painted("${level.name()}:", ink, color)} ${d.message}\n${pad} --> ${path}:${at.line}:${at.col}\n${pad} |\n${gutter} | ${src[lo..end]}\n${pad} | "
     }
     out.push(repeat(" ", at.col - 1))
     out.push(painted(repeat("^", width), ink, color))
@@ -117,4 +146,43 @@ pub fn repeat(s: str, n: u64) -> str {
         out.push(s)
     }
     out
+}
+
+/// One report for the terminal or a single JSON document on stdout.
+pub struct Diagnostics {
+    pub json: bool = false
+    pub color: bool = false
+    pub messages: Vec<str> = []
+    pub failed: bool = false
+}
+
+pub fn Diagnostics.add(mut out: Diagnostics, level: Severity, code: str, d: Diag, path: str, src: str) {
+    if level is .Error | .Warning { out.failed = true }
+    if out.json {
+        let p = place_of(src, d.span.lo)
+        out.messages.push("{\"severity\":${std.json.encode(level.name())},\"code\":${std.json.encode(code)},\"file\":${std.json.encode(path)},\"line\":${p.line},\"col\":${p.col},\"byte_lo\":${d.span.lo},\"byte_hi\":${d.span.hi},\"message\":${std.json.encode(d.message)},\"help\":${std.json.encode(d.help)}}")
+    } else { out.messages.push(render_as(d, path, src, level, out.color)) }
+}
+
+pub fn Diagnostics.problem(mut out: Diagnostics, message: str) {
+    out.failed = true
+    if out.json { out.messages.push("{\"severity\":\"error\",\"message\":${std.json.encode(message)}}") } else { out.messages.push(message.clone()) }
+}
+
+pub fn Diagnostics.show(mut out: Diagnostics, made: Vec<Made>, errors: Vec<Placed>) {
+    for x in errors {
+        out.add(.Error, x.code, x.diag, made[x.file].from_, made[x.file].src)
+        if x.first is .Some((i, span)) {
+            out.add(.Note, x.code, Diag { span, message: "first declared here" }, made[i].from_, made[i].src)
+        }
+    }
+}
+
+pub fn Diagnostics.finish(out: Diagnostics) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if out.json {
+        std.sys.Stdio.write_out("{\"ok\":${!out.failed},\"diagnostics\":[${std.text.join(out.messages, ",")}]}\n")?
+    } else if !out.messages.is_empty() {
+        std.sys.Stdio.write_err_bytes(std.text.join(out.messages, "\n")) ?? ()
+    }
+    if out.failed { 1 } else { 0 }
 }

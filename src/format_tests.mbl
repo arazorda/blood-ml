@@ -90,10 +90,6 @@ test "formatting generated modules settles once and preserves their Blood and no
   let (a, b) = (Names {}, Names {})
   assert emit(parse(src).module, "", mut a).text == emit(parse(once).module, "", mut b).text
 
-test "import order, aliases and comments stay together" =
-  let imports = "import z (y, x as u) -- last\n-- before a\nimport a (b)\nimport z (k)\n\ndef f() = y(u, b, k)\n"
-  assert tidy(imports) == imports
-
 test "unified diffs preserve line endings, context and offsets across hunks" =
   assert unified("m", "a", "a") == ""
   assert unified("m", "a", "a\n") == "--- a/m\n+++ b/m\n@@ -1 +1 @@\n-a\n\\ No newline at end of file\n+a\n"

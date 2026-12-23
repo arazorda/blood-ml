@@ -189,7 +189,7 @@ priv fn BloodReader.item_end(p: BloodReader) -> u64 {
             if depth == 0 { return i }
             depth -= 1
             closed = word == "}"
-        } else if closed && depth == 0 && ((word is "pub" | "priv" | "struct" | "enum" | "test" | "const" | "impl" | "trait" | "service" | "layer" | "namespace" | "@") || word == "fn" && p.word(i + 1) != "(") {
+        } else if closed && depth == 0 && (word == "namespace" || blood_declaration(word) && !(word == "fn" && p.word(i + 1) == "(")) {
             return i
         }
     }

@@ -1,5 +1,8 @@
---- Source spans, and errors that point at them.
+--- Source spans, diagnostics, and terminal/JSON rendering.
 module blood_ml
+
+import std.json (encode)
+import std.sys (IoError, Stdio)
 
 --- Half-open byte offsets into one source file.
 pub record Span
@@ -13,6 +16,25 @@ pub record Diag
   pub message : str
   pub help    : str = ""
   deriving Eq
+
+pub data Severity = Error | Warning | Advice | Note deriving Copy, Eq
+
+pub def Severity.name(s : Severity) -> str = case s of
+  .Error   -> "error"
+  .Warning -> "warning"
+  .Advice  -> "advice"
+  .Note    -> "note"
+
+pub def Severity.ink(s : Severity) -> str = case s of
+  .Error   -> "1;31"
+  .Warning -> "1;33"
+  _        -> "1;36"
+
+pub def Severity.lsp(s : Severity) -> u64 = case s of
+  .Error   -> 1
+  .Warning -> 2
+  .Advice  -> 3
+  .Note    -> 4
 
 --- A 1-based line and column; the column counts characters, not bytes.
 pub record Place
@@ -64,18 +86,13 @@ pub def offset_of(src : str, line, col : u64) -> u64 =
   at
 
 --- `d` as a terminal message: what, where, the source line with the span underlined, and the fix.
-pub def render(d : Diag, path, src : str) -> str =
-  render_as(d, path, src, "error", false)
+pub def render(d : Diag, path, src : str) -> str = render_as(d, path, src, .Error, false)
 
 def painted(text, ink : str, color : bool) -> str =
   if color then "\x1b[${ink}m$text\x1b[0m" else text.clone()
 
-pub def render_as(d : Diag, path, src, level : str, color : bool) -> str =
-  let ink = case level of
-    "error"   -> "1;31"
-    "warning" -> "1;33"
-    _         -> "1;36"
-  let label = painted("$level:", ink, color)
+pub def render_as(d : Diag, path, src : str, level : Severity, color : bool) -> str =
+  let ink = level.ink()
   let at = place_of(src, d.span.lo)
   let lo = line_start(src, d.span.lo)
   let end = line_end(src, d.span.lo)
@@ -84,7 +101,7 @@ pub def render_as(d : Diag, path, src, level : str, color : bool) -> str =
   let stop = if d.span.hi < end then d.span.hi else end
   let width = if stop > d.span.lo then count_chars(src, d.span.lo, stop) else 1
   let out =
-    "$label ${d.message}\n$pad --> $path:${at.line}:${at.col}\n$pad |\n$gutter | ${src[lo..end]}\n$pad | "
+    "${painted("${level.name()}:", ink, color)} ${d.message}\n$pad --> $path:${at.line}:${at.col}\n$pad |\n$gutter | ${src[lo..end]}\n$pad | "
   out.push(repeat(" ", at.col - 1))
   out.push(painted(repeat("^", width), ink, color))
   out.push("\n")
@@ -96,3 +113,37 @@ pub def repeat(s : str, n : u64) -> str =
   for _ in 0..n
     out.push(s)
   out
+
+--- One report for the terminal or a single JSON document on stdout.
+pub record Diagnostics
+  pub json     : bool = false
+  pub color    : bool = false
+  pub messages : Vec str = []
+  pub failed   : bool = false
+
+pub def Diagnostics.add(mut out : Diagnostics, level : Severity, code : str, d : Diag, path, src : str) =
+  if level is (.Error | .Warning) then out.failed = true
+  if out.json then
+    let p = place_of(src, d.span.lo)
+    out.messages.push("{\"severity\":${encode(level.name())},\"code\":${encode(code)},\"file\":${encode(path)},\"line\":${p.line},\"col\":${p.col},\"byte_lo\":${d.span.lo},\"byte_hi\":${d.span.hi},\"message\":${encode(d.message)},\"help\":${encode(d.help)}}")
+  else out.messages.push(render_as(d, path, src, level, out.color))
+
+pub def Diagnostics.problem(mut out : Diagnostics, message : str) =
+  out.failed = true
+  if out.json then out.messages.push("{\"severity\":\"error\",\"message\":${encode(message)}}")
+  else out.messages.push(message.clone())
+
+pub def Diagnostics.show(mut out : Diagnostics, made : Vec Made, errors : Vec Placed) =
+  for x in errors
+    out.add(.Error, x.code, x.diag, made[x.file].from_, made[x.file].src)
+    if x.first is .Some((i, span)) then
+      out.add(.Note, x.code, Diag { span, message = "first declared here" }, made[i].from_, made[i].src)
+
+pub def Diagnostics.finish(out : Diagnostics) -> u8
+  needs Stdio
+  fails IoError =
+  if out.json then
+    Stdio.write_out("{\"ok\":${not out.failed},\"diagnostics\":[${std.text.join(out.messages, ",")}]}\n")?
+  else if not out.messages.is_empty() then
+    Stdio.write_err_bytes(std.text.join(out.messages, "\n")) ?? ()
+  if out.failed then 1 else 0

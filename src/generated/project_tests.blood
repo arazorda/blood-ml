@@ -183,8 +183,8 @@ test "clean removes only stamped Blood even when the source no longer parses" {
 test "hand-written Blood methods tell helpers which receivers only read" {
     let names = Names {}
     add_blood_names("namespace m\npub fn Line.total(line: Line) -> u64 { line.price }\npub fn Line.bump(@ptr mut line: Line) {}\n", mut names)
-    assert names.reading.contains("total") && !names.changing.contains("total")
-    assert names.changing.contains("bump") && !names.reading.contains("bump")
+    assert names.reading.contains("m.Line.total") && !names.changing.contains("m.Line.total")
+    assert names.changing.contains("m.Line.bump") && !names.reading.contains("m.Line.bump")
     let src = "module m\ndef f(mut line : Line) -> u64 = part()\n  where\n    def part() -> u64 = line.total()\n"
     let out = translate_one("a.mbl", src, "generated/a.blood", parse(src), mut names).made.text
     assert out.contains("fn f_part(line: Line)")

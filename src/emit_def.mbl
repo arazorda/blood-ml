@@ -38,7 +38,7 @@ pub def Emitter.define(
   owner : str
 ) =
   let mark = o.scope.len()
-  let hidden = if helpers.is_empty() then [] else o.plan_helpers(a, sig, body, helpers, owner)
+  let hidden = if helpers.is_empty() then [] else o.plan_helpers(a, sig, body, helpers, around, owner)
   o.put("fn ")
   o.signature(a, sig, around, sig.params.len())
   if body is .Some(b) then
@@ -66,6 +66,7 @@ def Emitter.plan_helpers(
   sig : Signature,
   body : Option ExprId,
   helpers : Vec Member,
+  around : Around,
   owner : str
 ) -> Vec Bound =
   let kept = o.unbind_since(0)
@@ -95,6 +96,9 @@ def Emitter.plan_helpers(
       inputs = [(p.name.text.clone(), p.access) for p in h.sig.params],
       fails_ = h.sig.fails_.len() > 0
     })
+  o.outer_types = Map.new()
+  for p in sig.params
+    if o.user_type(a, p.ty, around) is .Some(ty_owner) then o.outer_types.insert(p.name.text.clone(), ty_owner)
   let calls : Vec (Vec str) = []
   for k in 0..helpers.len()
     let (text, segs, links, errors) = (o.text.len(), o.segs.len(), o.links.len(), o.errors.len())
@@ -141,7 +145,20 @@ def Emitter.plan_helpers(
         o.errors.push(bad(p.name.span, "this `${p.name.text}` hides the one a helper called here reads",
           "rename it"))
   o.scope = move kept
+  o.outer_types = Map.new()
   hidden
+
+--- The qualified owner type for `ty` when it is a user type (not `std`, prelude, or scalar).
+def Emitter.user_type(o : Emitter, a : Ast, id : TypeId, around : Around) -> Option str =
+  let ty = if a.types[id.raw].kind is .View { elem } then elem else id
+  let .Path { name, .. } = a.types[ty.raw].kind else return .None
+  if name == "Self" then
+    if around.kind is .Impl(t) then return o.user_type(a, t, Around {})
+    return if around.trait_name.is_empty() then .None else .Some("${o.home}.${around.trait_name}")
+  for s in SCALARS
+    if s == name then return .None
+  let full = o.full_path(name)
+  if full.starts_with("std.") then .None else .Some(full)
 
 --- Adds the names `pat` binds to `out`.
 pub def pat_names(a : Ast, pat : PatId, mut out : Vec Name) =
@@ -168,7 +185,13 @@ def Emitter.write_helpers(
   let segs = std.mem.take(mut o.segs)
   let depth = o.depth
   o.depth = 0
-  o.self_ty = if around.kind is .Impl(t) then .Some(t) else .None
+  o.self_as =
+    if not around.trait_name.is_empty() then
+      let bound = escaped_path(around.trait_name)
+      if not around.vars.is_empty() then bound.push("<${std.text.join(around.vars, ", ")}>")
+      .Generic { var_ = o.fresh("_self_type"), bound }
+    else if around.kind is .Impl(t) then .Concrete(t)
+    else .NoSelf
   let parent = Around {
     vars = around.vars.clone(),
     given_ = outer.given_.clone(),
@@ -181,11 +204,6 @@ def Emitter.write_helpers(
     parent.given_.push(g.clone())
   for v in around.linear_vars
     parent.linear_vars.push(v.clone())
-  -- Outside a trait, Self becomes a fresh type variable. Like Self, it may be linear.
-  if not around.trait_name.is_empty() then
-    o.self_var = o.fresh("_self_type")
-    o.self_bound = escaped_path(around.trait_name)
-    if not around.vars.is_empty() then o.self_bound.push("<${std.text.join(around.vars, ", ")}>")
   for k in 0..helpers.len()
     let h = helpers[k]
     o.no_deriving(a, h.sig)
@@ -214,9 +232,7 @@ def Emitter.write_helpers(
       o.body(a, b, .None, true)
     o.mark(lo, h.sig.name.span)
     o.put("\n")
-  o.self_ty = .None
-  o.self_var = ""
-  o.self_bound = ""
+  o.self_as = .NoSelf
   o.depth = depth
   let base = o.side.len()
   o.side.push(o.text)
@@ -313,8 +329,8 @@ pub def Emitter.generics(mut o : Emitter, a : Ast, vars : Vec str, given_ : Vec 
   o.put("<")
   for i in 0..vars.len()
     if i > 0 then o.put(", ")
-    if vars[i] == "Self" and not o.self_var.is_empty() then
-      o.put("${o.self_var}: ?Discard + ${o.self_bound}")
+    if vars[i] == "Self" and o.self_as is .Generic { var_, bound } then
+      o.put("$var_: ?Discard + $bound")
       continue
     o.put(vars[i])
     let sep = ": "
@@ -424,9 +440,9 @@ pub def Emitter.signature(mut o : Emitter, a : Ast, sig : Signature, around : Ar
   let named = sig.forall_.clone()
   for v in around.vars
     named.push(v.clone())
-  if not o.self_var.is_empty() then named.push("Self")
+  if o.self_as is .Generic { .. } then named.push("Self")
   let found : Vec str = []
-  let self_ty = o.self_ty
+  let self_ty : Option TypeId = if o.self_as is .Concrete(t) then .Some(t) else .None
   for p in sig.params
     type_vars(a, p.ty, named, self_ty, mut found)
   if sig.ret is .Some(r) then type_vars(a, r, named, self_ty, mut found)
