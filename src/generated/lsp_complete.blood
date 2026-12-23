@@ -61,7 +61,9 @@ priv fn in_scope(mod_: Module, at: u64) -> Set<str> {
             }
             .Lambda { params, body, .. } if inside(a.exprs[body.raw].span, at) => {
                 for p in params {
-                    let _ = out.insert(p.name.text.clone())
+                    if p.pat is .Some(pat) { add_pattern(mut out, a, pat) } else {
+                        let _ = out.insert(p.name.text.clone())
+                    }
                 }
             }
             .For { over, body, .. } if inside(a.exprs[body.raw].span, at) => add_pattern(mut out, a, over.pat),

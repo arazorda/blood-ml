@@ -5,15 +5,16 @@ module blood_ml
 pub record Made
   --- The `.mbl` file, as shown to the user.
   pub from_ : str
-  pub src   : str
+  pub src : str
   --- The generated file, relative to the package root.
-  pub to_   : str
-  pub text  : str
-  pub segs  : Vec Seg
+  pub to_ : str
+  pub text : str
+  pub segs : Vec Seg
   pub known : Vec Known = []
   --- What the names in `src` stand for, and what it defines.
   pub links : Vec Link = []
-  pub defs  : Vec Name = []
+  pub defs : Vec Name = []
+  pub unused_imports : Vec Import = []
 
 --- The source of the smallest piece that holds all of `text[lo..hi]`.
 pub def source_of(m : Made, lo, hi : u64) -> Option Span =

@@ -14,6 +14,7 @@ pub struct Made {
     /// What the names in `src` stand for, and what it defines.
     pub links: Vec<Link> = []
     pub defs: Vec<Name> = []
+    pub unused_imports: Vec<Import> = []
 }
 
 /// The source of the smallest piece that holds all of `text[lo..hi]`.

@@ -64,22 +64,31 @@ blood build -o blood-ml      # in this folder
 Then, in any Blood package or workspace that holds `.mbl` files:
 
 ```sh
-blood-ml check
-blood-ml test                # takes `blood test` flags, such as -k NAME
-blood-ml run -- ARGS
-blood-ml fmt                 # one look for every .mbl file; --check only lists
-blood-ml convert a.blood     # writes a.mbl; --replace also deletes a.blood
+blood-ml new my-app                                    # or --lib / --workspace
+blood-ml check [--json]
+blood-ml lint [--dead] [--json]
+blood-ml build -o app                                  # takes `blood build` flags
+blood-ml test                                          # takes `blood test` flags, such as -k NAME
+blood-ml run -- ARGS                                   # also: bench, profile
+blood-ml clean                                         # removes generated Blood
+blood-ml fmt [--check] [--diff] [--stdin | FILES]      # --diff never writes
+blood-ml convert --stdin | [--replace] (FILES | --package [DIR])
+blood-ml --version
 ```
+
+Use `--color=auto|always|never` (or `NO_COLOR`) for diagnostic colours. `--json` emits `{"ok":true,"diagnostics":[]}` with 1-based lines/columns and half-open byte ranges.
 
 The Blood goes to `src/generated/`, or to `generated/` when the package has no `src`. blood-ml only replaces or deletes files there that it wrote itself. `.mbl` and `.blood` files can share a package and a module, so anything blood-ml lacks can go in a `.blood` file beside it.
 
-`convert` turns Blood you already have into blood-ml, comments and line breaks included. It translates its result back, and only writes a file that means exactly the same. What blood-ml has no words for it refuses, and says where. Of the 5,577 files that make up Blood (its compiler, library, packages and apps) it takes 5,570.
+Coming from Blood? [From Blood to blood-ml](docs/from-blood.md) puts the two side by side and shows how to move a package one file at a time.
+
+`convert` turns Blood you already have into blood-ml, comments and line breaks included (`--stdin` also converts bare declarations and expressions; `--package --replace` converts a package and updates explicit `batches` paths in `package.blood`). It translates its result back, and only writes a file that means exactly the same. What blood-ml has no words for it refuses, and says where. Of the 5,577 files that make up Blood (its compiler, library, packages and apps) it takes 5,570.
 
 ## In your editor
 
-There are extensions for Zed, VS Code (and Cursor) and Neovim: colours, errors as you type, definitions on hover, go to definition, and formatting. [editors](editors) says how to install each.
+There are extensions for Zed, VS Code (and Cursor) and Neovim, and a configuration for Helix: colours, errors and lint warnings as you type, quick fixes, hover (including `std` and dependencies), go to definition, outlines, workspace symbol search, scoped completion, signature help, references, conservative local rename, folding, formatting, and running individual tests. [editors](editors) says how to install each.
 
-Your files are never touched while you type: unsaved text is checked in a copy under `~/.cache/blood-ml`.
+Your files are never touched while you type: unsaved text is checked in a copy under `~/.cache/blood-ml`. Lint runs after a clean check, and local rename refuses ambiguous edits.
 
 ## Examples
 

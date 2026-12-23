@@ -290,7 +290,22 @@ pub fn blood_definition(src: str, wanted: str, mut names: Names) -> Option<Span>
         names.defs.push("${home}.${name}")
         if word != "fn" || !name.contains(".") { continue }
         let open_ = std.num.max(next, angle_end(src, toks, next))
-        if open_ + 1 < toks.len() && (toks[open_ + 1].text(src) is "mut" | "move") { names.changing.push(last_part(name)) }
+        if open_ + 1 >= toks.len() || toks[open_].text(src) != "(" || toks[open_ + 1].text(src) == ")" { continue }
+        let first = open_ + 1
+        while first + 1 < toks.len() && toks[first].text(src) == "@" {
+            first += 2
+            while first + 1 < toks.len() && toks[first].text(src) == "." {
+                first += 2
+            }
+            if first < toks.len() && toks[first].text(src) == "(" { first = closing(src, toks, first) }
+        }
+        if first >= toks.len() || toks[first].text(src) == ")" { continue }
+        let access = match toks[first].text(src) {
+            "mut" => Access.Mut,
+            "move" => Access.Move,
+            _ => Access.Read,
+        }
+        names.method(last_part(name), access)
     };
     .None
 }
@@ -299,12 +314,12 @@ pub fn blood_definition(src: str, wanted: str, mut names: Names) -> Option<Span>
 pub fn translate_one(from_: str, src: str, to_: str, parsed: Parsed, mut names: Names) -> Draft {
     let base = from_.split("/")
     let e = emit(parsed.module, "${base[base.len() - 1]}", mut names)
-    let Emitted { gaps, text, segs, links, defs, known, errors: unwritable } = move e
+    let Emitted { gaps, text, segs, links, defs, known, errors: unwritable, unused_imports } = move e
     let errors = parsed.errors.clone()
     for x in move unwritable {
         errors.push(x)
     }
-    Draft { made: Made { from_: from_.clone(), src: src.clone(), to_: to_.clone(), text, segs, known, links, defs }, gaps, errors, lost: parsed.lost.clone(), home: parsed.module.name.text.clone(), items: [ it.span for it in parsed.module.items ] }
+    Draft { made: Made { from_: from_.clone(), src: src.clone(), to_: to_.clone(), text, segs, known, links, defs, unused_imports }, gaps, errors, lost: parsed.lost.clone(), home: parsed.module.name.text.clone(), items: [ it.span for it in parsed.module.items ] }
 }
 
 /// Writes what changed, and deletes generated files whose source is gone. A file is only ever

@@ -7,10 +7,6 @@ priv struct Warning {
     priv level: u64 = 2
 }
 
-priv fn lint_words(s: str) -> str {
-    s.replace("@derive(Copy)", "deriving Copy").replace("`struct`", "`record`").replace("`enum`", "`data`")
-}
-
 /// Blood sometimes reports the whole definition with a null span. Match only a full name
 /// belonging to this project. Never read a path supplied by a diagnostic.
 priv fn lint_warning(k: Checked, hand: Vec<str>, v: std.json.Value) -> Option<Warning> {
@@ -33,7 +29,7 @@ priv fn lint_warning(k: Checked, hand: Vec<str>, v: std.json.Value) -> Option<Wa
         }
         if at is .Some(span) {
             warning.path = m.from_.clone()
-            warning.diag = bad(span, lint_words(message), lint_words(warning.diag.help))
+            warning.diag = bad(span, ml_wording(m.known, message), ml_wording(m.known, warning.diag.help))
             return .Some(warning)
         }
     };
@@ -69,19 +65,10 @@ priv fn hand_names(root: str, files: Vec<str>) -> Map<str, (str, Span)> needs { 
 
 priv fn warnings(k: Checked, hand: Vec<str>) -> Vec<Warning> needs { std.sys.Fs, std.sys.Process } {
     let out: Vec<Warning> = []
-    for i in 0..k.drafts.len() {
-        let m = k.drafts[i].made
-        let ix = k.index[i]
-        for imp in ix.imports {
-            let n = imp.alias
-            let used = false
-            for l in m.links {
-                if l.name != n.text || l.at == n.span || ix.home(l.at.lo) != ix.home(n.span.lo) { continue }
-                if (l.to_ is .Far(path)) && path == imp.path { used = true }
-            }
-            if (!used && !m.src.contains("@${n.text}.")) {
-                out.push(Warning { path: m.from_.clone(), diag: bad(n.span, "unused import `${n.text}`", "") })
-            }
+    for d in k.drafts {
+        let m = d.made
+        for imp in m.unused_imports {
+            out.push(Warning { path: m.from_.clone(), diag: bad(imp.alias.span, "unused import `${imp.alias.text}`", "") })
         }
     }
     let result = query(k, ["lint", "--json"]) ?? return out

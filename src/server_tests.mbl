@@ -342,3 +342,23 @@ test "completion still sees locals while a call is being written" =
     let cache : Map str (Vec str) = Map.new()
     let list = complete(k, 0, src.len(), mut cache)
     assert list.contains("\"x\"") and list.contains("\"n\"")
+
+test "completion sees names bound by a lambda pattern and refresh tracks read-only methods" =
+  provide MemFs, std.sys.Process.Test
+    let lam = "module m\nrecord Line\n  sku : str\n  price : u64\ndef f(xs : Vec Line) = xs.map \\(Line { sku, price }) -> price\n"
+    let k = checked_sources([lam.clone()])
+    let cache : Map str (Vec str) = Map.new()
+    let items = complete(k, 0, lam.rfind("price")?, mut cache)
+    assert items.contains("\"sku\"") and items.contains("\"price\"")
+    Fs.make_dir_all("/p")?
+    std.sys.write_text("/p/package.blood", "Package { name: \"p\" }")?
+    let p = find_project("/p")? ?? fail NotFound {}
+    let state = Checked { project = p.clone(), folder = "/c" }
+    let files : Map str str = Map.new()
+    files.insert("a.mbl", "module m\ndef f(mut line : Line) -> u64 = part()\n  where\n    def part() -> u64 = line.total()\n")
+    files.insert("b.mbl", "module m\nrecord Line\n  price : u64\ndef Line.total(line : Line) -> u64 = line.price\n")
+    state.refresh(files)?
+    assert state.drafts[0].made.text.contains("fn f_part(line: Line)")
+    files.insert("b.mbl", "module m\nrecord Line\n  price : u64\ndef Line.total(mut line : Line) -> u64 = line.price\n")
+    state.refresh(files)?
+    assert state.drafts[0].made.text.contains("fn f_part(mut line: Line)")

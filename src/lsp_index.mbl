@@ -47,7 +47,7 @@ pub def Checked.refresh(mut k : Checked, open : Map str str)
     names.add(k.trees[i].module)
     changed.push(fresh)
     sources.push(src)
-  let reuse = same and names.defs == k.names.defs and names.newtypes == k.names.newtypes and names.changing == k.names.changing and names.words == k.names.words
+  let reuse = same and names.defs == k.names.defs and names.newtypes == k.names.newtypes and names.changing == k.names.changing and names.reading == k.names.reading and names.words == k.names.words
   k.names = names.clone()
   for i in 0..files.len()
     -- Emitting a file adds just its lifted helpers to the names later files have to avoid.
@@ -168,8 +168,10 @@ def indexed(mod_ : Module, mut m : Made) -> Index =
       _ -> ()
   for s in ix.symbols
     if s.depth == 0 then continue
-    if not s.path.is_empty() then m.defs.push(Name { text = s.path.clone(), span = s.name.span })
-    m.links.push(Link { at = s.name.span, name = s.name.text.clone(), to_ = .Here(s.name.span) })
+    if not s.path.is_empty() and not m.defs.any(\d -> d.span == s.name.span and d.text == s.path) then
+      m.defs.push(Name { text = s.path.clone(), span = s.name.span })
+    if not m.links.any(\l -> l.at == s.name.span and l.to_ is .Here(_)) then
+      m.links.push(Link { at = s.name.span, name = s.name.text.clone(), to_ = .Here(s.name.span) })
   ix.uses(a, mut m)
   ix
 
@@ -210,7 +212,9 @@ def extended(roots : Map u64 str, lo : u64, owner : str) -> Option str =
   .Some("$first${owner[owner.find(".") ?? owner.len()..owner.len()]}")
 
 def member_link(mut m : Made, owner : str, n : Name) =
-  m.links.push(Link { at = n.span, name = n.text.clone(), to_ = .Far("$owner.${n.text}") })
+  let full = "$owner.${n.text}"
+  if not m.links.any(\l -> l.at == n.span and l.to_ is .Far(path) and path == full) then
+    m.links.push(Link { at = n.span, name = n.text.clone(), to_ = .Far(full) })
 
 --- A path outside this module, including a prelude name or an explicit full path.
 def qualified(ix : Index, name : str, at : u64) -> str =

@@ -147,12 +147,15 @@ def show_sig(sig : str) -> str =
   let fn_ = sig.starts_with("fn ") or sig.starts_with("pub fn ") or sig.starts_with("priv fn ")
   let src = "namespace editor\n$sig {}"
   if fn_ or sig.contains("struct ") or sig.contains("enum ") then
+    let errors : Vec Diag = []
     let parsed = try
       let p = reader(src, Names {})?
-      p.module()?
+      let m = p.module(mut errors)?
+      if not errors.is_empty() then fail errors[0].clone()
+      m
     if parsed is .Ok(m) and m.items.len() == 1 then
       let o = Printer { src = src.clone(), notes = [] }
-      o.module(m)
+      o.module(m, [])
       if o.errors.is_empty() then
         let text = o.text[line_end(o.text, 0)..o.text.len()].trim()
         if fn_ then return before_body(text)

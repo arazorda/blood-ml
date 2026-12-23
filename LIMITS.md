@@ -42,7 +42,7 @@ These hold in hand-written `.blood` files too.
 | A callback's type can't say `needs`. | Pass a lambda; it may use the services around it when the function it goes to is `@inline`, as `ui.app.run` is. |
 | There is one variable for errors, so `fails e` and `fails d` can't meet in one signature, and `e` can't also be a type there. | Use one letter for errors only. |
 | A method in one file is only found from another when the method and its type are both `pub`. The error says "no method". | Make both `pub`. |
-| A lambda can't take a pair apart: `\(a, b) -> ..` has two inputs. | `\v -> v.0`. |
+| A lambda can't take a pair apart with `\(a, b) -> ..`: that has two inputs. | Write `\((a, b)) -> ..` for a borrowed pair, `\(Line { sku, price }) -> ..` for a named record, or `move` explicitly: `\(move (a, b)) -> ..` (or `\v -> v.0`). |
 | `[x for x in move xs]` is refused: a list made with `for` only lends its items. | `x.clone()`, or a `for` that pushes. |
 | A `catch` arm can't start with a dot. | `LineError.TooShort -> ..`, not `.TooShort -> ..`. |
 | A one-word test title clashes with a function of the same name. | Use two words or more. |
@@ -87,10 +87,10 @@ These hold in hand-written `.blood` files too.
 | A line can't start with `.`, because `.Some(x)` is also a value. | End the line above with the dot, or name the step with `let`. |
 | A `\|>` that starts a line takes everything above it in that value, so under `if a then b else c` it pipes either result. On the same line it takes only `c`. Further in than the `if`, it is refused, since it looks like the second and would be the first. | Start it in the column of the `if`. Under a `let`, indent it, or it would pipe the `let` itself. |
 | A named loop's call must be the last thing a step does: `1 + go(i)` is refused. | Carry the work in the loop's values. |
-| A `where` helper sees its function's parameters, not its `let`s. It may change the `mut` and `move` ones, but not give them away. One it calls an unfamiliar method on counts as changed, so that helper can't run inside `all` or `fork`. It can't have helpers, and a trait's functions can't have any. | Pass the value in. |
-| Newtypes are only built and matched like functions when they come from `.mbl` files of the same package or workspace. | Elsewhere: `OrderId { raw = 5 }`. |
+| A `where` helper sees its function's parameters, not its `let`s. It may change the `mut` and `move` ones, but not give them away. Methods known to borrow across the project and `std` (excluding conflicting names such as `map`, `filter`, `get`, `join` and `replace`) count as reads; unknown or conflicting method names still count as changes, so that helper can't run inside `all` or `fork`. Helpers can't have helpers of their own. | Pass the value in. |
+| Newtypes are only built and matched like functions when they come from `.mbl` files of the same package or workspace (not fetched dependencies). | Elsewhere: `OrderId { raw = 5 }`. |
 | `xs.map(OrderId)` only works where the input is lent and is a simple value. | `\(move x) -> OrderId(move x)`, or `\x -> OrderId(x.clone())`. |
-| `id is OrderId(n)` is refused because it always matches; `is (OrderId(1) \| OrderId(2))` is refused too, and so is a name taken out of something without one: `f() is Limit(.Some(n))`. Nor can `is` name a part of a tuple. | `.raw` or `case`; `is OrderId(1 \| 2)`; `let x = f()` first. |
+| `id is OrderId(n)` is refused because it always matches; `is (A(1) \| B(2))` or binding alternatives across newtypes are refused too, and `is` can't name a part of a tuple. | `.raw` or `case`; nonbinding alternatives of the same newtype (`is (OrderId(1) \| OrderId(2))`) and extracting from a call (`f() is Limit(.Some(n))`) work. |
 | `all`, `race`, `race_ok`, `scope`, `fork`, `with_timeout` and `quote` are keywords, though Blood lets you use them as names. | Rename on import: `import a.b (all as every)`. After a dot they are fine: `xs.all(f)`, `P { scope = s }`. |
 | Types for a call go after the whole name: `Option.None @u64`, not `Option @u64.None`. | Blood takes them in either place. |
 | Several steps can't stand inside a line, as in Blood's `f({ let a = 1; a })`. | Name the value with `let`. |
@@ -101,7 +101,7 @@ These hold in hand-written `.blood` files too.
 | The code in a `quote` runs somewhere else, so it can't see the names of the code round it. | `$k` puts the value of `k` in. |
 | `-5i64.abs()` is refused, because Blood takes it for `(-5i64).abs()` and `-x.abs()` for `-(x.abs())`. | Say which with brackets. |
 | A `where` helper without inputs can't be kept by its name: `let f : fn () -> u64 = zero` is refused, since `zero` looks like its result. | `\() -> zero()`. |
-| A `case` or `if` with steps can't go in a string's `${..}`. | Name the value with `let` first. |
+| Multiline forms other than a leading `case` (such as an `if` with steps or a block) can't go in a string's `${..}`. | Name the value with `let` first. |
 | A `quote` can't hold a lambda, a `$` in a string, a list with `for` or a pattern that takes something apart (`.Some(x)`), nor call a method on a value, and every name in it needs a type: `let n : u64 = 0`, `for i : u64 in xs`. | Put that code in a `def`, and call it in the `quote`. For a method, name the type: `Vec.len(xs)`. |
 | Names given to arguments aren't those of a function's parameters. `f(1, width = 2)` is short for `f(1, .{ width = 2 })`: together they fill in one record. | Take the options as a record with defaults. |
 | A parameter or `let` can't be called like the first part of an import's path where that import is used: with `import tasks.store (save)`, `save(tasks)` is refused. Blood has no way to say `tasks.store.save` past a local `tasks`. | Give the local another name. |
@@ -112,7 +112,7 @@ These hold in hand-written `.blood` files too.
 
 * Only the commonest refusals are reworded. The rest keep Blood's wording without its hint.
 * One unknown name hides every other error. Fix it and check again.
-* Taking apart a record with private fields is refused at the `def`, not at the pattern.
+* Taking apart a record with private fields points at the pattern when there is only one candidate in the function; otherwise Blood identifies only the `def`.
 
 ### Tools
 
@@ -120,28 +120,33 @@ These hold in hand-written `.blood` files too.
 * A source folder outside its package, through a link or a `..`, is refused before anything is written, as Blood refuses it too. So is a link in the generated folder. Put the folder itself there.
 * `blood-ml fmt` doesn't break or join lines, so a long line stays long.
 * `blood-ml fmt` won't touch a file with a mistake in it. Neither will formatting on save.
-* `blood lint` reports on the generated files, and on downloaded packages.
-* Under `blood-ml run`, a program's errors pass through blood-ml, which puts `.mbl` lines in its crashes. So the program sees no terminal there and may leave out colours or progress bars. Its input and output are untouched. To give it all three, run `blood-ml check`, then `blood run`.
+* `blood-ml lint` reports local findings against `.mbl` and hand-written `.blood` sources (and refuses `--fix`, which would edit generated files). Plain `blood lint` also reports generated files and downloaded packages.
+* `blood-ml test` streams both stdout and stderr through blood-ml to remap locations live; lines longer than 64 KiB pass through without location rewriting.
+* Under `blood-ml run`, a program's errors pass through blood-ml, which puts `.mbl` lines in its crashes, failures and `dbg()` output. So the program sees no terminal there and may leave out colours or progress bars. Its input and output are untouched. To give it all three, run `blood-ml check`, then `blood run`.
+* On Linux ARM64 with an 8 MiB stack, `blood test --exact -k "what is nested too deeply is refused, not crashed on"` hits a stack overflow; run `ulimit -s 65536` first (CI does this on Linux).
 * A package with dependencies needs `blood pkg lock` once before `blood-ml check` works.
 
 ### `blood-ml convert`
 
-* One thing blood-ml can't write stops the whole file, and only the first is reported. Fix it in the Blood, or move that definition to a file of its own.
+* Independent top-level refusals are reported together, though any refusal still leaves the whole file alone (and lexical errors stop earlier). Fix them in the Blood, or move that definition to a file of its own.
 * In a type others can't see, fields lose their `pub`, which makes no difference.
 * Names that are keywords in blood-ml get a `_`. A `def` or a type of its own with such a name is refused, so rename it first. In a trait, service or layer any word can name a function.
 * A file under `generated/` or in a hidden folder is left alone, because a `.mbl` file there would never be read.
 * A definition that asks something of its type variable, as in `T.zero()`, is refused when the module has something else called `T`, or the definition names a value that. Give one of them another name first.
-* It reads older Blood too, such as `|x| x + 1` closures, but not a file without a `namespace`.
+* It reads older Blood too, such as `|x| x + 1` closures, but a file needs a `namespace`; use `blood-ml convert --stdin` for namespace-free declarations and expressions.
 * A `match` or a block inside a string is refused. Give it a name in the Blood first.
-* When `package.blood` lists its files in `batches`, those paths have to follow: a converted `pkg/tea/core/*.blood` is now `pkg/tea/generated/core/*.blood`. Until then Blood says that they "matched no files".
+* When `package.blood` lists its files in `batches`, `blood-ml convert --package --replace` updates explicit paths automatically (and refuses before writing if a pattern would silently claim moved files). For single-file `convert`, update `batches` by hand so Blood finds the files under `generated/`.
 * A program that reads its own `.blood` source while it runs looks for it where it was. 14 tests of Blood's `ui` do, and fail after `--replace`. Point them at `generated`.
 
 ### In the editor
 
-* Hover and go to definition don't know fields, nor Blood's own types and imports from `std` where they aren't called, as in `import std.sys (Fs)`: `blood lsp` doesn't answer for those. On a local, hover shows the line that names it, not its type.
-* The first question after an edit can take two seconds in a bigger package, because `blood lsp` checks everything afresh. Errors don't wait for it.
-* `blood lsp` can take 600 MB for a project that uses `ui`. It only starts with the first question, and stops after five minutes without one.
-* There is no completion: `blood lsp` has none to pass on.
+* Explicit record fields (`Line { sku = .. }`) and `std`/dependency imports and symbols have hover (via `blood show`), and explicit fields have go to definition. Inferred receiver fields and methods still depend on `blood lsp`; on an untyped local, hover shows the line that names it rather than an inferred type.
+* Completion is scoped and syntax-driven (locals, parameters, `where` helpers, imports, workspace definitions, explicit record fields, service operations, variants, attributes and `deriving` traits), without type inference on arbitrary receivers. `blood map 'std.sys.Fs.*' --all --sig --json` omits service operations, so completion fetches those with `blood show --sig --json`.
+* Local rename covers unambiguous parameters, simple `let` bindings and `where` helpers, and refuses shorthands, shadowing, and top-level or cross-language names. References cover linked `.mbl` occurrences.
+* Lint diagnostics run after a clean check. `blood lint --json` can return `span: null` for whole-definition findings, which blood-ml matches by fully qualified definition name.
+* Zed and Neovim individual test runs require titles without escapes; Zed matches an exact test title across the package, so give tests in different modules distinct titles to run them separately.
+* The first fallback question to `blood lsp` after an edit can take two seconds in a bigger package, because `blood lsp` checks everything afresh. Most editor queries and all errors don't wait for it.
+* `blood lsp` can take 600 MB for a project that uses `ui`. It only starts on an unresolved fallback question, and stops after five minutes without one.
 * After a mistake in a function, the lines below it in the same block aren't checked until it is fixed.
 * Each project's copy under `~/.cache/blood-ml` takes as much room as its `.blood` folder. It is safe to delete.
 

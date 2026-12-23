@@ -49,7 +49,7 @@ pub fn Checked.refresh(mut k: Checked, open: Map<str, str>) needs { std.sys.Fs }
         changed.push(fresh)
         sources.push(src)
     }
-    let reuse = same && names.defs == k.names.defs && names.newtypes == k.names.newtypes && names.changing == k.names.changing && names.words == k.names.words
+    let reuse = same && names.defs == k.names.defs && names.newtypes == k.names.newtypes && names.changing == k.names.changing && names.reading == k.names.reading && names.words == k.names.words
     k.names = names.clone()
     for i in 0..files.len() {
         if reuse && !changed[i] {
@@ -199,8 +199,12 @@ priv fn indexed(mod_: Module, mut m: Made) -> Index {
     }
     for s in ix.symbols {
         if s.depth == 0 { continue }
-        if !s.path.is_empty() { m.defs.push(Name { text: s.path.clone(), span: s.name.span }) }
-        m.links.push(Link { at: s.name.span, name: s.name.text.clone(), to_: .Here(s.name.span) })
+        if (!s.path.is_empty() && !m.defs.any({ d => d.span == s.name.span && d.text == s.path })) {
+            m.defs.push(Name { text: s.path.clone(), span: s.name.span })
+        }
+        if (!m.links.any({ l => l.at == s.name.span && (l.to_ is .Here(_)) })) {
+            m.links.push(Link { at: s.name.span, name: s.name.text.clone(), to_: .Here(s.name.span) })
+        }
     }
     ix.uses(a, mut m)
     ix
@@ -254,7 +258,10 @@ priv fn extended(roots: Map<u64, str>, lo: u64, owner: str) -> Option<str> {
 }
 
 priv fn member_link(mut m: Made, owner: str, n: Name) {
-    m.links.push(Link { at: n.span, name: n.text.clone(), to_: .Far("${owner}.${n.text}") })
+    let full = "${owner}.${n.text}"
+    if (!m.links.any({ l => l.at == n.span && (l.to_ is .Far(path)) && path == full })) {
+        m.links.push(Link { at: n.span, name: n.text.clone(), to_: .Far(full) })
+    }
 }
 
 /// A path outside this module, including a prelude name or an explicit full path.

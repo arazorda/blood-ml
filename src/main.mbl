@@ -14,8 +14,9 @@ const USAGE : str = """
     lint [--dead] [--entry NAME]... [--json]        lint local sources
     build | test | run | bench | profile            take the same flags as Blood
     clean                                           remove generated Blood
-    fmt [--check] [FILES]                           format .mbl files
-    convert [--replace] FILES                       write .mbl beside .blood
+    fmt [--check] [--diff] [--stdin | FILES]        format .mbl files
+    convert --stdin | [--replace] (FILES | --package [DIR])
+                                                    write .mbl beside .blood
     lsp                                             serve editor requests
     --version | -V                                  print the version
 

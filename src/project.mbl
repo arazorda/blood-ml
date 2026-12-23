@@ -278,19 +278,31 @@ pub def blood_definition(src, wanted : str, mut names : Names) -> Option Span =
     names.defs.push("$home.$name")
     if word != "fn" or not name.contains(".") then continue
     let open_ = std.num.max(next, angle_end(src, toks, next))
-    if open_ + 1 < toks.len() and toks[open_ + 1].text(src) is ("mut" | "move") then names.changing.push(last_part(name))
+    if open_ + 1 >= toks.len() or toks[open_].text(src) != "(" or toks[open_ + 1].text(src) == ")" then continue
+    let first = open_ + 1
+    while first + 1 < toks.len() and toks[first].text(src) == "@"
+      first += 2
+      while first + 1 < toks.len() and toks[first].text(src) == "."
+        first += 2
+      if first < toks.len() and toks[first].text(src) == "(" then first = closing(src, toks, first)
+    if first >= toks.len() or toks[first].text(src) == ")" then continue
+    let access = case toks[first].text(src) of
+      "mut"  -> Access.Mut
+      "move" -> Access.Move
+      _      -> Access.Read
+    names.method(last_part(name), access)
   .None
 
 --- `src`, already parsed, as Blood. `names` are the whole package's.
 pub def translate_one(from_, src, to_ : str, parsed : Parsed, mut names : Names) -> Draft =
   let base = from_.split("/")
   let e = emit(parsed.module, "${base[base.len() - 1]}", mut names)
-  let Emitted { gaps, text, segs, links, defs, known, errors = unwritable } = move e
+  let Emitted { gaps, text, segs, links, defs, known, errors = unwritable, unused_imports } = move e
   let errors = parsed.errors.clone()
   for x in move unwritable
     errors.push(x)
   Draft {
-    made = Made { from_ = from_.clone(), src = src.clone(), to_ = to_.clone(), text, segs, known, links, defs },
+    made = Made { from_ = from_.clone(), src = src.clone(), to_ = to_.clone(), text, segs, known, links, defs, unused_imports },
     gaps,
     errors,
     lost = parsed.lost.clone(),

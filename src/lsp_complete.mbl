@@ -47,7 +47,9 @@ def in_scope(mod_ : Module, at : u64) -> Set str =
           if step.span.hi < at and step.kind is .Let { pat, .. } then add_pattern(mut out, a, pat)
       .Lambda { params, body, .. } if inside(a.exprs[body.raw].span, at) ->
         for p in params
-          let _ = out.insert(p.name.text.clone())
+          if p.pat is .Some(pat) then add_pattern(mut out, a, pat)
+          else
+            let _ = out.insert(p.name.text.clone())
       .For { over, body, .. } if inside(a.exprs[body.raw].span, at) -> add_pattern(mut out, a, over.pat)
       .Case { arms, .. } | .TryCatch { arms, .. } ->
         for arm in arms

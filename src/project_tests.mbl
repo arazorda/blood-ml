@@ -158,3 +158,12 @@ test "clean removes only stamped Blood even when the source no longer parses" =
     assert Fs.read_text("/p/src/deep/a.mbl")? == "def broken("
     assert Fs.read_text("/p/src/generated/deep/hand.blood")? == "namespace p\n"
     assert Fs.exists("/p/src/generated/deep/readme")?
+
+test "hand-written Blood methods tell helpers which receivers only read" =
+  let names = Names {}
+  add_blood_names("namespace m\npub fn Line.total(line: Line) -> u64 { line.price }\npub fn Line.bump(@ptr mut line: Line) {}\n", mut names)
+  assert names.reading.contains("total") and not names.changing.contains("total")
+  assert names.changing.contains("bump") and not names.reading.contains("bump")
+  let src = "module m\ndef f(mut line : Line) -> u64 = part()\n  where\n    def part() -> u64 = line.total()\n"
+  let out = translate_one("a.mbl", src, "generated/a.blood", parse(src), mut names).made.text
+  assert out.contains("fn f_part(line: Line)")
