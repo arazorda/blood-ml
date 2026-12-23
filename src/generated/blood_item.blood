@@ -13,7 +13,10 @@ pub fn BloodReader.module(mut p: BloodReader) -> Module fails { Diag } {
             let name = p.path()?
             p.eat(";")
             items.push(Item { docs: [], public: false, span: p.span_from(lo), kind: .Section { name, imports: [] } })
-        } else { items.push(p.item()?) }
+        } else {
+            items.push(p.item()?)
+            p.no_doubles()?
+        }
     }
     Module { name, imports: [], items, ast: std.mem.take(mut p.ast) }
 }
@@ -23,7 +26,8 @@ priv fn BloodReader.item(mut p: BloodReader) -> Item fails { Diag } {
     let deriving_: Vec<TypeId> = []
     p.vars = []
     p.words = []
-    p.values = []
+    p.bound = []
+    p.asked = []
     let attrs = p.attrs(mut deriving_)?
     let public = p.eat("pub") || !p.eat("priv")
     let linear_ = p.eat("linear")
@@ -352,13 +356,11 @@ priv fn BloodReader.function(mut p: BloodReader) -> Member fails { Diag } {
     let private = p.eat("priv")
     if !p.eat("fn") { fail p.beyond("`${p.word(p.pos)}` here", "leave this definition in a `.blood` file") }
     let words = p.words.clone()
-    let values = p.values.clone()
     let sig = p.signature(true)?
     let body = p.fn_body()?
     p.eat(";")
     p.vars = outer
     p.words = words
-    p.values = values
     Member { docs: [], attrs, private, sig, body, helpers: [] }
 }
 

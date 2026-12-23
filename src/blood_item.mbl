@@ -14,7 +14,9 @@ pub def BloodReader.module(mut p : BloodReader) -> Module
       let name = p.path()?
       p.eat(";")
       items.push(Item { docs = [], public = false, span = p.span_from(lo), kind = .Section { name, imports = [] } })
-    else items.push(p.item()?)
+    else
+      items.push(p.item()?)
+      p.no_doubles()?
   Module { name, imports = [], items, ast = std.mem.take(mut p.ast) }
 
 def BloodReader.item(mut p : BloodReader) -> Item
@@ -23,7 +25,8 @@ def BloodReader.item(mut p : BloodReader) -> Item
   let deriving_ : Vec TypeId = []
   p.vars = []
   p.words = []
-  p.values = []
+  p.bound = []
+  p.asked = []
   let attrs = p.attrs(mut deriving_)?
   let public = p.eat("pub") or not p.eat("priv")
   let linear_ = p.eat("linear")
@@ -333,13 +336,11 @@ def BloodReader.function(mut p : BloodReader) -> Member
   let private = p.eat("priv")
   if not p.eat("fn") then fail p.beyond("`${p.word(p.pos)}` here", "leave this definition in a `.blood` file")
   let words = p.words.clone()
-  let values = p.values.clone()
   let sig = p.signature(true)?
   let body = p.fn_body()?
   p.eat(";")
   p.vars = outer
   p.words = words
-  p.values = values
   Member { docs = [], attrs, private, sig, body, helpers = [] }
 
 --- `derived` is for `@derive impl Eq for Line`, which has no functions.

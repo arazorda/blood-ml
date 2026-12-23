@@ -70,6 +70,7 @@ priv fn Parser.step(mut p: Parser) -> ExprId fails { Diag } {
 /// column that is the step, so only `in_step` looks there.
 priv fn Parser.piped(mut p: Parser, lo: u64, above: ExprId, in_step: bool) -> ExprId fails { Diag } {
     let left = above
+    let nest = p.nest
     while p.here().line_start && p.here_text() == "|>" && (p.visible() || in_step && p.here().col == p.limit) {
         if (p.ast.exprs[left.raw].kind is .Let { .. } | .Assign { .. } | .For { .. } | .While { .. } | .Defer { .. } | .Assert { .. } | .Return { .. } | .Fail { .. }) {
             fail bad(p.here().span, "the step above gives nothing to pipe", "to pipe the value in it, indent this line further")
@@ -80,6 +81,7 @@ priv fn Parser.piped(mut p: Parser, lo: u64, above: ExprId, in_step: bool) -> Ex
         p.start = p.pos
         left = p.operators(lo, left, 1)?
     }
+    p.nest = nest
     left
 }
 
@@ -205,6 +207,7 @@ priv fn Parser.starts_negative(p: Parser) -> bool {
 }
 
 priv fn Parser.infix(mut p: Parser, min: u64) -> ExprId fails { Diag } {
+    let nest = p.nest
     p.deeper()?
     let lo = p.here().span.lo
     let left = {
@@ -216,14 +219,14 @@ priv fn Parser.infix(mut p: Parser, min: u64) -> ExprId fails { Diag } {
         } else { p.prefix()? }
     }
     let all_ = p.operators(lo, left, min)?
-    p.nest -= 1
+    p.nest = nest
     all_
 }
 
-/// The operators after `first` that bind at least as tightly as `min`, with what follows them.
+/// The operators after `first` that bind at least as tightly as `min`, with what follows them. What it gives
+/// is as many levels deeper as there were, and whoever calls this takes them back.
 priv fn Parser.operators(mut p: Parser, lo: u64, first: ExprId, min: u64) -> ExprId fails { Diag } {
     let left = first
-    let nest = p.nest
     while p.at_kind(.Op) || p.at("and") || p.at("or") || p.at("is") {
         let op = p.here_text()
         if op == "&&" || op == "||" {
@@ -256,7 +259,6 @@ priv fn Parser.operators(mut p: Parser, lo: u64, first: ExprId, min: u64) -> Exp
             }
         }
     }
-    p.nest = nest
     left
 }
 

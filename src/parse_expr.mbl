@@ -65,6 +65,7 @@ def Parser.step(mut p : Parser) -> ExprId
 def Parser.piped(mut p : Parser, lo : u64, above : ExprId, in_step : bool) -> ExprId
   fails Diag =
   let left = above
+  let nest = p.nest
   while p.here().line_start and p.here_text() == "|>"
     and (p.visible() or in_step and p.here().col == p.limit)
     if p.ast.exprs[left.raw].kind is (.Let { .. } | .Assign { .. } | .For { .. } | .While { .. } | .Defer { .. } | .Assert { .. } | .Return { .. } | .Fail { .. }) then
@@ -75,6 +76,7 @@ def Parser.piped(mut p : Parser, lo : u64, above : ExprId, in_step : bool) -> Ex
         "for what either part gives, start this line in the column of the `if`; for the last part alone, write the `|>` on its line")
     p.start = p.pos
     left = p.operators(lo, left, 1)?
+  p.nest = nest
   left
 
 --- Whether the next line hangs under an `if` that began at `lo`, further in than it, and so looks like
@@ -203,6 +205,7 @@ def Parser.starts_negative(p : Parser) -> bool =
 
 def Parser.infix(mut p : Parser, min : u64) -> ExprId
   fails Diag =
+  let nest = p.nest
   p.deeper()?
   let lo = p.here().span.lo
   let left =
@@ -213,14 +216,14 @@ def Parser.infix(mut p : Parser, min : u64) -> ExprId
       p.ast.expr(span, .Unary { op = "!", operand })
     else p.prefix()?
   let all_ = p.operators(lo, left, min)?
-  p.nest -= 1
+  p.nest = nest
   all_
 
---- The operators after `first` that bind at least as tightly as `min`, with what follows them.
+--- The operators after `first` that bind at least as tightly as `min`, with what follows them. What it gives
+--- is as many levels deeper as there were, and whoever calls this takes them back.
 def Parser.operators(mut p : Parser, lo : u64, first : ExprId, min : u64) -> ExprId
   fails Diag =
   let left = first
-  let nest = p.nest
   while p.at_kind(.Op) or p.at("and") or p.at("or") or p.at("is")
     let op = p.here_text()
     if op == "&&" or op == "||" then
@@ -250,7 +253,6 @@ def Parser.operators(mut p : Parser, lo : u64, first : ExprId, min : u64) -> Exp
       else
         let blood = if op == "and" then "&&" else if op == "or" then "||" else op
         p.ast.expr(span, .Binary { op = blood.clone(), lhs = left, rhs = right })
-  p.nest = nest
   left
 
 --- Whether a block of several steps comes next, and not one value that goes on over a few lines.

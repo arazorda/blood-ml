@@ -19,7 +19,7 @@ local function parser()
   -- Built beside and moved over, so another Neovim never loads half a file.
   local new = out .. "." .. vim.uv.os_getpid()
   local ok, ran = pcall(function()
-    return vim.system({ vim.env.CC or "cc", "-shared", "-fPIC", "-O2", "-I", grammar, source, "-o", new }):wait()
+    return vim.system({ vim.env.CC or "cc", "-shared", "-fPIC", "-O2", "-I", grammar, source, grammar .. "/scanner.c", "-o", new }):wait()
   end)
   if not ok or ran.code ~= 0 then
     return made and out, "a C compiler is needed to build its grammar: " .. (ok and ran.stderr or tostring(ran))

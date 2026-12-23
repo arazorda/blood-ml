@@ -28,7 +28,7 @@ pub record Parser
   pub lost      : Vec str = []
 
 --- Blood gives up long before this, and anything that walks the tree would run out of stack after it.
-const DEEPEST : u64 = 1000
+pub const DEEPEST : u64 = 1000
 
 --- Goes one level further in. Whoever calls it takes that back when done.
 pub def Parser.deeper(mut p : Parser)
@@ -196,7 +196,7 @@ pub def Parser.skip_past(mut p : Parser, from_, col : u64) =
   while p.here().kind != .End
     and not (p.at_where() and not (is_def and p.here().line_start and p.here().col > col))
     let t = p.here()
-    if t.line_start and (t.col < col or t.col == col and not carries_on(p)) then break
+    if t.line_start and (t.col < col or t.col == col and not carries_on(p) and p.here_text() != "|>") then break
     p.pos += 1
 
 --- Where a step began, to go on from after a mistake in it.

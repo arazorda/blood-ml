@@ -67,6 +67,10 @@ def broken_rule() -> u64 =
 def no_needs() -> str =
   Fs.read_text("x") ?? "" -- ! this needs `Fs`
 
+def whole_machine() -> str =
+  provide std.sys.Host -- ! only `main` and tests can provide `std.sys.Host`
+    Fs.read_text("x") ?? ""
+
 def unhandled(s : str) -> u64 =
   parse_u64(s) -- ! `parse_u64` can fail with
 

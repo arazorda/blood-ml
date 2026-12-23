@@ -216,6 +216,13 @@ pub def is_unread(rel : str) -> bool =
     if parts[i].starts_with(".") or parts[i] == FOLDER then return true
   false
 
+--- The same for a file in no package, by its whole path. Only its own folder counts as hidden, as there
+--- may be one round everything.
+pub def is_unread_alone(path : str) -> bool =
+  let parts = ["$part" for part in path.split("/")]
+  let n = parts.len()
+  n > 1 and (parts[n - 2].starts_with(".") or path.contains("/$FOLDER/"))
+
 --- The `.mbl` files under `src`.
 pub def ml_files(p : Project, src : str) -> Vec str
   needs Fs
@@ -243,44 +250,28 @@ pub def translate(p : Project) -> Build
     b.made.push(d.made)
   b
 
---- Adds what a hand-written file defines, and which of its methods may change what they are called on. A definition starts in the first column,
---- after any `@..` and words such as `pub`.
+--- Adds what a hand-written file defines, and which of its methods may change what they are called on. One
+--- that Blood couldn't read either adds nothing.
 pub def add_blood_names(src : str, mut names : Names) =
+  let toks = case try lex_blood(src) of
+    .Ok(BloodLexed { tokens, .. }) -> tokens
+    .Err(_) -> return
   let home = ""
-  for line in src.split("\n")
-    if line.is_empty() or not (is_word_start(line.byte(0)) or line.byte(0) == '@') then continue
-    let i : u64 = 0
-    let known = false
-    let constant = false
-    while i < line.len()
-      if line.byte(i) == '(' and not known then i += line[i..line.len()].find(")") ?? break
-      if not is_word_start(line.byte(i)) then
-        i += 1
-        continue
-      let lo = i
-      while i < line.len() and (is_word_byte(line.byte(i)) or line.byte(i) == '.')
-        i += 1
-      let word = line[lo..i].clone()
-      if known then
-        names.defs.push("$home.$word")
-        if constant then names.consts.push("$home.$word")
-        let inputs = i + (line[i..line.len()].find("(") ?? break)
-        let first = line[inputs + 1..line.len()].clone()
-        if word.contains(".") and (first.starts_with("mut ") or first.starts_with("move ")) then
-          names.changing.push(last_part(word))
-        break
-      if word == "namespace" then
-        while i < line.len() and line.byte(i) == ' '
-          i += 1
-        let from_ = i
-        while i < line.len() and (is_word_byte(line.byte(i)) or line.byte(i) == '.')
-          i += 1
-        home = line[from_..i].clone()
-        break
-      constant = word == "const"
-      known = case word of
-        "fn" | "struct" | "enum" | "const" | "type" | "trait" | "service" | "layer" | "bundle" -> true
-        _ -> false
+  let depth : u64 = 0
+  for i in 0..toks.len() - 1
+    let word = toks[i].text(src)
+    if opens(word) then depth += 1
+    if closes(word) and depth > 0 then depth -= 1
+    if depth > 0 or toks[i].kind != .Word or toks[i + 1].kind != .Word then continue
+    if word == "namespace" then
+      let (path, _) = path_at(src, toks, i + 1)
+      home = path
+    if not (word is ("fn" | "struct" | "enum" | "const" | "type" | "trait" | "service" | "layer" | "bundle")) then continue
+    let (name, next) = path_at(src, toks, i + 1)
+    names.defs.push("$home.$name")
+    if word != "fn" or not name.contains(".") then continue
+    let open_ = std.num.max(next, angle_end(src, toks, next))
+    if open_ + 1 < toks.len() and toks[open_ + 1].text(src) is ("mut" | "move") then names.changing.push(last_part(name))
 
 --- `src`, already parsed, as Blood. `names` are the whole package's.
 pub def translate_one(from_, src, to_ : str, parsed : Parsed, mut names : Names) -> Draft =
@@ -310,10 +301,18 @@ def find_generated(root, src : str, mut out : Vec str)
 pub def write_build(p : Project, b : Build)
   needs Fs
   fails IoError, Malformed, Occupied =
+  -- All of it is checked before any of it is touched.
+  stays_home(p)?
   let old : Vec str = []
   for src in p.srcs
-    if Fs.exists("${p.root}/${joined(src, FOLDER)}")? then stays_in(p.root, joined(src, FOLDER))?
-    find_generated(p.root, src, mut old)?
+    if Fs.exists("${p.root}/${joined(src, FOLDER)}")? then
+      no_link(p.root, joined(src, FOLDER))?
+      find_generated(p.root, src, mut old)?
+  for m in b.made
+    let folder = m.to_[0..m.to_.rfind("/") ?? 0].clone()
+    while folder.contains("/") and not Fs.exists("${p.root}/$folder")?
+      folder = folder[0..folder.rfind("/") ?? 0].clone()
+    if Fs.exists("${p.root}/$folder")? then no_link(p.root, folder)?
   for f in old
     if any_made(b, f) then continue
     if Fs.read_text("${p.root}/$f")?.starts_with(BANNER) then Fs.remove("${p.root}/$f")?
@@ -324,21 +323,27 @@ pub def write_build(p : Project, b : Build)
       if now == m.text then continue
       if not now.starts_with(BANNER) then
         fail Occupied { message = "${m.to_} wasn't made by blood-ml, so it was left alone; move it out of the generated folder" }
-    let folder = path[0..path.rfind("/") ?? 0].clone()
-    Fs.make_dir_all(folder)?
-    stays_in(p.root, folder[p.root.len() + 1..folder.len()].clone())?
+    Fs.make_dir_all(path[0..path.rfind("/") ?? 0].clone())?
     std.sys.write_text(path, m.text)?
 
---- Refuses `rel`, a generated folder or one in it, when a link there leads somewhere else: what is there
---- isn't ours to write or delete.
-def stays_in(root, rel : str)
+--- Refuses a project whose sources are somewhere else, through a link or a `..`: nothing there is ours to
+--- write or delete, and Blood wouldn't read it either.
+pub def stays_home(p : Project)
   needs Fs
   fails IoError, Occupied =
-  let at = "/$rel/".find("/$FOLDER/") ?? 0
-  -- The source folder itself may be a link.
-  let home = Fs.resolve(if at == 0 then root.clone() else "$root/${rel[0..at - 1]}")?
-  if Fs.resolve("$root/$rel")? != "$home/${rel[at..rel.len()]}" then
-    fail Occupied { message = "$rel is a link to another place, so nothing in it was changed; delete the link, and blood-ml makes the folder itself" }
+  for src in p.srcs
+    if src.starts_with("/") or "/$src/".contains("/../") then
+      fail Occupied { message = "the source folder $src is outside its package, so nothing in it was changed" }
+    if not src.is_empty() and Fs.exists("${p.root}/$src")? then no_link(p.root, src)?
+
+--- Refuses `rel` when a link in it leads somewhere else.
+def no_link(root, rel : str)
+  needs Fs
+  fails IoError, Occupied =
+  let real = Fs.resolve("$root/$rel")?
+  -- On a Mac `src` and `Src` are the same folder.
+  if std.text.ascii_lower_str(real) != std.text.ascii_lower_str("$root/$rel") then
+    fail Occupied { message = "$rel is a link to another place, so nothing in it was changed; put the folder itself there" }
 
 --- Something else is where the generated files would go.
 pub record Occupied

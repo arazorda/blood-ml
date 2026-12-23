@@ -300,6 +300,11 @@ test "refused, on the right line" =
       "newtype Id = u64\ndef f(id : Id) -> bool = id is Id(n)",
       "3: this always matches, so `is` has nothing to test"
     ),
+    (
+      "newtype Pair = (u64, u64)\ndef f(p : Pair) -> bool = p is Pair((_, _))",
+      "3: this always matches, so `is` has nothing to test"
+    ),
+    ("newtype Pair = (u64, u64)\ndef f(p : Pair) -> bool = p is Pair((1, n))", "3: `is` can't name a part of a tuple"),
     ("layer A provides B\n  let x = 3", "3: a layer's state needs its type"),
     ("def f() =\n  for x in xs\n    scope\n      break", "5: `break` only works inside `for`, `while` and `loop`"),
     ("def f(all : u64) = ()", "2: `all` is a keyword, so it can't be a parameter"),
@@ -617,10 +622,15 @@ test "a record can have a small name" =
   assert blood_of("def f() -> point = point { x = 1, y }").contains("point { x: 1, y }")
   assert blood_of("def f(p : point) -> u64 =\n  let point { x, .. } = p\n  x").contains("let point { x, .. } = p")
 
+test "a newtype round a tuple can be tested" =
+  assert blood_of("newtype Pair = (u64, u64)\ndef f(p : Pair) -> bool = p is Pair((1, _))").contains("match p { Pair { raw: (1, _) } => true, _ => false }")
+
 test "what is nested too deeply is refused, not crashed on" =
   let deep = "def f() -> u64 = ${repeat("(", 3000)}1${repeat(")", 3000)}"
   assert complaint(deep) == "2: this is nested too deeply"
   assert complaint("def f() -> u64 = 1${repeat(" + 1", 3000)}") == "2: this is nested too deeply"
   assert complaint("def f(x : ${repeat("(", 3000)}u64${repeat(")", 3000)}) = ()") == "2: this is nested too deeply"
   assert complaint("def f() -> u64 = a${repeat(".b", 3000)}") == "2: this is nested too deeply"
+  assert complaint("def f(x : u64) -> u64 =\n  x\n${repeat("  |> g\n", 3000)}") == "1003: this is nested too deeply"
   assert blood_of("def f() -> u64 = 1${repeat(" + 1", 100)}").contains("1 + 1")
+  assert blood_of("def f(x : u64) -> u64 =\n  x\n${repeat("  |> g\n", 100)}").contains("g(g(")

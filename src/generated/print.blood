@@ -112,15 +112,6 @@ pub fn Printer.has_note(p: Printer, s: Span) -> bool {
     p.notes.any({ n => n.at > s.lo && n.at < s.hi })
 }
 
-/// Whether there is a comment beside one of `spans`, on its line or before the next.
-pub fn Printer.has_note_between(p: Printer, spans: Vec<Span>) -> bool {
-    for i in 0..spans.len() {
-        let next = if i + 1 < spans.len() { spans[i + 1].lo } else { line_end(p.src, spans[i].hi) }
-        if (p.notes.any({ n => n.at >= spans[i].hi && n.at < next })) { return true }
-    }
-    false
-}
-
 /// Writes `id` on the rest of this line if it goes there, and otherwise nothing.
 priv fn Printer.tries(mut p: Printer, a: Ast, id: ExprId, least: u64, last: bool) -> bool {
     if p.flat {
@@ -198,13 +189,22 @@ priv fn hangs(a: Ast, id: ExprId) -> bool {
 }
 
 /// Whether there is a comment between the brackets that end at `hi`, but in none of the `spans` there.
-priv fn Printer.has_loose_note(p: Printer, spans: Vec<Span>, hi: u64) -> bool {
+pub fn Printer.has_loose_note(p: Printer, spans: Vec<Span>, hi: u64) -> bool {
     for i in p.next..p.notes.len() {
         let at = p.notes[i].at
         if at >= hi { return false }
         if (!spans.any({ s => s.lo < at && at < s.hi })) { return true }
     }
     false
+}
+
+/// Where the next `)` from `at` is that isn't in a comment.
+pub fn Printer.closing(p: Printer, at: u64) -> u64 {
+    let i = at
+    while i < p.src.len() && p.src.byte(i) != ')' {
+        i = if p.src[i..p.src.len()].starts_with("//") { line_end(p.src, i) } else { i + 1 }
+    }
+    i
 }
 
 /// Things in brackets, on this line or on one each. `spans` are where the Blood has them, and `hi` where
@@ -602,7 +602,7 @@ priv fn Printer.string(mut p: Printer, a: Ast, parts: Vec<StrPart>, block: bool,
 
 priv fn Printer.call(mut p: Printer, a: Ast, id: ExprId, callee: ExprId, args: Vec<Arg>, last: bool) {
     p.expr(a, callee, if (a.exprs[callee.raw].kind is .Applied { .. }) { 14 } else { 15 }, false)
-    if gives_unit(a, callee, args) {
+    if gives_unit(a, callee, args) && (p.flat || !p.has_loose_note([a.exprs[args[0].value.raw].span], a.exprs[id.raw].span.hi)) {
         p.put(" ()")
         return
     }

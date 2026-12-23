@@ -224,6 +224,14 @@ pub fn is_unread(rel: str) -> bool {
     false
 }
 
+/// The same for a file in no package, by its whole path. Only its own folder counts as hidden, as there
+/// may be one round everything.
+pub fn is_unread_alone(path: str) -> bool {
+    let parts = [ "${part}" for part in path.split("/") ]
+    let n = parts.len()
+    n > 1 && (parts[n - 2].starts_with(".") || path.contains("/${FOLDER}/"))
+}
+
 /// The `.mbl` files under `src`.
 pub fn ml_files(p: Project, src: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
     let out: Vec<str> = []
@@ -250,53 +258,30 @@ pub fn translate(p: Project) -> Build needs { std.sys.Fs } fails { std.sys.IoErr
     b
 }
 
-/// Adds what a hand-written file defines, and which of its methods may change what they are called on. A definition starts in the first column,
-/// after any `@..` and words such as `pub`.
+/// Adds what a hand-written file defines, and which of its methods may change what they are called on. One
+/// that Blood couldn't read either adds nothing.
 pub fn add_blood_names(src: str, mut names: Names) {
+    let toks = match (try lex_blood(src)) {
+        .Ok(BloodLexed { tokens, .. }) => tokens,
+        .Err(_) => return,
+    }
     let home = ""
-    for line in src.split("\n") {
-        if line.is_empty() || !(is_word_start(line.byte(0)) || line.byte(0) == '@') { continue }
-        let i: u64 = 0
-        let known = false
-        let constant = false
-        while i < line.len() {
-            if line.byte(i) == '(' && !known { i += line[i..line.len()].find(")") ?? break }
-            if !is_word_start(line.byte(i)) {
-                i += 1
-                continue
-            }
-            let lo = i
-            while i < line.len() && (is_word_byte(line.byte(i)) || line.byte(i) == '.') {
-                i += 1
-            }
-            let word = line[lo..i].clone()
-            if known {
-                names.defs.push("${home}.${word}")
-                if constant { names.consts.push("${home}.${word}") }
-                let inputs = i + (line[i..line.len()].find("(") ?? break)
-                let first = line[(inputs + 1)..line.len()].clone()
-                if word.contains(".") && (first.starts_with("mut ") || first.starts_with("move ")) {
-                    names.changing.push(last_part(word))
-                }
-                break
-            }
-            if word == "namespace" {
-                while i < line.len() && line.byte(i) == ' ' {
-                    i += 1
-                }
-                let from_ = i
-                while i < line.len() && (is_word_byte(line.byte(i)) || line.byte(i) == '.') {
-                    i += 1
-                }
-                home = line[from_..i].clone()
-                break
-            }
-            constant = word == "const"
-            known = match word {
-                "fn" | "struct" | "enum" | "const" | "type" | "trait" | "service" | "layer" | "bundle" => true,
-                _ => false,
-            }
+    let depth: u64 = 0
+    for i in 0..(toks.len() - 1) {
+        let word = toks[i].text(src)
+        if opens(word) { depth += 1 }
+        if closes(word) && depth > 0 { depth -= 1 }
+        if depth > 0 || toks[i].kind != .Word || toks[i + 1].kind != .Word { continue }
+        if word == "namespace" {
+            let (path, _) = path_at(src, toks, i + 1)
+            home = path
         }
+        if !(word is "fn" | "struct" | "enum" | "const" | "type" | "trait" | "service" | "layer" | "bundle") { continue }
+        let (name, next) = path_at(src, toks, i + 1)
+        names.defs.push("${home}.${name}")
+        if word != "fn" || !name.contains(".") { continue }
+        let open_ = std.num.max(next, angle_end(src, toks, next))
+        if open_ + 1 < toks.len() && (toks[open_ + 1].text(src) is "mut" | "move") { names.changing.push(last_part(name)) }
     }
 }
 
@@ -320,10 +305,20 @@ priv fn find_generated(root: str, src: str, mut out: Vec<str>) needs { std.sys.F
 /// Writes what changed, and deletes generated files whose source is gone. A file is only ever
 /// replaced or deleted when it carries our first line.
 pub fn write_build(p: Project, b: Build) needs { std.sys.Fs } fails { std.sys.IoError, Malformed, Occupied } {
+    stays_home(p)?
     let old: Vec<str> = []
     for src in p.srcs {
-        if (std.sys.Fs.exists("${p.root}/${joined(src, FOLDER)}")?) { stays_in(p.root, joined(src, FOLDER))? }
-        find_generated(p.root, src, mut old)?
+        if (std.sys.Fs.exists("${p.root}/${joined(src, FOLDER)}")?) {
+            no_link(p.root, joined(src, FOLDER))?
+            find_generated(p.root, src, mut old)?
+        }
+    }
+    for m in b.made {
+        let folder = m.to_[0..(m.to_.rfind("/") ?? 0)].clone()
+        while (folder.contains("/") && !std.sys.Fs.exists("${p.root}/${folder}")?) {
+            folder = folder[0..(folder.rfind("/") ?? 0)].clone()
+        }
+        if (std.sys.Fs.exists("${p.root}/${folder}")?) { no_link(p.root, folder)? }
     }
     for f in old {
         if any_made(b, f) { continue }
@@ -338,20 +333,27 @@ pub fn write_build(p: Project, b: Build) needs { std.sys.Fs } fails { std.sys.Io
                 fail Occupied { message: "${m.to_} wasn't made by blood-ml, so it was left alone; move it out of the generated folder" }
             }
         }
-        let folder = path[0..(path.rfind("/") ?? 0)].clone()
-        std.sys.Fs.make_dir_all(folder)?
-        stays_in(p.root, folder[(p.root.len() + 1)..folder.len()].clone())?
+        std.sys.Fs.make_dir_all(path[0..(path.rfind("/") ?? 0)].clone())?
         std.sys.write_text(path, m.text)?
     }
 }
 
-/// Refuses `rel`, a generated folder or one in it, when a link there leads somewhere else: what is there
-/// isn't ours to write or delete.
-priv fn stays_in(root: str, rel: str) needs { std.sys.Fs } fails { std.sys.IoError, Occupied } {
-    let at = "/${rel}/".find("/${FOLDER}/") ?? 0
-    let home = std.sys.Fs.resolve(if at == 0 { root.clone() } else { "${root}/${rel[0..(at - 1)]}" })?
-    if (std.sys.Fs.resolve("${root}/${rel}")? != "${home}/${rel[at..rel.len()]}") {
-        fail Occupied { message: "${rel} is a link to another place, so nothing in it was changed; delete the link, and blood-ml makes the folder itself" }
+/// Refuses a project whose sources are somewhere else, through a link or a `..`: nothing there is ours to
+/// write or delete, and Blood wouldn't read it either.
+pub fn stays_home(p: Project) needs { std.sys.Fs } fails { std.sys.IoError, Occupied } {
+    for src in p.srcs {
+        if (src.starts_with("/") || "/${src}/".contains("/../")) {
+            fail Occupied { message: "the source folder ${src} is outside its package, so nothing in it was changed" }
+        }
+        if (!src.is_empty() && std.sys.Fs.exists("${p.root}/${src}")?) { no_link(p.root, src)? }
+    }
+}
+
+/// Refuses `rel` when a link in it leads somewhere else.
+priv fn no_link(root: str, rel: str) needs { std.sys.Fs } fails { std.sys.IoError, Occupied } {
+    let real = std.sys.Fs.resolve("${root}/${rel}")?
+    if (std.text.ascii_lower_str(real) != std.text.ascii_lower_str("${root}/${rel}")) {
+        fail Occupied { message: "${rel} is a link to another place, so nothing in it was changed; put the folder itself there" }
     }
 }
 

@@ -99,8 +99,6 @@ pub record Names
   pub changing : Vec str = []
   --- Those with a `_` that some file uses for whatever it likes.
   pub words    : Vec str = []
-  --- Those of constants.
-  pub consts   : Vec str = []
   deriving Default
 
 --- The commonest methods of Blood's own types that only read.
@@ -121,7 +119,6 @@ pub def Names.add(mut n : Names, m : Module) =
     if item_name(it) is .Some(name) then
       let full = "$home.${name.text}"
       if it.kind is .Newtype { .. } then n.newtypes.push(full.clone())
-      if it.kind is .Const { .. } then n.consts.push(full.clone())
       n.defs.push(full)
     case it.kind of
       .Def { sig, .. } if sig.name.text.contains(".") -> n.add_method(sig)
@@ -986,7 +983,7 @@ def Emitter.is_(mut o : Emitter, a : Ast, value : ExprId, pat : PatId) =
     raws.push(".raw")
     inner = sub
   let p = a.pats[inner.raw]
-  if inner != pat and p.kind is (.Wild | .Name { .. } | .Tuple { .. }) and not names_constant(p.kind) then
+  if inner != pat and o.always_fits(a, inner) then
     o.errors.push(bad(a.pats[pat.raw].span, "this always matches, so `is` has nothing to test",
       "read the value with `.raw`, or take it apart with `let` or `case`"))
   if p.kind is .Or { alts } then
@@ -1009,7 +1006,9 @@ def Emitter.is_(mut o : Emitter, a : Ast, value : ExprId, pat : PatId) =
     o.pat(a, pat)
     o.put(" => true, _ => false }")
     return
-  if not is_place(a, value) then
+  if p.kind is .Tuple { .. } then
+    o.errors.push(bad(p.span, "`is` can't name a part of a tuple", "take the value apart with `case`"))
+  else if not is_place(a, value) then
     o.errors.push(bad(a.exprs[value.raw].span, "`is` can only take a name out of a newtype when the value has a name too", "name this with `let` first, or use `case`"))
   o.put("(match ")
   o.header(a, value)
@@ -1018,6 +1017,15 @@ def Emitter.is_(mut o : Emitter, a : Ast, value : ExprId, pat : PatId) =
   o.put("$raws is ")
   o.pat(a, inner)
   o.put(")")
+
+--- Whether the pattern `id` takes whatever it is given.
+def Emitter.always_fits(o : Emitter, a : Ast, id : PatId) -> bool =
+  if o.newtype_inside(a, id) is .Some(sub) then return o.always_fits(a, sub)
+  case a.pats[id.raw].kind of
+    .Wild -> true
+    .Name { .. } -> not names_constant(a.pats[id.raw].kind)
+    .Tuple { items } -> items.all(\x -> o.always_fits(a, x))
+    _ -> false
 
 --- `OrderId { .. }` for the newtypes round what `id` tests, one in the other.
 def Emitter.any_inside(o : Emitter, a : Ast, id : PatId) -> str =

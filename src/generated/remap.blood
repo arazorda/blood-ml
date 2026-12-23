@@ -171,8 +171,10 @@ pub fn explain(m: Made, r: Refusal, span: Span) -> Diag {
         }
         "service_wiring" if q.len() > 0 => {
             let s = q[0].clone()
-            let layer = if quoted(message)[0].starts_with("std.sys.") { "`provide std.sys.Host`" } else { "`provide` and a layer for it" }
-            bad(span, "this needs `${s}`, which the function doesn't say", "add `needs ${s}` under the signature, or supply it with ${layer}")
+            if message.contains("is the whole machine") {
+                return bad(span, "only `main` and tests can provide `${s}`", "add `needs` for what this uses, such as `needs std.sys.Fs`, under the signature")
+            }
+            bad(span, "this needs `${s}`, which the function doesn't say", if quoted(message)[0].starts_with("std.sys.") { "add `needs ${s}` under the signature; `main` and tests supply it with `provide std.sys.Host`" } else { "add `needs ${s}` under the signature, or supply it with `provide` and a layer for it" })
         }
         "cannot_mutate_immutable_borrow" => {
             bad(span, "this is only borrowed, so it can't be changed", "write `mut` before the parameter, or change a `.clone()`")

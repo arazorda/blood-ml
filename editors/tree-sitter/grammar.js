@@ -3,6 +3,8 @@
 module.exports = grammar({
   name: 'mbl',
   extras: $ => [/\s/, $.doc, $.comment],
+  // `src/scanner.c` reads it.
+  externals: $ => [$._fenced],
   word: $ => $.identifier,
   conflicts: $ => [],
 
@@ -83,7 +85,7 @@ module.exports = grammar({
     // `"""` with holes, over several lines; and `r".."`, `r#".."#`, `b".."` and `c".."` without.
     text: $ => seq('"""', repeat(choice($.escape, $.hole, $.variable, $._lines)), token.immediate(prec(5, '"""'))),
     _lines: $ => token.immediate(prec(3, /[^"\\$]+|\$|"/)),
-    raw: $ => token(choice(/r"[^"]*"/, /r#"([^"]|"+[^"#])*"+#/, /r##"([^"]|"+[^"#]|"+#[^"#])*"+##/, /r###"([^"]|"+[^"#]|"+#[^"#]|"+##[^"#])*"+###/, /[bc]"([^"\\\n]|\\.)*"/)),
+    raw: $ => choice(token(choice(/r"[^"]*"/, /[bc]"([^"\\\n]|\\.)*"/)), $._fenced),
     // `@inline`, and the type in `f @u64(x)`: the queries tell them apart.
     attribute: $ => /@[a-z_][A-Za-z0-9_.]*/,
     escape: $ => token.immediate(prec(4, choice(/\\./, '$$'))),

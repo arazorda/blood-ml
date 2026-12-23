@@ -556,9 +556,33 @@ test "a file that stops short is refused" =
 
 test "a constant isn't the type variable of its name" =
   let const_ = "struct A { n: u64 }\nconst T: A = A { n: 7 }\n"
-  assert converted("${const_}fn f<T>(x: T, r#t: A) -> u64 { T.n }").contains("def f(x : a, t : A) -> u64 = T.n")
-  assert converted("${const_}fn f<T: Zero>(x: T) -> T { T.zero() }").contains("t.zero()")
-  assert converted("struct A { n: u64 }\nfn f<T>(x: T, T: A) -> u64 { T.n() }").contains("= T.n()")
+  let doubled = "! `T` is a type variable here, and something else too"
+  assert converted("fn f<T: Zero>(x: T) -> T { T.zero() }").contains("t.zero()")
+  assert converted("${const_}fn f() -> u64 { T.n }").contains("T.n")
+  assert converted("${const_}fn f<T>(x: T) -> u64 { T.n }") == doubled
+  assert converted("struct A { n: u64 }\n  const r#T: A = A { n: 7 }\nfn f<T>(x: T) -> u64 { T.n }") == doubled
+  -- What the definition names itself, wherever it does.
+  assert converted("fn f<T>(x: T, T: A) -> u64 { T.n() }") == doubled
+  assert converted("fn f<T: Get>(x: T) -> u64 {\n    let T = T.get()\n    T\n}") == doubled
+  assert converted("fn f<T: Get>(x: T) -> u64 {\n    if true { let T = 1 }\n    T.get()\n}") == doubled
+  assert converted("fn f<T: Get>(x: T) -> u64 {\n    g({ T => T + 1 })\n    T.get()\n}") == doubled
+  assert converted("fn f<T: Get>(x: T) -> u64 {\n    match x { .Some(T) => T, _ => T.get() }\n}") == doubled
+  assert converted("fn f<t: Get>(x: t) -> u64 {\n    let y = [t.get() for t in x]\n    0\n}").starts_with("! `t` is a type variable")
+
+test "names of the package count wherever they are written" =
+  let names = Names {}
+  add_blood_names("namespace m\n\n  const r#t: u64 = 8\n@inline\npub fn S.a.get<T>(mut s: S) { let x = { const_ } }\nservice Fs { fn no() }\n", mut names)
+  assert names.defs == ["m.t", "m.S.a.get", "m.Fs"]
+  assert names.changing == ["get"]
+  -- `t` is taken, so the variable gets another letter.
+  let out = convert("namespace m\n\nfn f<T: Zero>(x: T) -> T { T.zero() }\n", names)
+  assert out is .Ok(s) and s.contains("a.zero()")
+
+test "nested too deeply to read" =
+  assert converted("fn f() -> u64 { ${repeat("(", 4000)}1${repeat(")", 4000)} }") == "! this is nested too deeply"
+  assert converted("fn f() -> u64 { 1${repeat(" + 1", 4000)} }") == "! this is nested too deeply"
+  assert converted("fn f() -> u64 { a${repeat(".b()", 4000)} }") == "! this is nested too deeply"
+  assert converted("fn f(x: ${repeat("(", 4000)}u64${repeat(")", 4000)}) {}") == "! this is nested too deeply"
 
 test "a function that gives a function can fail" =
   assert converted("priv fn f() -> fn(u64) -> u64 fails { E } { { x => x } }\n") == "def f() -> fn u64 -> u64\n  fails E =\n  \\x -> x\n"
@@ -570,3 +594,8 @@ test "`let assert`, and records with small names" =
 
 test "comments stay between their brackets" =
   assert converted("priv fn f() {\n    g(\n        // first\n        3\n    )\n    h(1, // one\n        2\n        // last\n    )\n}\n") == "def f() =\n  g(\n    -- first\n    3\n  )\n  h(\n    1, -- one\n    2\n    -- last\n  )\n"
+
+test "comments between a function's own brackets" =
+  assert converted("priv fn k(\n    // count\n    n: u64\n) -> u64 { n }\n") == "def k(\n  -- count\n  n : u64\n) -> u64 = n\n"
+  assert converted("priv fn k(n: u64, // how many\n    s: str\n    // last (of them)\n) -> u64 { n }\n") == "def k(\n  n : u64, -- how many\n  s : str\n  -- last (of them)\n) -> u64 = n\n"
+  assert converted("priv fn u() -> R {\n    .Ok(\n        // unit\n        ()\n    )\n}\n") == "def u() -> R =\n  .Ok(\n    -- unit\n    ()\n  )\n"

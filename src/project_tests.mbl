@@ -6,7 +6,12 @@ import std.sys (Fs, IoError, MemFs)
 def build(root : str)
   needs Fs
   fails IoError, std.Malformed, Occupied, NotFound =
-  case find_project("$root/src")? of
+  build_from("$root/src")?
+
+def build_from(folder : str)
+  needs Fs
+  fails IoError, std.Malformed, Occupied, NotFound =
+  case find_project(folder)? of
     .Some(p) ->
       let b = translate(p)?
       write_build(p, b)?
@@ -61,7 +66,33 @@ test "a link out of the generated folder is left alone" =
     assert refused
     assert Fs.list("$root/theirs")?.len() == 1
 
+test "sources outside the package are left alone" =
+  provide std.sys.Host
+    let dir = std.test.TempDir.new()?
+    defer dir.close_quiet()
+    let root = Fs.resolve(dir.path())?
+    package_at("$root/theirs")?
+    Fs.make_dir_all("$root/theirs/src/generated")?
+    std.sys.write_text("$root/theirs/src/generated/gone.blood", BANNER)?
+    Fs.make_dir_all("$root/linked")?
+    std.sys.write_text("$root/linked/package.blood", "Package { name: \"p\" }\n")?
+    Fs.symlink("$root/theirs/src", "$root/linked/src")?
+    Fs.make_dir_all("$root/above/src")?
+    std.sys.write_text("$root/above/package.blood", "Package { name: \"p\", src: \"../theirs/src\" }\n")?
+    for (package, why) in [("linked", "src is a link"), ("above", "the source folder ../theirs/src is outside")]
+      let refused =
+        try
+          build_from("$root/$package")?
+          false
+        catch
+          Occupied { message } -> message.starts_with(why)
+          _ -> rethrow
+      assert refused
+    assert Fs.list("$root/theirs/src/generated")?.len() == 1
+
 test "folders that are never read" =
+  assert is_unread_alone("/x/generated/deep/a.blood") and is_unread_alone("/x/.cache/a.blood")
+  assert not is_unread_alone("/x/.t3/deep/a.blood") and not is_unread_alone("/a.blood")
   assert is_unread("src/generated/a.blood") and is_unread(".cache/a.blood")
   assert not is_unread("src/a.blood") and not is_unread("generated.blood")
 

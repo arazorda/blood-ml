@@ -1290,32 +1290,29 @@
       }
     },
     "raw": {
-      "type": "TOKEN",
-      "content": {
-        "type": "CHOICE",
-        "members": [
-          {
-            "type": "PATTERN",
-            "value": "r\"[^\"]*\""
-          },
-          {
-            "type": "PATTERN",
-            "value": "r#\"([^\"]|\"+[^\"#])*\"+#"
-          },
-          {
-            "type": "PATTERN",
-            "value": "r##\"([^\"]|\"+[^\"#]|\"+#[^\"#])*\"+##"
-          },
-          {
-            "type": "PATTERN",
-            "value": "r###\"([^\"]|\"+[^\"#]|\"+#[^\"#]|\"+##[^\"#])*\"+###"
-          },
-          {
-            "type": "PATTERN",
-            "value": "[bc]\"([^\"\\\\\\n]|\\\\.)*\""
+      "type": "CHOICE",
+      "members": [
+        {
+          "type": "TOKEN",
+          "content": {
+            "type": "CHOICE",
+            "members": [
+              {
+                "type": "PATTERN",
+                "value": "r\"[^\"]*\""
+              },
+              {
+                "type": "PATTERN",
+                "value": "[bc]\"([^\"\\\\\\n]|\\\\.)*\""
+              }
+            ]
           }
-        ]
-      }
+        },
+        {
+          "type": "SYMBOL",
+          "name": "_fenced"
+        }
+      ]
     },
     "attribute": {
       "type": "PATTERN",
@@ -1621,7 +1618,12 @@
   ],
   "conflicts": [],
   "precedences": [],
-  "externals": [],
+  "externals": [
+    {
+      "type": "SYMBOL",
+      "name": "_fenced"
+    }
+  ],
   "inline": [],
   "supertypes": [],
   "reserved": {}

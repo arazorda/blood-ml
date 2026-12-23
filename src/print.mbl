@@ -99,13 +99,6 @@ pub def blank_before(src : str, at : u64) -> bool =
 
 pub def Printer.has_note(p : Printer, s : Span) -> bool = p.notes.any \n -> n.at > s.lo and n.at < s.hi
 
---- Whether there is a comment beside one of `spans`, on its line or before the next.
-pub def Printer.has_note_between(p : Printer, spans : Vec Span) -> bool =
-  for i in 0..spans.len()
-    let next = if i + 1 < spans.len() then spans[i + 1].lo else line_end(p.src, spans[i].hi)
-    if p.notes.any(\n -> n.at >= spans[i].hi and n.at < next) then return true
-  false
-
 -- ---------- Layout ----------
 
 --- Writes `id` on the rest of this line if it goes there, and otherwise nothing.
@@ -173,12 +166,19 @@ def hangs(a : Ast, id : ExprId) -> bool =
     _ -> false
 
 --- Whether there is a comment between the brackets that end at `hi`, but in none of the `spans` there.
-def Printer.has_loose_note(p : Printer, spans : Vec Span, hi : u64) -> bool =
+pub def Printer.has_loose_note(p : Printer, spans : Vec Span, hi : u64) -> bool =
   for i in p.next..p.notes.len()
     let at = p.notes[i].at
     if at >= hi then return false
     if not spans.any(\s -> s.lo < at and at < s.hi) then return true
   false
+
+--- Where the next `)` from `at` is that isn't in a comment.
+pub def Printer.closing(p : Printer, at : u64) -> u64 =
+  let i = at
+  while i < p.src.len() and p.src.byte(i) != ')'
+    i = if p.src[i..p.src.len()].starts_with("//") then line_end(p.src, i) else i + 1
+  i
 
 --- Things in brackets, on this line or on one each. `spans` are where the Blood has them, and `hi` where
 --- the brackets end.
@@ -505,7 +505,7 @@ def Printer.string(mut p : Printer, a : Ast, parts : Vec StrPart, block : bool, 
 
 def Printer.call(mut p : Printer, a : Ast, id : ExprId, callee : ExprId, args : Vec Arg, last : bool) =
   p.expr(a, callee, if a.exprs[callee.raw].kind is .Applied { .. } then 14 else 15, false)
-  if gives_unit(a, callee, args) then
+  if gives_unit(a, callee, args) and (p.flat or not p.has_loose_note([a.exprs[args[0].value.raw].span], a.exprs[id.raw].span.hi)) then
     p.put(" ()")
     return
   let n = args.len()

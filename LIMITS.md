@@ -89,7 +89,7 @@ These hold in hand-written `.blood` files too.
 | A `where` helper sees its function's parameters, not its `let`s. It may change the `mut` and `move` ones, but not give them away. One it calls an unfamiliar method on counts as changed, so that helper can't run inside `all` or `fork`. It can't have helpers, and a trait's functions can't have any. | Pass the value in. |
 | Newtypes are only built and matched like functions when they come from `.mbl` files of the same package or workspace. | Elsewhere: `OrderId { raw = 5 }`. |
 | `xs.map(OrderId)` only works where the input is lent and is a simple value. | `\(move x) -> OrderId(move x)`, or `\x -> OrderId(x.clone())`. |
-| `id is OrderId(n)` is refused because it always matches; `is (OrderId(1) \| OrderId(2))` is refused too, and so is a name taken out of something without one: `f() is Limit(.Some(n))`. | `.raw` or `case`; `is OrderId(1 \| 2)`; `let x = f()` first. |
+| `id is OrderId(n)` is refused because it always matches; `is (OrderId(1) \| OrderId(2))` is refused too, and so is a name taken out of something without one: `f() is Limit(.Some(n))`. Nor can `is` name a part of a tuple. | `.raw` or `case`; `is OrderId(1 \| 2)`; `let x = f()` first. |
 | `all`, `race`, `race_ok`, `scope`, `fork`, `with_timeout` and `quote` are keywords, though Blood lets you use them as names. | Rename on import: `import a.b (all as every)`. After a dot they are fine: `xs.all(f)`, `P { scope = s }`. |
 | Types for a call go after the whole name: `Option.None @u64`, not `Option @u64.None`. | Blood takes them in either place. |
 | Several steps can't stand inside a line, as in Blood's `f({ let a = 1; a })`. | Name the value with `let`. |
@@ -115,7 +115,7 @@ These hold in hand-written `.blood` files too.
 ### Tools
 
 * A `where` helper's name in the Blood gets a `_` at its end when anything in the package already has it, as in `cost_tax_`. Nothing in a `.mbl` file can call it by that name.
-* If the generated folder, or one in it, is a link to another place, nothing there is written or deleted. Delete the link.
+* A source folder outside its package, through a link or a `..`, is refused before anything is written, as Blood refuses it too. So is a link in the generated folder. Put the folder itself there.
 * `blood-ml fmt` doesn't break or join lines, so a long line stays long.
 * `blood-ml fmt` won't touch a file with a mistake in it. Neither will formatting on save.
 * `blood lint` reports on the generated files, and on downloaded packages.
@@ -127,7 +127,8 @@ These hold in hand-written `.blood` files too.
 * One thing blood-ml can't write stops the whole file, and only the first is reported. Fix it in the Blood, or move that definition to a file of its own.
 * In a type others can't see, fields lose their `pub`, which makes no difference.
 * Names that are keywords in blood-ml get a `_`. A `def` or a type of its own with such a name is refused, so rename it first. In a trait, service or layer any word can name a function.
-* A file under `generated/` or a hidden folder is left alone, because a `.mbl` file there would never be read.
+* A file under `generated/` or in a hidden folder is left alone, because a `.mbl` file there would never be read.
+* A definition that asks something of its type variable, as in `T.zero()`, is refused when the module has something else called `T`, or the definition names a value that. Give one of them another name first.
 * It reads older Blood too, such as `|x| x + 1` closures, but not a file without a `namespace`.
 * A `match` or a block inside a string is refused. Give it a name in the Blood first.
 * When `package.blood` lists its files in `batches`, those paths have to follow: a converted `pkg/tea/core/*.blood` is now `pkg/tea/generated/core/*.blood`. Until then Blood says that they "matched no files".

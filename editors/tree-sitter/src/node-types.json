@@ -963,6 +963,11 @@
     "fields": {}
   },
   {
+    "type": "raw",
+    "named": true,
+    "fields": {}
+  },
+  {
     "type": "self",
     "named": true,
     "fields": {}
@@ -1607,10 +1612,6 @@
     "named": false
   },
   {
-    "type": "raw",
-    "named": true
-  },
-  {
     "type": "record",
     "named": false
   },
@@ -1672,11 +1673,11 @@
   },
   {
     "type": "type",
-    "named": true
+    "named": false
   },
   {
     "type": "type",
-    "named": false
+    "named": true
   },
   {
     "type": "variable",
