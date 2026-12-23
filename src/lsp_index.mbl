@@ -1,0 +1,232 @@
+--- The editor keeps the trees it has read. An edit may change the names available even to files
+--- earlier in the build, so compare the package's names before reusing any of its Blood.
+module blood_ml
+
+import std.sys (Fs, IoError)
+
+pub record Checked
+  pub project : Project
+  pub folder  : str
+  pub drafts  : Vec Draft = []
+  pub trees   : Vec Parsed = []
+  pub index   : Vec Index = []
+  names       : Names = Names {}
+  helpers     : Vec (Vec str) = []
+
+pub def Checked.refresh(mut k : Checked, open : Map str str)
+  needs Fs
+  fails IoError, Malformed =
+  let p = k.project
+  let files : Vec (str, str) = []
+  let names = Names {}
+  for src in p.srcs
+    let found = ml_files(p, src)?
+    for f in open.keys_view()
+      if f.ends_with(".mbl") and not found.contains(f) and is_within(p.root, src, f)? then found.push(f.clone())
+    for f in found
+      let below = if src.is_empty() then f.clone() else f[src.len() + 1..f.len()].clone()
+      files.push((f.clone(), joined(src, "generated/${below[0..below.len() - 4]}.blood")))
+    for f in written_by_hand(p, src)?
+      add_blood_names(Fs.read_text("${p.root}/$f")?, mut names)
+  let same = files.len() == k.drafts.len()
+  for i in 0..files.len()
+    if same and (files[i].0 != k.drafts[i].made.from_ or files[i].1 != k.drafts[i].made.to_) then same = false
+  if not same then
+    k.trees.clear()
+    k.drafts.clear()
+    k.index.clear()
+    k.helpers.clear()
+  let sources : Vec str = []
+  let changed : Vec bool = []
+  for i in 0..files.len()
+    let f = files[i].0
+    let src = open.get_cloned(f) ?? Fs.read_text("${p.root}/$f")?
+    let fresh = not same or k.drafts[i].made.src != src
+    if not same then k.trees.push(parse(src))
+    else if fresh then k.trees[i] = parse(src)
+    names.add(k.trees[i].module)
+    changed.push(fresh)
+    sources.push(src)
+  let reuse = same and names.defs == k.names.defs and names.newtypes == k.names.newtypes and names.changing == k.names.changing and names.words == k.names.words
+  k.names = names.clone()
+  for i in 0..files.len()
+    -- Emitting a file adds just its lifted helpers to the names later files have to avoid.
+    if reuse and not changed[i] then
+      for h in k.helpers[i]
+        names.defs.push(h.clone())
+      continue
+    let before = names.defs.len()
+    let d = translate_one(files[i].0, sources[i], files[i].1, k.trees[i], mut names)
+    let added = names.defs.slice(before, names.defs.len())
+    let index = indexed(k.trees[i].module, mut d.made)
+    if same then
+      if added != k.helpers[i] then reuse = false
+      k.helpers[i] = added
+      k.drafts[i] = d
+      k.index[i] = index
+    else
+      k.helpers.push(added)
+      k.drafts.push(d)
+      k.index.push(index)
+
+--- Outline in source order. A child follows its parent, and a helper has no module path.
+pub record Symbol
+  name   : Name
+  whole  : Span
+  kind   : u64
+  depth  : u64 = 0
+  path   : str = ""
+  public : bool = false
+  params : Vec str = []
+
+pub record Index
+  symbols   : Vec Symbol = []
+  locals    : Vec Name = []
+  shorthand : Vec Span = []
+  imports   : Vec Import = []
+  sections  : Vec Name = []
+
+pub def Index.home(ix : Index, at : u64) -> str =
+  let home = ""
+  for section in ix.sections
+    if section.span.lo > at then break
+    home = section.text.clone()
+  home
+
+def piece(src : str, span : Span) -> str = src[span.lo..span.hi].clone()
+
+def param_labels(a : Ast, src : str, params : Vec Param) -> Vec str =
+  ["${access_word(p.access)}${p.name.text} : ${piece(src, a.types[p.ty.raw].span)}" for p in params]
+
+def Index.inputs(mut ix : Index, mut m : Made, a : Ast, sig : Signature) =
+  let labels = param_labels(a, m.src, sig.params)
+  ix.symbols[ix.symbols.len() - 1].params = labels.clone()
+  for i in 0..sig.params.len()
+    let n = sig.params[i].name
+    ix.locals.push(Name { text = labels[i].clone(), span = n.span })
+    for r in sig.from_ ?? []
+      if r.text == n.text then m.links.push(Link { at = r.span, name = r.text.clone(), to_ = .Here(n.span) })
+
+def Index.members(mut ix : Index, mut m : Made, a : Ast, members : Vec Member, parent : str, depth : u64, helpers : bool) =
+  for member in members
+    let n = member.sig.name
+    let hi = if member.body is .Some(b) then a.exprs[b.raw].span.hi else promise_end(a, member.sig)
+    let whole = Span { lo = n.span.lo, hi = hi }
+    let path = if parent.is_empty() then "" else "$parent.${n.text}"
+    ix.symbols.push(Symbol { name = n.clone(), whole, kind = if helpers then 12 else 6, depth, path, public = not member.private })
+    ix.inputs(mut m, a, member.sig)
+    ix.members(mut m, a, member.helpers, "", depth + 1, true)
+
+def Index.fields(mut ix : Index, a : Ast, fields : Vec FieldDecl, parent : str, depth : u64) =
+  for f in fields
+    let whole = Span { lo = f.name.span.lo, hi = a.types[f.ty.raw].span.hi }
+    ix.symbols.push(Symbol { name = f.name.clone(), whole, kind = 8, depth, path = "$parent.${f.name.text}", public = f.public })
+
+def indexed(mod_ : Module, mut m : Made) -> Index =
+  let ix = Index { imports = mod_.imports.clone(), sections = [mod_.name.clone()] }
+  let a = mod_.ast
+  let home = mod_.name.text.clone()
+  for it in mod_.items
+    let whole = it.span
+    case it.kind of
+      .Section { name, imports } ->
+        home = name.text.clone()
+        ix.sections.push(name.clone())
+        for i in imports
+          ix.imports.push(i.clone())
+        continue
+      .Test { title, .. } ->
+        ix.symbols.push(Symbol { name = Name { text = title.clone(), span = Span { lo = whole.lo, hi = whole.lo + 4 } }, whole, kind = 12 })
+        continue
+      .Impl { trait_, for_, members, .. } ->
+        let span = Span { lo = a.types[trait_.raw].span.lo, hi = a.types[for_.raw].span.hi }
+        ix.symbols.push(Symbol { name = Name { text = "impl ${piece(m.src, span)}", span }, whole, kind = 5 })
+        ix.members(mut m, a, members, "", 1, false)
+        continue
+      _ -> ()
+    let n = item_name(it) ?? continue
+    let path = "$home.${n.text}"
+    let kind : u64 = case it.kind of
+      .Def { .. } -> 12
+      .Const { .. } -> 14
+      .Data { .. } -> 10
+      .Trait { .. } | .Service { .. } -> 11
+      .Layer { .. } | .Bundle { .. } -> 2
+      _ -> 23
+    ix.symbols.push(Symbol { name = n, whole, kind, path = path.clone(), public = it.public })
+    case it.kind of
+      .Record { fields, .. } -> ix.fields(a, fields, path, 1)
+      .Data { variants, .. } ->
+        for v in variants
+          let full = "$path.${v.name.text}"
+          ix.symbols.push(Symbol { name = v.name.clone(), whole = v.name.span, path = full.clone(), kind = 22, depth = 1, public = not v.private })
+          if v.shape is .Fields { fields } then ix.fields(a, fields, full, 2)
+      .Def { sig, helpers, .. } ->
+        ix.inputs(mut m, a, sig)
+        ix.members(mut m, a, helpers, "", 1, true)
+      .Trait { members, .. } | .Service { members, .. } | .Layer { members, .. } -> ix.members(mut m, a, members, path, 1, false)
+      _ -> ()
+  for s in ix.symbols
+    if s.depth == 0 then continue
+    if not s.path.is_empty() then m.defs.push(Name { text = s.path.clone(), span = s.name.span })
+    m.links.push(Link { at = s.name.span, name = s.name.text.clone(), to_ = .Here(s.name.span) })
+  ix.uses(a, mut m)
+  ix
+
+--- The emitter notes the first part of a dotted expression. Extend only paths rooted at a
+--- module name or imported symbol, never an ordinary local's method call.
+def Index.uses(mut ix : Index, a : Ast, mut m : Made) =
+  let roots : Map u64 str = Map.new()
+  for l in m.links
+    if l.to_ is .Far(path) and not roots.contains(l.at.lo) then roots.insert(l.at.lo, path.clone())
+  for e in a.exprs
+    case e.kind of
+      .Let { pat, ty, .. } ->
+        let .Name { name } = a.pats[pat.raw].kind else continue
+        let label = if ty is .Some(t) then "$name : ${piece(m.src, a.types[t.raw].span)}" else ""
+        ix.locals.push(Name { text = label, span = a.pats[pat.raw].span })
+      .Field { base, name } ->
+        let owner = dotted(a, base)
+        if owner.is_empty() then continue
+        let lo = a.exprs[base.raw].span.lo
+        let path = extended(roots, lo, owner) ?? continue
+        let at = Span { lo = e.span.hi - name.len(), hi = e.span.hi }
+        m.links.push(Link { at, name = name.clone(), to_ = .Far("$path.$name") })
+      .Construct { head, fields, .. } ->
+        let owner = extended(roots, a.exprs[head.raw].span.lo, dotted(a, head)) ?? ""
+        for f in fields
+          if f.value is .None then ix.shorthand.push(f.name.span)
+          else if not owner.is_empty() then member_link(mut m, owner, f.name)
+      _ -> ()
+  for pat in a.pats
+    if pat.kind is .Record { path, fields, .. } then
+      let owner = extended(roots, pat.span.lo, path) ?? continue
+      for f in fields
+        if f.pat is .Some(_) then member_link(mut m, owner, f.name)
+
+def extended(roots : Map u64 str, lo : u64, owner : str) -> Option str =
+  if owner.is_empty() or owner.starts_with(".") then return .None
+  let first = roots.get_cloned(lo)?
+  .Some("$first${owner[owner.find(".") ?? owner.len()..owner.len()]}")
+
+def member_link(mut m : Made, owner : str, n : Name) =
+  m.links.push(Link { at = n.span, name = n.text.clone(), to_ = .Far("$owner.${n.text}") })
+
+--- A path outside this module, including a prelude name or an explicit full path.
+def qualified(ix : Index, name : str, at : u64) -> str =
+  let first = name[0..name.find(".") ?? name.len()].clone()
+  let home = ix.home(at)
+  for i in ix.imports
+    if i.alias.text == first and ix.home(i.alias.span.lo) == home then return "${i.path}${name[first.len()..name.len()]}"
+  for p in PRELUDE
+    if p == first then return "std.$name"
+  name.clone()
+
+def external(ix : Index, m : Made, at : u64) -> Option str =
+  for l in m.links
+    if l.at.lo > at or at >= l.at.hi or not stands_at(m.src, l.at.lo, l.name) then continue
+    let .Far(path) = l.to_ else continue
+    let prefix = "${ix.home(at)}."
+    let full = if path.starts_with(prefix) then qualified(ix, path[prefix.len()..path.len()].clone(), at) else path.clone()
+    if full.contains(".") then return .Some(full)
+  .None

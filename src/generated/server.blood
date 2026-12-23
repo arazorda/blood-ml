@@ -7,13 +7,6 @@ priv const PAUSE_NS: u64 = 120_000_000
 /// How long `blood lsp` stays when nobody asks it anything.
 priv const IDLE_NS: u64 = 300_000_000_000
 
-/// What the last check of a project found, for questions about it.
-pub struct Checked {
-    pub project: Project
-    pub folder: str
-    pub drafts: Vec<Draft>
-}
-
 pub struct Server {
     /// Whether columns are bytes, not UTF-16 units.
     pub bytes: bool = false
@@ -26,7 +19,9 @@ pub struct Server {
     /// Files that changed since the last check.
     pub stale: Vec<str> = []
     /// Files the editor shows problems in, and the project each was checked with.
+    pub errors: Map<str, Vec<Diag>> = Map.new()
     pub shown: Map<str, str> = Map.new()
+    pub suggestions: Map<str, Vec<str>> = Map.new()
     pub checked: Vec<Checked> = []
     /// The last message shown on its own, so that it is shown once.
     pub told: str = ""
@@ -83,12 +78,37 @@ priv fn Server.receive(mut s: Server, mut asker: Asker, body: str) needs { std.s
         .None => "",
     }
     let path = s.real_path(uri_path(text_at(v, "params.textDocument.uri")))
+    if method is "textDocument/didChange" | "textDocument/didClose" | "textDocument/didOpen" {
+        let _ = s.errors.remove(path)
+    }
     match method {
         "initialize" => {
             if field_at(v, "params.capabilities.general.positionEncodings") is .Some(list) {
                 s.bytes = list.encode().contains("\"utf-8\"")
             }
-            answer(id, "{\"capabilities\":{\"positionEncoding\":\"${if s.bytes { "utf-8" } else { "utf-16" }}\",\"textDocumentSync\":{\"openClose\":true,\"change\":1,\"save\":true},\"hoverProvider\":true,\"definitionProvider\":true,\"documentFormattingProvider\":true},\"serverInfo\":{\"name\":\"blood-ml\"}}")?
+            let encoding = if s.bytes { "utf-8" } else { "utf-16" }
+            let info = """
+        {
+          "capabilities": {
+            "positionEncoding": "${encoding}",
+            "textDocumentSync": {"openClose": true, "change": 1, "save": true},
+            "hoverProvider": true,
+            "definitionProvider": true,
+            "documentFormattingProvider": true,
+            "documentSymbolProvider": true,
+            "workspaceSymbolProvider": true,
+            "foldingRangeProvider": true,
+            "referencesProvider": true,
+            "documentHighlightProvider": true,
+            "renameProvider": {"prepareProvider": true},
+            "codeActionProvider": true,
+            "completionProvider": {"triggerCharacters": [".", "@"]},
+            "signatureHelpProvider": {"triggerCharacters": ["(", ","]}
+          },
+          "serverInfo": {"name": "blood-ml"}
+        }
+        """
+            answer(id, info)?
         }
         "textDocument/didOpen" => {
             s.open.insert(path.clone(), text_at(v, "params.textDocument.text"))
@@ -114,6 +134,26 @@ priv fn Server.receive(mut s: Server, mut asker: Asker, body: str) needs { std.s
             s.settle()?
             answer(id, s.definition(mut asker, path, s.asked_at(v, path)) ?? "null")?
         }
+        "workspace/symbol" | "textDocument/documentSymbol" | "textDocument/foldingRange" | "textDocument/references" | "textDocument/documentHighlight" | "textDocument/prepareRename" | "textDocument/rename" => {
+            s.settle()?
+            let result = symbol_query(s, method, path, v)
+            if (result is .None) && method == "textDocument/rename" {
+                send("\"id\":${id},\"error\":{\"code\":-32602,\"message\":\"Choose an unambiguous local binding and a fresh lowercase name.\"}")?
+            } else { answer(id, result ?? "null")? }
+        }
+        "textDocument/completion" | "textDocument/signatureHelp" => {
+            s.settle()?
+            let at = s.asked_at(v, path)
+            let .Some((c, d)) = s.find(path) else {
+                answer(id, "null")?
+                return
+            }
+            if method == "textDocument/completion" { answer(id, complete(s.checked[c], d, at, mut s.suggestions))? } else { answer(id, signature_help(s.checked[c], d, at) ?? "null")? }
+        }
+        "textDocument/codeAction" => {
+            s.settle()?
+            answer(id, fixes(s, path, v))?
+        }
         "textDocument/formatting" => answer(id, s.formatted(path) ?? "null")?,
         "shutdown" => answer(id, "null")?,
         "exit" => { s.done = true }
@@ -137,7 +177,7 @@ priv fn Server.real_path(mut s: Server, path: str) -> str needs { std.sys.Fs } {
 }
 
 /// The address the editor knows `path` by.
-priv fn Server.address(s: Server, path: str) -> str {
+pub fn Server.address(s: Server, path: str) -> str {
     file_uri(s.called.get_cloned(path) ?? path.clone())
 }
 
@@ -153,7 +193,7 @@ priv fn Server.formatted(s: Server, path: str) -> Option<str> {
 }
 
 /// The offset a question is about.
-priv fn Server.asked_at(s: Server, v: std.json.Value, path: str) -> u64 {
+pub fn Server.asked_at(s: Server, v: std.json.Value, path: str) -> u64 {
     let text = s.open.get_cloned(path) ?? return 0
     offset_from(text, number_at(v, "params.position.line"), number_at(v, "params.position.character"), s.bytes)
 }
@@ -212,9 +252,25 @@ priv fn Server.check(mut s: Server, move p: Project) -> str needs { std.sys.Fs, 
             ours.insert(path[within.len()..path.len()].clone(), s.open.get_cloned(path) ?? "")
         }
     }
-    let drafts = drafts(p, ours)?
+    let k = Checked { project: p.clone(), folder: shadow_folder(p.root) }
+    for i in 0..s.checked.len() {
+        if s.checked[i].project.root == p.root {
+            k = s.checked.swap_remove(i) ?? break
+            k.project = p.clone()
+            break
+        }
+    }
+    k.refresh(ours)?
+    let trouble = s.check_drafts(k)?
+    s.checked.push(k)
+    trouble
+}
+
+priv fn Server.check_drafts(mut s: Server, k: Checked) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, Malformed } {
+    let p = k.project
+    let drafts = k.drafts
     let problems: Vec<Vec<Diag>> = [ d.errors.clone() for d in drafts ]
-    let folder = shadow_folder(p.root)
+    let folder = k.folder
     mirror(p, folder, drafts)?
     let there = Project { root: folder.clone(), home: "${folder}${p.home[p.root.len()..p.home.len()]}", packages: p.packages.clone(), srcs: p.srcs.clone() }
     let theirs: Vec<Refused> = []
@@ -238,32 +294,35 @@ priv fn Server.check(mut s: Server, move p: Project) -> str needs { std.sys.Fs, 
         if found.is_empty() && theirs.is_empty() { trouble = rewrite_places(report, folder, made).trim() }
     }
     let now: Set<str> = Set.new()
-    for i in 0..drafts.len() {
-        if !problems[i].is_empty() {
-            s.publish(mut now, p.root, "${p.root}/${drafts[i].made.from_}", drafts[i].made.src, problems[i])?
+    let hand: Vec<str> = []
+    for src in p.srcs {
+        for f in move written_by_hand(p, src)? {
+            hand.push(f)
         }
     }
-    for f in theirs {
-        let path = "${p.root}/${f.path}"
-        if now.contains(path) { continue }
+    let clean = trouble.is_empty() && exit_code(ran.status) == 0 && drafts.r#all({ d => d.errors.is_empty() })
+    let advice = if clean { warnings(k, hand) } else { [] }
+    for i in 0..drafts.len() {
+        let m = drafts[i].made
+        s.publish(mut now, p.root, "${p.root}/${m.from_}", m.src, problems[i], advice, drafts)?
+    }
+    for file in hand {
+        if (!theirs.any({ r => r.path == file }) && !advice.any({ w => w.path == file })) { continue }
+        let path = "${p.root}/${file}"
         let text = std.sys.Fs.read_text(path) ?? continue
         let list: Vec<Diag> = []
         for r in theirs {
-            if r.path != f.path { continue }
+            if r.path != file { continue }
             let at = offset_of(text, r.line - 1, r.col - 1)
             list.push(Diag { span: Span { lo: at, hi: at }, message: if r.message.is_empty() { r.code.clone() } else { r.message.clone() } })
         }
-        s.publish(mut now, p.root, path, text, list)?
+        s.publish(mut now, p.root, path, text, list, advice, drafts)?
     }
     let files = [ d.made.from_.clone() for d in drafts ]
-    for src in p.srcs {
-        for f in move written_by_hand(p, src)? {
-            files.push(f)
-        }
+    for f in move hand {
+        files.push(f)
     }
     s.clear(now, p.root, [ "${p.root}/${f}" for f in files ])?
-    s.checked = [ c.clone() for c in s.checked if c.project.root != p.root ]
-    s.checked.push(Checked { project: p, folder, drafts })
     trouble
 }
 
@@ -298,18 +357,23 @@ priv fn Server.check_alone(mut s: Server, path: str) needs { std.sys.Stdio } fai
     let now: Set<str> = Set.new()
     if s.open.get_cloned(path) is .Some(text) {
         let list = parse(text).errors
-        if !list.is_empty() { s.publish(mut now, path, path, text, list)? }
+        if !list.is_empty() { s.publish(mut now, path, path, text, list, [], [])? }
     }
     s.clear(now, path, [path.clone()])?
 }
 
 /// Shows `list` in the file at `path`, as part of the project at `root`.
-priv fn Server.publish(mut s: Server, mut now: Set<str>, root: str, path: str, src: str, list: Vec<Diag>) needs { std.sys.Stdio } fails { std.sys.IoError } {
+priv fn Server.publish(mut s: Server, mut now: Set<str>, root: str, path: str, src: str, list: Vec<Diag>, advice: Vec<Warning>, drafts: Vec<Draft>) needs { std.sys.Stdio } fails { std.sys.IoError } {
     let shown: Vec<str> = []
     for d in list {
-        let help = if d.help.is_empty() { "" } else { "\n${d.help}" }
-        shown.push("{\"range\":${range_json(src, visible_span(src, d.span), s.bytes)},\"severity\":1,\"source\":\"blood-ml\",\"message\":${std.json.encode("${d.message}${help}")}}")
+        shown.push(diagnostic(src, d, s.bytes, 1, related(s, root, d, drafts)))
     }
+    for w in advice {
+        if ("${root}/${w.path}" != path || w.diag.span.hi > src.len()) { continue }
+        shown.push(diagnostic(src, w.diag, s.bytes, w.level, ""))
+    }
+    if shown.is_empty() { return }
+    s.errors.insert(path.clone(), list.clone())
     let _ = now.insert(path.clone())
     s.shown.insert(path.clone(), root.clone())
     send("\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":${std.json.encode(s.address(path))},\"diagnostics\":[${std.text.join(shown, ",")}]}")?
@@ -324,12 +388,13 @@ priv fn Server.clear(mut s: Server, now: Set<str>, root: str, files: Vec<str>) n
             continue
         }
         let _ = s.shown.remove(path)
+        let _ = s.errors.remove(path)
         send("\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":${std.json.encode(s.address(path))},\"diagnostics\":[]}")?
     }
 }
 
 /// Where `path` is in the last check: which project, and which file.
-priv fn Server.find(s: Server, path: str) -> Option<(u64, u64)> {
+pub fn Server.find(s: Server, path: str) -> Option<(u64, u64)> {
     for c in 0..s.checked.len() {
         for d in 0..s.checked[c].drafts.len() {
             if ("${s.checked[c].project.root}/${s.checked[c].drafts[d].made.from_}" == path) {
@@ -387,8 +452,8 @@ priv fn Server.target(s: Server, mut asker: Asker, path: str, at: u64) -> Option
     let (c, d) = s.find(path)?
     let k = s.checked[c]
     if linked(k.drafts, d, at) is .Some((i, span)) {
-        let there = k.drafts[i].made.clone()
-        return .Some(("${k.project.root}/${there.from_}", there.src, span))
+        let there = k.drafts[i].made
+        return .Some(("${k.project.root}/${there.from_}", there.src.clone(), span))
     }
     let offset = blood_offset(k.drafts[d].made, at)?
     let found = asker.ask("definition", k, d, offset)?
@@ -418,8 +483,19 @@ priv fn Server.definition(s: Server, mut asker: Asker, path: str, at: u64) -> Op
 /// What is at `at`: the first lines of its definition when that is in a `.mbl` file, else what `blood`
 /// says about it.
 priv fn Server.hover(s: Server, mut asker: Asker, path: str, at: u64) -> Option<str> needs { std.sys.Fs, std.sys.Process } {
+    let (c, d) = s.find(path)?
+    let k = s.checked[c]
+    let quick = ""
+    if linked(k.drafts, d, at) is .Some((i, span)) {
+        for n in k.index[i].locals {
+            if n.span == span && !n.text.is_empty() { quick = "```mbl\n${n.text}\n```" }
+        }
+        if quick.is_empty() { quick = headline(k.drafts[i].made.src, span.lo) }
+    } else if external(k.index[d], k.drafts[d].made, at) is .Some(full) {
+        quick = shown_name(k, full) ?? ""
+    }
     let said = {
-        if (s.target(mut asker, path, at) is .Some((file, text, span))) && file.ends_with(".mbl") {
+        if !quick.is_empty() { quick } else if (s.target(mut asker, path, at) is .Some((file, text, span))) && file.ends_with(".mbl") {
             headline(text, span.lo)
         } else {
             let (c, d) = s.find(path)?
