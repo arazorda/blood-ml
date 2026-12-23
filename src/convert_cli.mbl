@@ -1,0 +1,160 @@
+--- Converting files, packages and pasted Blood.
+module blood_ml
+
+import std.sys (Fs, Stdio, IoError)
+
+def usage_convert() -> u8
+  needs Stdio
+  fails IoError =
+  Stdio.write_err_bytes("usage: blood-ml convert --stdin | [--replace] (FILES | --package [DIR])\n")?
+  2
+
+def manifest(path : str) -> bool = (std.path.file_name(path) ?? "") is ("package.blood" | "workspace.blood")
+
+pub def convert_cli(args : Vec str) -> u8
+  needs Fs, Stdio
+  fails IoError, Malformed, Occupied =
+  if args.contains("--stdin") then
+    if args.len() != 1 then return usage_convert()?
+    let src = stdin_source()?
+    case pasted(src) of
+      .Ok(out) ->
+        Stdio.write_out(out)?
+        return 0
+      .Err(errors) ->
+        for e in errors
+          Stdio.write_err_bytes(render(e, "<stdin>", src))?
+        return 1
+  let replace = args.contains("--replace")
+  let files = [a.clone() for a in args if not a is ("--replace" | "--package")]
+  if files.any(\f -> f.starts_with("-")) then return usage_convert()?
+  let package : Option (Project, u64) = .None
+  let (root, names) = ("", Names {})
+  if args.contains("--package") then
+    if files.len() > 1 then return usage_convert()?
+    let dir = if files.is_empty() then "." else files[0].clone()
+    if not files.is_empty() and not Fs.exists("$dir/package.blood")? then
+      Stdio.write_err_bytes("blood-ml: no package.blood in $dir\n")?
+      return 2
+    let p =
+      find_project(dir)? ??
+        Stdio.write_err_bytes("blood-ml: no package.blood here or above $dir\n")?
+        return 2
+    stays_home(p)?
+    let at = p.packages.find_index(\rel -> std.path.join(p.root, rel) == p.home) ??
+      Stdio.write_err_bytes("blood-ml: name a package in this workspace with --package DIR\n")?
+      return 2
+    let src = p.srcs[at]
+    if is_unread(joined(src, "file.blood")) then
+      Stdio.write_err_bytes("blood-ml: $src is a generated or hidden folder, so it was left alone\n")?
+      return 1
+    files = ["${p.root}/$f" for f in written_by_hand(p, src)? if not manifest(f)]
+    names = package_names(p)?
+    package = .Some((p, at))
+  else if files.is_empty() or files.any(\f -> not f.ends_with(".blood") or manifest(f)) then return usage_convert()?
+
+  -- Read every input before writing anything, so names stay the same throughout.
+  let made : Vec (str, str) = []
+  let failed = false
+  let seen : Set str = Set.new()
+  for path in files
+    let to = ml_path(path)
+    if Fs.exists(to)? then
+      failed = true
+      Stdio.write_err_bytes("blood-ml: $to is already there, so $path was left alone\n")?
+      continue
+    if package is .None then
+      let parent = std.path.parent(path) ?? ""
+      let folder = if parent.is_empty() then "." else parent.clone()
+      let real = std.path.join(Fs.resolve(folder)?, std.path.file_name(path) ?? path.clone())
+      if seen.contains(real) then continue
+      seen.insert(real.clone())
+      let project = find_project(folder)?
+      let unread =
+        if project is .Some(p) and real.starts_with("${p.root}/") then is_unread(real[p.root.len() + 1..real.len()].clone())
+        else is_unread_alone(real)
+      if unread then
+        failed = true
+        Stdio.write_err_bytes("blood-ml: a .mbl file beside $path would never be read, so it was left alone; move it out of the generated or hidden folder first\n")?
+        continue
+      case project of
+        .Some(p) ->
+          if p.root != root then
+            names = package_names(p)?
+            root = p.root.clone()
+        .None ->
+          names = Names {}
+          root = ""
+    let src = Fs.read_text(path)?
+    case convert(src, names) of
+      .Ok(out) -> made.push((path.clone(), out))
+      .Err(errors) ->
+        failed = true
+        for e in errors
+          Stdio.write_err_bytes(render(e, path, src))?
+
+  let edit : Option (str, str) = .None
+  if replace and package is .Some((p, at)) and not made.is_empty() then
+    let moved = [path[p.root.len() + 1..path.len()].clone() for (path, _) in made]
+    let left = [path[p.root.len() + 1..path.len()].clone() for path in files if not made.any(\m -> m.0 == path)]
+    edit = batch_edit(p, p.srcs[at], moved, left)?
+  for (path, out) in made
+    let to = ml_path(path)
+    let fd = Fs.open(to, .CreateNew)?
+    let wrote = try Fs.write_all(fd, out)
+    Fs.close(move fd)?
+    wrote?
+    Stdio.write_out("$to\n")?
+  if replace then
+    if edit is .Some((path, text)) then Fs.write_atomic(path, text)?
+    for (path, _) in made
+      Fs.remove(path)?
+  else if not made.is_empty() then
+    Stdio.write_err_bytes("Delete the .blood files to use these: a package can't define a name twice.\n")?
+  if failed then 1 else 0
+
+def ml_path(path : str) -> str = "${path[0..path.len() - 6]}.mbl"
+
+--- Only stdin accepts fragments. Put them through both comparisons in a fresh module,
+--- and remove just the lines we supplied. Diagnostics count from the first pasted byte.
+def pasted(src : str) -> Result str (Vec Diag) =
+  let tokens = case try lex_blood(src) of
+    .Ok(x)  -> x.tokens
+    .Err(e) -> return .Err([e])
+  let head = tokens[0].text(src)
+  if head == "namespace" then return convert(src, Names {})
+  let item = head.is_empty() or blood_declaration(head)
+  let prefix = if item then "namespace snippet\n" else "namespace snippet\npriv fn fragment() {\n"
+  let suffix = if item then "" else "\n}"
+  case convert_source("$prefix$src$suffix", Names {}, false) of
+    .Err(errors) ->
+      for e in mut errors
+        let span = e.span
+        if span.lo >= prefix.len() + src.len() then
+          e.message = e.message.replace("found `}`", "found the end of the input")
+          e.span = Span { lo = src.len(), hi = src.len() }
+        else
+          e.span = Span { lo = std.num.max(span.lo, prefix.len()) - prefix.len(), hi = std.num.max(span.hi, prefix.len()) - prefix.len() }
+      .Err(errors)
+    .Ok(out) ->
+      let header = if item then "module snippet\n" else "module snippet\n\ndef fragment() =\n"
+      if not out.starts_with(header) or not item and parse(out).module.items.len() != 1 then
+        return .Err([bad(tokens[0].span, "expected a Blood expression or definition", "paste a complete file with its namespace")])
+      let rest = out[header.len()..out.len()].clone()
+      if item then .Ok(rest.trim_start().clone()) else .Ok(unindent(rest))
+
+--- A newline inside a string belongs to the string, including the spaces after it.
+def unindent(body : str) -> str =
+  let toks = lex(body).tokens
+  let out = ""
+  let at : u64 = 0
+  let k : u64 = 0
+  while at < body.len()
+    let end = line_end(body, at)
+    while toks[k].kind != .End and toks[k].span.lo < end
+      if toks[k].span.hi > end then end = line_end(body, toks[k].span.hi)
+      k += 1
+    if body[at..end].starts_with("  ") then at += 2
+    out.push("${body[at..end]}\n")
+    at = end + 1
+  out

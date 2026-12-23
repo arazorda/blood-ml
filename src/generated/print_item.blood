@@ -2,21 +2,12 @@
 namespace blood_ml
 
 /// `m` as a whole file. `imports` are the names used for longer paths, by the module they come from.
-pub fn Printer.module(mut p: Printer, m: Module) {
+pub fn Printer.module(mut p: Printer, m: Module, imports: Vec<Vec<(str, str)>>) {
     p.begin(m.name.span.lo)
     p.put("module ${m.name.text}")
     p.trailing(m.name.span.hi)
-    let homes: Vec<str> = []
-    for (path, name) in p.shorts {
-        let home = path[0..(path.len() - name.len() - 1)].clone()
-        if !homes.contains(home) { homes.push(home) }
-    }
-    if !homes.is_empty() { p.put("\n") }
-    for home in homes {
-        let names = [ name.clone() for (path, name) in p.shorts if path == "${home}.${name}" ]
-        p.put("\nimport ${home} (${std.text.join(names, ", ")})")
-    }
-    p.put("\n")
+    let section: u64 = 0
+    if !imports.is_empty() { p.imports(imports[section]) }
     for it in m.items {
         p.opening = false
         p.flush(it.span.lo)
@@ -30,8 +21,27 @@ pub fn Printer.module(mut p: Printer, m: Module) {
         p.begin(it.span.lo)
         p.item(m.ast, it)
         p.trailing(it.span.hi)
+        if ((it.kind is .Section { .. }) && !imports.is_empty()) {
+            section += 1
+            p.imports(imports[section])
+        }
     }
     p.flush(p.src.len())
+    p.put("\n")
+}
+
+priv fn Printer.imports(mut p: Printer, group: Vec<(str, str)>) {
+    p.shorts = group.clone()
+    let homes: Vec<str> = []
+    for (path, name) in p.shorts {
+        let home = path[0..(path.len() - name.len() - 1)].clone()
+        if !homes.contains(home) { homes.push(home) }
+    }
+    if !homes.is_empty() { p.put("\n") }
+    for home in homes {
+        let names = [ name.clone() for (path, name) in p.shorts if path == "${home}.${name}" ]
+        p.put("\nimport ${home} (${std.text.join(names, ", ")})")
+    }
     p.put("\n")
 }
 

@@ -1,0 +1,13 @@
+// Each namespace has its own imports, even when a later one defines the same name.
+namespace meaning.first
+fn biggest(a: u64, b: u64, c: u64) -> u64 {
+    std.num.max(a, std.num.max(b, c))
+}
+test "maximum of three" { assert biggest(2, 7, 1) == 7 }
+
+namespace meaning.second
+fn max(a: u64, b: u64) -> u64 { a + b }
+test "a local function keeps its name" {
+    assert max(1, 2) == 3
+    assert std.num.max(1u64, std.num.max(2u64, 1u64)) == 2
+}

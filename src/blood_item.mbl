@@ -2,7 +2,7 @@
 module blood_ml
 
 --- A whole Blood file as a blood-ml module.
-pub def BloodReader.module(mut p : BloodReader) -> Module
+pub def BloodReader.module(mut p : BloodReader, mut errors : Vec Diag) -> Module
   fails Diag =
   p.expect("namespace")?
   let name = p.path()?
@@ -15,9 +15,43 @@ pub def BloodReader.module(mut p : BloodReader) -> Module
       p.eat(";")
       items.push(Item { docs = [], public = false, span = p.span_from(lo), kind = .Section { name, imports = [] } })
     else
-      items.push(p.item()?)
-      p.no_doubles()?
+      let start = p.pos
+      let read = try
+        let it = p.item()?
+        p.no_doubles()?
+        it
+      case move read of
+        .Ok(it) -> items.push(it)
+        .Err(e) ->
+          errors.push(e)
+          p.next_item(start)
   Module { name, imports = [], items, ast = std.mem.take(mut p.ast) }
+
+--- The first word of a definition, also used to recognise a pasted declaration.
+pub def blood_declaration(s : str) -> bool =
+  s is ("@" | "pub" | "priv" | "linear" | "struct" | "enum" | "test" | "const" | "type" | "fn"
+    | "impl" | "trait" | "service" | "layer" | "bundle" | "shareable" | "extern")
+
+--- After a refusal, start afresh at the next top-level declaration. Scan from the beginning
+--- of the failed item, so a service's methods never look like definitions of their own.
+def BloodReader.next_item(mut p : BloodReader, start : u64) =
+  p.header = false
+  p.symbols = false
+  p.answer = ""
+  p.nest = 0
+  p.passes = false
+  p.row = "e"
+  let depth : u64 = 0
+  for i in start..p.toks.len()
+    let s = p.word(i)
+    if opens(s) then depth += 1
+    if closes(s) and depth > 0 then depth -= 1
+    if i <= start or i < p.pos or depth != 0 then continue
+    if not p.toks[i].line_start and not p.word(i - 1) is (";" | "}") then continue
+    if s == "namespace" or blood_declaration(s) and not (s == "fn" and p.word(i + 1) == "(") then
+      p.pos = i
+      return
+  p.pos = p.toks.len() - 1
 
 def BloodReader.item(mut p : BloodReader) -> Item
   fails Diag =

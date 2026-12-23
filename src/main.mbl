@@ -132,38 +132,7 @@ pub def command(args : Vec str) -> u8
 def format_files(args : Vec str) -> u8
   needs Fs, Stdio
   fails IoError, Malformed, Occupied =
-  let only_look = args.contains("--check")
-  for a in args
-    if a.starts_with("-") and a != "--check" then
-      complain(USAGE)
-      return 2
-  let files = [a.clone() for a in args if not a.starts_with("-")]
-  if files.is_empty() then
-    let p =
-      find_project(".")? ??
-        complain("blood-ml: no package.blood or workspace.blood here or above, so name the files to format\n")
-        return 2
-    stays_home(p)?
-    for src in p.srcs
-      for f in move ml_files(p, src)?
-        files.push("${p.root}/$f")
-  let here = "${Fs.resolve(".")?}/"
-  let changed : u64 = 0
-  let failed = false
-  for path in files
-    let shown = if path.starts_with(here) then path[here.len()..path.len()].clone() else path.clone()
-    let src = Fs.read_text(path)?
-    case format(src) of
-      .Ok(out) ->
-        if out != src then
-          changed += 1
-          Stdio.write_out("$shown\n")?
-          if not only_look then std.sys.write_text(path, out)?
-      .Err(errors) ->
-        failed = true
-        for e in errors
-          complain(render(e, shown, src))
-  if failed or only_look and changed > 0 then 1 else 0
+  format_cli(args)?
 
 def last_name(path : str) -> str =
   let at = path.rfind("/") ?? return path.clone()
@@ -174,54 +143,12 @@ def last_name(path : str) -> str =
 def convert_files(args : Vec str) -> u8
   needs Fs, Stdio
   fails IoError, Malformed =
-  let replace = args.contains("--replace")
-  let files = [a.clone() for a in args if a != "--replace"]
-  let wrong = false
-  for f in files
-    if f.starts_with("-") or not f.ends_with(".blood") or f.ends_with("package.blood")
-      or f.ends_with("workspace.blood") then wrong = true
-  if wrong or files.is_empty() then
-    complain(USAGE)
+  if args.any(\a -> last_name(a) is ("package.blood" | "workspace.blood")) then
+    complain("blood-ml: use `convert --package DIR` with the package's folder instead of its manifest\n")
     return 2
-  let made : Vec (str, str) = []
-  let failed = false
-  -- Nothing is written before the end, so a project's names stay the same until then.
-  let (root, names) = ("", Names {})
-  for path in files
-    let to = "${path[0..path.len() - 6]}.mbl"
-    if Fs.exists(to)? then
-      failed = true
-      complain("blood-ml: $to is already there, so $path was left alone\n")
-      continue
-    let src = Fs.read_text(path)?
-    let folder = if path.contains("/") then path[0..path.rfind("/") ?? 0].clone() else "."
-    let real = "${Fs.resolve(folder)?}/${last_name(path)}"
-    let project = find_project(folder)?
-    let unread =
-      if project is .Some(p) and real.starts_with("${p.root}/") then is_unread(real[p.root.len() + 1..real.len()].clone())
-      else is_unread_alone(real)
-    if unread then
-      failed = true
-      complain("blood-ml: a .mbl file beside $path would never be read, so it was left alone; move it out of the generated or hidden folder first\n")
-      continue
-    case project of
-      .Some(p) ->
-        if p.root != root then
-          names = package_names(p)?
-          root = p.root.clone()
-      .None ->
-        names = Names {}
-        root = ""
-    case convert(src, names) of
-      .Ok(out) -> made.push((to, out))
-      .Err(errors) ->
-        failed = true
-        for e in errors
-          complain(render(e, path, src))
-  for (to, out) in made
-    std.sys.write_text(to, out)?
-    Stdio.write_out("$to\n")?
-    if replace then Fs.remove("${to[0..to.len() - 4]}.blood")?
-  if not replace and not made.is_empty() then
-    complain("Delete the .blood files to use these: a package can't define a name twice.\n")
-  if failed then 1 else 0
+  try convert_cli(args)?
+  catch
+    Occupied { message } ->
+      complain("blood-ml: $message\n")
+      1
+    _ -> rethrow

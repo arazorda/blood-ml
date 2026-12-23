@@ -3,18 +3,28 @@ namespace blood_ml
 
 /// `src` as blood-ml, or what is in the way. `names` are the whole package's.
 pub fn convert(src: str, names: Names) -> Result<str, Vec<Diag>> {
+    convert_source(src, names, true)
+}
+
+/// A pasted expression has nowhere to put imports.
+pub fn convert_source(src: str, names: Names, shorten: bool) -> Result<str, Vec<Diag>> {
+    let errors: Vec<Diag> = []
     let parsed = try {
         let p = reader(src, names)?
-        let m = p.module()?;
+        let m = p.module(mut errors)?;
         (move m, move p)
     }
     let (m, p) = match move parsed {
         .Ok(x) => x,
-        .Err(e) => return .Err([e]),
+        .Err(e) => {
+            errors.push(e)
+            return .Err(errors)
+        }
     }
-    let shorts = if (m.items.any({ it => it.kind is .Section { .. } })) { [] } else { imports_for(src, p.toks, m, names) }
+    if !errors.is_empty() { return .Err(errors) }
+    let shorts = if shorten { section_imports(src, p.toks, m, names) } else { [] }
     let tries: Vec<str> = []
-    if !shorts.is_empty() { tries.push(printed(src, m, p, move shorts)?) }
+    if (shorts.any({ group => !group.is_empty() })) { tries.push(printed(src, m, p, shorts)?) }
     tries.push(printed(src, m, p, [])?)
     let help = "this is a bug in blood-ml; please report it with the file"
     let changed = "blood-ml would change what this means, so it left the file alone"
@@ -51,9 +61,9 @@ pub fn convert(src: str, names: Names) -> Result<str, Vec<Diag>> {
     .Err(first ?? [])
 }
 
-priv fn printed(src: str, m: Module, p: BloodReader, move shorts: Vec<(str, str)>) -> Result<str, Vec<Diag>> {
-    let o = Printer { src: src.clone(), notes: p.notes.clone(), shorts }
-    o.module(m)
+priv fn printed(src: str, m: Module, p: BloodReader, shorts: Vec<Vec<(str, str)>>) -> Result<str, Vec<Diag>> {
+    let o = Printer { src: src.clone(), notes: p.notes.clone() }
+    o.module(m, shorts)
     if o.errors.is_empty() { .Ok(o.text) } else { .Err(o.errors) }
 }
 
@@ -246,12 +256,33 @@ priv fn renamed(blood: str, ours: str) -> bool {
     is_reserved(blood) && ours.len() > blood.len() && ours == "${blood}${repeat("_", ours.len() - blood.len())}"
 }
 
-/// Types and services that are written with their full path twice or more, and the names they can go by.
-priv fn imports_for(src: str, toks: Vec<Token>, m: Module, names: Names) -> Vec<(str, str)> {
+/// Imports stop at the next namespace, even if it opens the same module again.
+priv fn section_imports(src: str, toks: Vec<Token>, m: Module, names: Names) -> Vec<Vec<(str, str)>> {
+    let groups: Vec<Vec<(str, str)>> = []
+    let home = m.name.text.clone()
+    let start: u64 = 0
+    for it in m.items {
+        if (it.kind is .Section { name, .. }) {
+            let end = start
+            while end < toks.len() && toks[end].span.lo < it.span.lo {
+                end += 1
+            }
+            groups.push(imports_for(src, toks, start, end, home, names))
+            home = name.text.clone()
+            start = end
+        }
+    }
+    groups.push(imports_for(src, toks, start, toks.len(), home, names))
+    groups
+}
+
+/// Repeated types, services and calls in the standard library. A lowercase path like
+/// `x.y.f()` could be a method, so only consider one rooted at an unshadowed `std`.
+priv fn imports_for(src: str, toks: Vec<Token>, start: u64, end: u64, home: str, names: Names) -> Vec<(str, str)> {
     let found: Vec<(str, u64)> = []
     let bare: Set<str> = Set.new()
-    let i: u64 = 0
-    while i < toks.len() {
+    let i = start
+    while i < end {
         if toks[i].kind != .Word {
             i += 1
             continue
@@ -259,16 +290,21 @@ priv fn imports_for(src: str, toks: Vec<Token>, m: Module, names: Names) -> Vec<
         let after_dot = i > 0 && toks[i - 1].text(src) == "."
         let path = toks[i].text(src)
         if is_reserved(path) || starts_upper(path) || after_dot {
-            if !after_dot { bare.insert(path) }
+            if !after_dot { bare.insert(unescaped(path)) }
             i += 1
             continue
         }
         i += 1
-        while !starts_upper(last_part(path)) && i + 1 < toks.len() && toks[i].text(src) == "." && !toks[i].space_before && toks[i + 1].kind == .Word {
+        while !starts_upper(last_part(path)) && i + 1 < end && toks[i].text(src) == "." && !toks[i].space_before && toks[i + 1].kind == .Word {
             path.push(".${unescaped(toks[i + 1].text(src))}")
             i += 2
         }
-        if !path.contains(".") || !starts_upper(last_part(path)) { continue }
+        if !path.contains(".") {
+            bare.insert(unescaped(path))
+            continue
+        }
+        let name = last_part(path)
+        if !starts_upper(name) && !(path.starts_with("std.") && i < end && toks[i].text(src) == "(" && !is_reserved(name)) { continue }
         match (found.find_index({ f => f.0 == path })) {
             .Some(k) => { found[k].1 += 1 }
             .None => found.push((path.clone(), 1)),
@@ -277,8 +313,9 @@ priv fn imports_for(src: str, toks: Vec<Token>, m: Module, names: Names) -> Vec<
     let out: Vec<(str, str)> = []
     for (path, uses) in found {
         let name = last_part(path)
-        let free = !bare.contains(name) && !names.defs.contains("${m.name.text}.${name}") && !out.any({ x => x.1 == name })
-        if uses > 1 && free && !in_prelude(name) { out.push((path.clone(), name)) }
+        if (uses < 2 || bare.contains(name) || in_prelude(name) || names.defs.contains("${home}.${name}")) { continue }
+        if (!starts_upper(name) && (bare.contains("std") || found.any({ x => x.0 != path && last_part(x.0) == name }))) { continue }
+        if (!out.any({ x => x.1 == name })) { out.push((path.clone(), name)) }
     }
     out
 }
