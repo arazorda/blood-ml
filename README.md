@@ -107,3 +107,7 @@ examples/check.sh
 ```
 
 `src/lex.blood` → `parse*.blood` → `ast.blood` → `emit*.blood` is the translation. `report.blood` and `remap.blood` bring errors back, `relay.blood` those of a running program, and `project.blood` handles files. `format.blood` is `fmt`. For editors, `server.blood` speaks the protocol (`rpc.blood`), checks in a copy (`shadow.blood`) and asks `blood lsp` about names (`asker.blood`).
+
+## License
+
+[MIT](LICENSE)
