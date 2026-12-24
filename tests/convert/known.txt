@@ -20,9 +20,5 @@ test ui.window_host_tests.blood_ui_wait caps waits, guards live callbacks, and R
 test ui.window_host_tests.ios Surface.frame builds spliced fb.text on active IME preedit and forwards it
 
 # These fail in Blood itself.
-# `exp(1)` is one bit off in the `std` of v0.0.20. Fixed on `dev`.
-blood bsqlite.drop probe 15
-# Compares with `()`, which can go wrong: https://github.com/anomalyco/blood/issues/1658
-blood ui.theme_scope_tests.ThemeScopeStack handles nesting, underflow, overflow, pop_to, reset, and invalid ThemeId
 # Builds a program with the `std` beside it, which isn't there for these copies.
 blood objc.external package rejects out-of-order and direct pool token operations while with_autorelease_pool compiles

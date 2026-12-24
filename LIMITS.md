@@ -2,7 +2,7 @@
 
 Everything that has tripped us up, and what to do instead. Add to this list whenever something new does (see [AGENTS.md](AGENTS.md)).
 
-Every entry was seen with stock `blood 0.0.20` on macOS. When Blood moves on, try them again and delete what no longer holds.
+Every entry was seen with stock `blood 0.0.22` on macOS. When Blood moves on, try them again and delete what no longer holds.
 
 ## Blood's limits
 
@@ -15,7 +15,6 @@ These hold in hand-written `.blood` files too.
 | Plain parameters are borrows, so `def id(x : a) -> a = x` is refused. | `move x : a` to take it over, `mut x : a` to change it, or return `x.clone()`. |
 | `Option.map` gives its input away, but `Vec.map` only lends it. A lambda has to match. | `o.map(\(move x) -> x + 1)`, but `xs.map(\x -> x + 1)`. |
 | `type Row = u64` is refused: a `type` needs a rule. | `newtype Row = u64`. |
-| A `case` can't mix plain numbers and values of a refined type: with `Percent` results, `.A -> 0` beside `.B { off } -> off` fails with "should be `u64`, but it is `Percent`". An `if` can. Reported as [anomalyco/blood#442](https://github.com/anomalyco/blood/issues/442). | Write `Percent(0)`. |
 | A `type` over `str` or `Vec` can't use their methods: `title.len()` fails with "no method `.len`". Slicing, indexing and `for` are refused too. One over a number can use its methods. Asked for in [anomalyco/blood#512](https://github.com/anomalyco/blood/issues/512). | Pass it to a function that takes a `str` or `Vec`. |
 | Rules aren't worked out across names: `n < m and m <= 100` doesn't prove `n <= 100`. | Check `n <= 100` itself. |
 | A broken `requires` is only refused early when the argument is written out, as in `big(3)`. `let n = 3`, then `big(n)`, and `if n < 10 then big(n)` pass the check and stop the program when they run, though a `type` with the same rule is refused in that `if`. | Put the rule in a `type`: `type Big = u64 where self >= 10`. |
@@ -25,12 +24,11 @@ These hold in hand-written `.blood` files too.
 | Some numbers need a type: `let n = 0` is fine if later lines settle it, but not on its own. | `let n : u64 = 0`. |
 | `Overflow` isn't in scope everywhere, though `Malformed` is. | Write `std.Overflow`. |
 | Blood gives up on about 190 things in each other: "nesting exceeds maximum resolve depth". A sum of 191 numbers is that deep, and so are 189 `else if`s. blood-ml itself stops at 1,000. | Use a `case`, a list with a `fold`, or a few `let`s. |
-| Comparing what a function without a result gives with `()` can come out false: `assert s.clear() == ()` fails in `blood test`, but passes with `--release` and with `--engine vm`. Blood's own `ui` has a test that fails this way. Reported as [anomalyco/blood#1658](https://github.com/anomalyco/blood/issues/1658). | Call it on a line of its own; there is nothing to compare. |
 | A module's name can't hold a hyphen, though a package's can. | `module my_app` in the package `my-app`. |
 | Names from `is` end with their line: `let ok = o is .Some(n)`, then `n`, is refused. Those in the `if` of a `case` branch don't reach its body either. | Use `case`, or use `n` in the same condition. |
 | Passing `view Vec a` or `view std.bytes.Bytes` to a generic expecting `[a]` is refused (`expected [T0], found view std.Vec<..>`). | Pass `.view_of()`, or call a method directly. |
 | Calling a function that returns a `view str` directly on `x ?? ""`, `if`, `case` or another such call is refused ("a view into this value outlives the copy of it made here"). | Name it with `let` first, or take the part inside each branch. |
-| Passing a `view str` slice (inline or in a `let`) to a function taking `str` that has any `s.clone()` return path is refused with `view_escapes`, even with `-> str from nothing`. Reported in [anomalyco/blood#363](https://github.com/anomalyco/blood/issues/363) and [anomalyco/blood#1610](https://github.com/anomalyco/blood/issues/1610) (fixed on `dev`). | Take `view str` on the callee, avoid `s.clone()`, or pass `(text, start, end)`. |
+| Passing a `view str` slice (inline or in a `let`) to a function taking `str` that has any `s.clone()` return path is refused with `view_escapes`, even with `-> str from nothing`. Tracked in [anomalyco/blood#1610](https://github.com/anomalyco/blood/issues/1610) ([anomalyco/blood#363](https://github.com/anomalyco/blood/issues/363)'s fix was reverted before 0.0.21). | Take `view str` on the callee, avoid `s.clone()`, or pass `(text, start, end)`. |
 | An unannotated `let` with an `if` mixing `[item]` and `Vec a` fails in both branch orders (`expected [T; 1], found Vec<T>` and vice versa). Reported as [anomalyco/blood#2928](https://github.com/anomalyco/blood/issues/2928). | Annotate the binding: `let base : Vec a = if .. then [item] else xs.clone()`. |
 | In a `case` over an owned or linear value (`case move r of`), a literal subpattern or guard in a sibling arm (such as `.Err { e = .Bad { code = 1u32 } }`) forces the whole scrutinee into borrow mode, rejecting moving out of another arm with `view_escapes`. Tracked as [anomalyco/blood#1428](https://github.com/anomalyco/blood/issues/1428). | Bind the field as a variable (`.Err { e = .Bad { code } }`) and check `code == 1u32` inside the arm body. |
 

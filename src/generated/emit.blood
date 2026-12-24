@@ -172,7 +172,7 @@ pub fn Names.add(mut n: Names, m: Module) {
         match it.kind {
             .Def { sig, .. } if sig.name.text.contains(".") => {
                 let dot = sig.name.text.rfind(".") ?? 0
-                let owner = resolve_owner(home, imports, sig.name.text[0..dot].clone())
+                let owner = resolve_owner(home, imports, sig.name.text[0..dot])
                 n.add_method("${owner}.${last_part(sig.name.text)}", sig)
             }
             .Impl { for_, members, .. } => {
@@ -185,7 +185,7 @@ pub fn Names.add(mut n: Names, m: Module) {
             }
             .Trait { members, .. } => {
                 for each in members {
-                    n.add_method(each.sig.name.text.clone(), each.sig)
+                    n.add_method(each.sig.name.text, each.sig)
                 }
             }
             _ => (),
@@ -193,13 +193,13 @@ pub fn Names.add(mut n: Names, m: Module) {
     }
 }
 
-priv fn resolve_owner(home: str, imports: Vec<Import>, path: str) -> str {
+priv fn resolve_owner(home: str, imports: Vec<Import>, path: view str) -> str from {} {
     let dot = path.find(".") ?? path.len()
     let head = path[0..dot].clone()
     for i in imports {
         if i.alias.text == head { return "${i.path}${path[dot..path.len()]}" }
     }
-    if path.contains(".") { path.clone() } else { "${home}.${path}" }
+    if path.contains(".") { "${path}" } else { "${home}.${path}" }
 }
 
 priv fn Names.add_method(mut n: Names, name: str, sig: Signature) {

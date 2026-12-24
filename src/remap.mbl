@@ -178,6 +178,13 @@ pub def explain(m : Made, code, raw_message : str, span : Span) -> Diag =
         "look at its `requires` line and at its refined parameter types")
     "view_escapes" if message.contains("which its `from` does not name") ->
       bad(span, "this borrows from a parameter that `from` doesn't name", "name every one it may borrow from, as in `from (a, b)`, or add `.clone()` to keep a copy")
+    "view_escapes" if message.contains("the closure's result holds an argument") ->
+      let wrote = m.src[span.lo..span.hi].clone()
+      if starts_upper(last_part(wrote)) and not wrote.contains("(") and not wrote.contains("{") then
+        return bad(span, "`$wrote` would keep its value, but here it is only borrowed",
+          "write `\\x -> $wrote(x.clone())`")
+      bad(span, "this borrows from another value, so it can't be kept or handed back",
+        "add `.clone()` to keep a copy")
     "view_escapes" ->
       bad(span, "this borrows from another value, so it can't be kept or handed back",
         "add `.clone()` to keep a copy")
@@ -216,7 +223,7 @@ pub def explain(m : Made, code, raw_message : str, span : Span) -> Diag =
       else bad(span, "`$name` is already defined, at $first", "rename one of them")
     _ if message.starts_with("duplicate member ") and q.len() > 0 ->
       bad(span, "`${last_part(q[0])}` is here twice", "rename one of them")
-    "privacy_violation" | "sealed_field_write" if not message.is_empty() and not message.contains(" ") ->
+    "privacy_violation" | "sealed_field_read" | "sealed_field_write" if not message.is_empty() and not message.contains(" ") ->
       bad(span, "`$message` is private to the module it is in", "make it public there, or call a function that module offers for this")
     _ if message.contains(" binding inside `quote") ->
       bad(span, "a name in a `quote` needs its type", "write it after the name, as in `let x : u64 = 1` or `for x : u64 in xs`")

@@ -207,6 +207,13 @@ pub fn explain(m: Made, code: str, raw_message: str, span: Span) -> Diag {
         "view_escapes" if message.contains("which its `from` does not name") => {
             bad(span, "this borrows from a parameter that `from` doesn't name", "name every one it may borrow from, as in `from (a, b)`, or add `.clone()` to keep a copy")
         }
+        "view_escapes" if message.contains("the closure's result holds an argument") => {
+            let wrote = m.src[span.lo..span.hi].clone()
+            if (starts_upper(last_part(wrote)) && !wrote.contains("(") && !wrote.contains("{")) {
+                return bad(span, "`${wrote}` would keep its value, but here it is only borrowed", "write `\\x -> ${wrote}(x.clone())`")
+            }
+            bad(span, "this borrows from another value, so it can't be kept or handed back", "add `.clone()` to keep a copy")
+        }
         "view_escapes" => {
             bad(span, "this borrows from another value, so it can't be kept or handed back", "add `.clone()` to keep a copy")
         }
@@ -248,7 +255,7 @@ pub fn explain(m: Made, code: str, raw_message: str, span: Span) -> Diag {
         _ if message.starts_with("duplicate member ") && q.len() > 0 => {
             bad(span, "`${last_part(q[0])}` is here twice", "rename one of them")
         }
-        "privacy_violation" | "sealed_field_write" if !message.is_empty() && !message.contains(" ") => {
+        "privacy_violation" | "sealed_field_read" | "sealed_field_write" if !message.is_empty() && !message.contains(" ") => {
             bad(span, "`${message}` is private to the module it is in", "make it public there, or call a function that module offers for this")
         }
         _ if message.contains(" binding inside `quote") => {

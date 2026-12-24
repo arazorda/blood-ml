@@ -155,7 +155,7 @@ pub def Names.add(mut n : Names, m : Module) =
     case it.kind of
       .Def { sig, .. } if sig.name.text.contains(".") ->
         let dot = sig.name.text.rfind(".") ?? 0
-        let owner = resolve_owner(home, imports, sig.name.text[0..dot].clone())
+        let owner = resolve_owner(home, imports, sig.name.text[0..dot])
         n.add_method("$owner.${last_part(sig.name.text)}", sig)
       .Impl { for_, members, .. } ->
         let owner =
@@ -165,15 +165,15 @@ pub def Names.add(mut n : Names, m : Module) =
           n.add_method(if owner.is_empty() then each.sig.name.text.clone() else "$owner.${each.sig.name.text}", each.sig)
       .Trait { members, .. } ->
         for each in members
-          n.add_method(each.sig.name.text.clone(), each.sig)
+          n.add_method(each.sig.name.text, each.sig)
       _ -> ()
 
-def resolve_owner(home : str, imports : Vec Import, path : str) -> str =
+def resolve_owner(home : str, imports : Vec Import, path : view str) -> str from nothing =
   let dot = path.find(".") ?? path.len()
   let head = path[0..dot].clone()
   for i in imports
     if i.alias.text == head then return "${i.path}${path[dot..path.len()]}"
-  if path.contains(".") then path.clone() else "$home.$path"
+  if path.contains(".") then "$path" else "$home.$path"
 
 def Names.add_method(mut n : Names, name : str, sig : Signature) =
   if not sig.params.is_empty() then n.method(name, sig.params[0].access)
