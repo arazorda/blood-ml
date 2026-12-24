@@ -26,6 +26,8 @@ blood objc.external package rejects out-of-order and direct pool token operation
 # Fail in stock Blood v0.0.22 before converting.
 blood bsqlite.wal shm map: cross-process stock sqlite3 read and write between open_rw and first write succeed without locking or poisoning (#655)
 blood sql.sqlite.sql.sqlite.Open retries exact faults, avoids rollback reopen, and applies busy_timeout
+# Fails in the full macOS workspace before conversion, passes on its own.
+blood terminal.r11 completed rollback emits VT inverse once across 2nd SIGTSTP close abort and SIGSEGV, and failed suspend retries on SIGTERM
 blood vt.Idle constructors and ignored DCS/APC/ASCII feed allocate zero heap bytes
 blood vt.Kitty pre-exec eviction prune matches combined vs split chunk boundary
 blood vt.round 5 regression: height-only resize bumps row_gen when repacking drops a hyperlink
