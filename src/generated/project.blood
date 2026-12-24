@@ -328,7 +328,14 @@ pub fn translate_one(from_: str, src: str, to_: str, parsed: Parsed, names: Name
     for x in move unwritable {
         errors.push(x)
     }
-    Draft { made: Made { from_: from_.clone(), src: src.clone(), to_: to_.clone(), text, segs, known, links, defs, unused_imports }, gaps, errors, lost: parsed.lost.clone(), home: parsed.module.name.text.clone(), items: [ it.span for it in parsed.module.items ] }
+    let first_pub: Option<Span> = .None
+    let has_test = false
+    for it in parsed.module.items {
+        if (it.kind is .Test { .. }) { has_test = true } else if it.public && (first_pub is .None) {
+            first_pub = .Some(if item_name(it) is .Some(n) { n.span } else { it.span })
+        }
+    }
+    Draft { made: Made { from_: from_.clone(), src: src.clone(), to_: to_.clone(), text, segs, known, links, defs, unused_imports, pub_without_tests: if has_test { .None } else { first_pub } }, gaps, errors, lost: parsed.lost.clone(), home: parsed.module.name.text.clone(), items: [ it.span for it in parsed.module.items ] }
 }
 
 /// Writes what changed, and deletes generated files whose source is gone. A file is only ever

@@ -343,7 +343,7 @@ priv fn Server.check_drafts(mut s: Server, k: Checked) -> str needs { std.sys.Fs
     let advice: Vec<Finding> = {
         if clean {
             let raw = if (try blood(there, ["lint", "--json"])) is .Ok(out) { out.stdout } else { "{\"findings\":[]}" }
-            local_lints(p.root, made, hand, raw) ?? []
+            local_lints(p, made, hand, raw) ?? []
         } else { [] }
     }
     for i in 0..drafts.len() {

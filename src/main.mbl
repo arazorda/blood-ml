@@ -119,7 +119,11 @@ pub def command(args : Vec str) -> u8
     if out.messages.is_empty() then out.problem(rewrite_places(report, p.root, b.made))
     return out.finish()?
   if verb == "check" then
+    for f in test_batch_findings(p, b.made)
+      out.warn(f.code, f.diag, f.path, f.src)
     if out.json then return out.finish()?
+    if not out.messages.is_empty() then
+      Stdio.write_err_bytes(std.text.join(out.messages, "\n")) ?? ()
     Stdio.write_out("ok: ${b.made.len()} file${if b.made.len() == 1 then "" else "s"}\n")?
     return 0
   if verb == "lint" then

@@ -16,9 +16,10 @@ priv fn read_cached(root: str, path: str, mut texts: Map<str, str>) -> Option<st
     .Some(text)
 }
 
-/// Local findings from `blood lint --json` output, plus unused imports.
+/// Local findings from `blood lint --json` output, plus unused imports and implicit test-batch files.
 /// Returns `.None` if `raw` isn't a valid lint report.
-pub fn local_lints(root: str, made: Vec<Made>, local: Vec<str>, raw: str) -> Option<Vec<Finding>> needs { std.sys.Fs } {
+pub fn local_lints(p: Project, made: Vec<Made>, local: Vec<str>, raw: str) -> Option<Vec<Finding>> needs { std.sys.Fs } {
+    let root = p.root
     let report = std.json.Value.parse(raw) ?? return .None
     let findings = report.get("findings") ?? return .None
     if !findings.is_array() { return .None }
@@ -53,6 +54,9 @@ pub fn local_lints(root: str, made: Vec<Made>, local: Vec<str>, raw: str) -> Opt
         for imp in m.unused_imports {
             out.push(Finding { level: .Warning, code: "unused_import", path: m.from_.clone(), src: m.src.clone(), diag: bad(imp.alias.span, "nothing uses the import `${imp.alias.text}`", "remove it from the imports") })
         }
+    }
+    for f in move test_batch_findings(p, made) {
+        out.push(f)
     }
     if (try report.get("dead")) is .Ok(dead) {
         for (kind, level, msg) in [("dead", Severity.Warning, "nothing uses this definition"), ("test_only", Severity.Advice, "only tests use this definition")] {
@@ -93,7 +97,7 @@ pub fn lint_project(p: Project, made: Vec<Made>, args: Vec<str>, mut out: Diagno
     let ran = blood(p, args)?
     let local = local_blood_files(p)?
     if exit_code(ran.status) > 1 { return out.problem("${ran.stdout}${ran.stderr}") }
-    let .Some(found) = local_lints(p.root, made, local, ran.stdout) else {
+    let .Some(found) = local_lints(p, made, local, ran.stdout) else {
         let msg = if (try std.json.Value.parse(ran.stdout)) is .Ok(v) { text_at(v, "message") } else { "" }
         return out.problem(if msg.is_empty() { "${ran.stdout}${ran.stderr}" } else { "blood lint: ${msg}\n" })
     }
@@ -108,6 +112,79 @@ pub fn local_blood_files(p: Project) -> Vec<str> needs { std.sys.Fs } fails { st
         for file in move written_by_hand(p, src)? {
             out.push(file)
         }
+    }
+    out
+}
+
+/// Whether `manifest` sets top-level `field: ..` inside its outer braces.
+pub fn has_manifest_field(manifest: str, field: str) -> bool {
+    let tokens = match (try lex_blood(manifest)) {
+        .Ok(b) => b.tokens,
+        .Err(_) => return false,
+    }
+    let depth: u64 = 0
+    for i in 0..tokens.len() {
+        let s = tokens[i].text(manifest)
+        if opens(s) { depth += 1 }
+        if closes(s) && depth > 0 { depth -= 1 }
+        if depth == 1 && s == ":" && i > 0 && tokens[i - 1].text(manifest) == field { return true }
+    }
+    false
+}
+
+/// Which package index in `p` owns `path` (relative to `p.root`).
+priv fn package_of(p: Project, path: str) -> Option<u64> {
+    let best: Option<u64> = .None
+    for i in 0..p.srcs.len() {
+        let src = p.srcs[i]
+        if (!(src.is_empty() || path.starts_with("${src}/"))) { continue }
+        if (best is .Some(b)) && p.srcs[b].len() >= src.len() { continue }
+        best = .Some(i)
+    }
+    best
+}
+
+/// Flags `.mbl` files that Blood puts in the implicit test batch (so `blood build` skips them)
+/// when they define `pub` items, have no `test` blocks, and their package has no explicit `batches`.
+pub fn test_batch_findings(p: Project, made: Vec<Made>) -> Vec<Finding> needs { std.sys.Fs } {
+    let out: Vec<Finding> = []
+    let explicit_batches: Map<u64, bool> = Map.new()
+    for m in made {
+        let span = m.pub_without_tests ?? continue
+        let pkg_i = package_of(p, m.from_) ?? continue
+        let src = p.srcs[pkg_i]
+        let rel = if src.is_empty() { m.from_.clone() } else { m.from_[(src.len() + 1)..m.from_.len()].clone() }
+        let parts = [ "${part}" for part in rel.split("/") ]
+        let base = parts[parts.len() - 1]
+        let by_name = {
+            base == "tests.mbl" || base.ends_with("_spec.mbl") || base.ends_with("_test.mbl") || base.ends_with("_tests.mbl")
+        }
+        let by_dir = {
+            for k in 0..(parts.len() - 1) {
+                if parts[k] == "tests" { break true }
+            } else { false }
+        }
+        if !by_name && !by_dir { continue }
+        let has_batches = {
+            match explicit_batches.get_cloned(pkg_i) {
+                .Some(v) => v,
+                .None => {
+                    let dir = joined(p.root, p.packages[pkg_i])
+                    let v = has_manifest_field(std.sys.Fs.read_text("${dir}/package.blood") ?? "", "batches")
+                    explicit_batches.insert(pkg_i, v)
+                    v
+                }
+            }
+        }
+        if has_batches { continue }
+        let diag = {
+            if by_name {
+                bad(span, "`${base}` matches Blood's implicit test batch, so `blood build` will skip it", "rename the file so it doesn't end with `_spec.mbl`, `_test.mbl`, `_tests.mbl` or `tests.mbl`, or declare explicit `batches` in `package.blood`")
+            } else {
+                bad(span, "`${rel}` is under `tests/`, so Blood puts it in the implicit test batch and `blood build` will skip it", "move it out of `tests/`, or declare explicit `batches` in `package.blood`")
+            }
+        }
+        out.push(Finding { level: .Warning, code: "implicit_test_file", path: m.from_.clone(), src: m.src.clone(), diag })
     }
     out
 }

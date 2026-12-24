@@ -86,3 +86,44 @@ test "lint includes local Blood and maps advice, dead code and imports to the so
     assert text.contains("unused_import") and text.contains("\"dead\"")
     assert text.contains("needless_clone") and text.contains("b.blood")
     assert text.contains("a.mbl") and not text.contains("generated/")
+
+test "implicit test-batch filenames with pub items and no tests warn unless batches are explicit" =
+  provide std.sys.MemFs, std.tasks.PoolTasks
+    Fs.make_dir_all("/w/a/src/tests")?
+    Fs.make_dir_all("/w/b/src")?
+    std.sys.write_text("/w/workspace.blood", "Workspace { members: [\"a\", \"b\"] }\n")?
+    std.sys.write_text("/w/a/package.blood", "// batches: []\nPackage { name: \"a\" }\n")?
+    std.sys.write_text("/w/b/package.blood", "Package { name: \"b\", batches: [Batch { name: \"all\", include: [\"src/**/*.blood\"] }] }\n")?
+    std.sys.write_text("/w/a/src/dict_spec.mbl", "module a\npub def specialize() -> u64 = 1\n")?
+    std.sys.write_text("/w/a/src/foo_test.mbl", "module a\npub const K : u64 = 1\n")?
+    std.sys.write_text("/w/a/src/foo_tests.mbl", "module a\npub record R\n  x : u64\n")?
+    std.sys.write_text("/w/a/src/tests.mbl", "module a\npub data D = A\n")?
+    std.sys.write_text("/w/a/src/tests/helper.mbl", "module a\npub def help() = ()\n")?
+    std.sys.write_text("/w/a/src/ok_tests.mbl", "module a\npub def helper() = ()\ntest \"real test\" = assert true\n")?
+    std.sys.write_text("/w/a/src/priv_spec.mbl", "module a\ndef internal() = ()\n")?
+    std.sys.write_text("/w/a/src/dict.mbl", "module a\npub def ok() = ()\n")?
+    std.sys.write_text("/w/b/src/dict_spec.mbl", "module b\npub def ok() = ()\n")?
+    let p = find_project("/w")? ?? fail NotFound {}
+    let b = translate(p)?
+    let found = test_batch_findings(p, b.made)
+    let paths = [f.path.clone() for f in found]
+    assert paths == [
+      "a/src/dict_spec.mbl",
+      "a/src/foo_test.mbl",
+      "a/src/foo_tests.mbl",
+      "a/src/tests/helper.mbl",
+      "a/src/tests.mbl"
+    ]
+    assert found[0].level == .Warning and found[0].code == "implicit_test_file"
+    assert found[0].diag.message.contains("dict_spec.mbl") and found[0].diag.message.contains("blood build")
+    assert found[0].diag.help.contains("rename")
+    assert found[0].src[found[0].diag.span.lo..found[0].diag.span.hi] == "specialize"
+    assert found[3].diag.message.contains("tests/helper.mbl") and found[3].diag.help.contains("move it out of `tests/`")
+    let out = Diagnostics { json = true }
+    out.warn(found[0].code, found[0].diag, found[0].path, found[0].src)
+    provide Stdio.Capture
+      assert out.finish()? == 0
+      let raw = Stdio.Capture.stdout_text()?
+      assert raw.contains("\"ok\":true") and raw.contains("\"severity\":\"warning\"") and raw.contains("implicit_test_file")
+    let lints = local_lints(p, b.made, [], "{\"findings\":[]}") ?? fail NotFound {}
+    assert lints.len() == 5 and lints[0].code == "implicit_test_file"

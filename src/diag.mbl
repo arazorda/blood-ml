@@ -123,6 +123,13 @@ pub record Diagnostics
 
 pub def Diagnostics.add(mut out : Diagnostics, level : Severity, code : str, d : Diag, path, src : str) =
   if level is (.Error | .Warning) then out.failed = true
+  out.record(level, code, d, path, src)
+
+--- Adds a warning without marking the command as failed (used by `check`).
+pub def Diagnostics.warn(mut out : Diagnostics, code : str, d : Diag, path, src : str) =
+  out.record(.Warning, code, d, path, src)
+
+def Diagnostics.record(mut out : Diagnostics, level : Severity, code : str, d : Diag, path, src : str) =
   if out.json then
     let p = place_of(src, d.span.lo)
     out.messages.push("{\"severity\":${encode(level.name())},\"code\":${encode(code)},\"file\":${encode(path)},\"line\":${p.line},\"col\":${p.col},\"byte_lo\":${d.span.lo},\"byte_hi\":${d.span.hi},\"message\":${encode(d.message)},\"help\":${encode(d.help)}}")

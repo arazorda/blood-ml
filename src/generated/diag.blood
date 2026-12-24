@@ -158,6 +158,15 @@ pub struct Diagnostics {
 
 pub fn Diagnostics.add(mut out: Diagnostics, level: Severity, code: str, d: Diag, path: str, src: str) {
     if level is .Error | .Warning { out.failed = true }
+    out.record(level, code, d, path, src)
+}
+
+/// Adds a warning without marking the command as failed (used by `check`).
+pub fn Diagnostics.warn(mut out: Diagnostics, code: str, d: Diag, path: str, src: str) {
+    out.record(.Warning, code, d, path, src)
+}
+
+priv fn Diagnostics.record(mut out: Diagnostics, level: Severity, code: str, d: Diag, path: str, src: str) {
     if out.json {
         let p = place_of(src, d.span.lo)
         out.messages.push("{\"severity\":${std.json.encode(level.name())},\"code\":${std.json.encode(code)},\"file\":${std.json.encode(path)},\"line\":${p.line},\"col\":${p.col},\"byte_lo\":${d.span.lo},\"byte_hi\":${d.span.hi},\"message\":${std.json.encode(d.message)},\"help\":${std.json.encode(d.help)}}")

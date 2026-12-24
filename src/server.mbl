@@ -323,7 +323,7 @@ def Server.check_drafts(mut s : Server, k : Checked) -> str
   let advice : Vec Finding =
     if clean then
       let raw = if (try blood(there, ["lint", "--json"])) is .Ok(out) then out.stdout else "{\"findings\":[]}"
-      local_lints(p.root, made, hand, raw) ?? []
+      local_lints(p, made, hand, raw) ?? []
     else []
   for i in 0..drafts.len()
     let m = drafts[i].made

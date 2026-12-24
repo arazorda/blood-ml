@@ -266,7 +266,7 @@ test "lint accepts only project files and maps whole definitions and byte spans"
     let pos = made[0].text.find("x: u64")?
     let end = pos + 1
     let raw = "{\"findings\":[{\"def_name\":\"m.R\",\"rule\":\"copy\",\"message\":\"add @derive(Copy)\",\"severity\":\"advice\",\"span\":null},{\"rule\":\"test\",\"message\":\"test\",\"severity\":\"warning\",\"span\":{\"file\":\"generated/0.blood\",\"byte_lo\":$pos,\"byte_hi\":$end}},{\"rule\":\"ext\",\"message\":\"ext\",\"severity\":\"warning\",\"span\":{\"file\":\".blood/pkgs/0.blood\",\"byte_lo\":$pos,\"byte_hi\":$end}}]}"
-    let found = local_lints("/p", made, [], raw) ?? fail NotFound {}
+    let found = local_lints(k.project, made, [], raw) ?? fail NotFound {}
     assert found.len() == 2
     assert found[0].level == .Advice and found[0].diag.span.lo == src.find("R")? and found[0].diag.message == "add deriving Copy"
     assert found[1].level == .Warning and found[1].diag.span.lo == src.find("x :")?

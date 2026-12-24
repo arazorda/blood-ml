@@ -130,7 +130,13 @@ pub fn command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, std.sy
         return out.finish()?
     }
     if verb == "check" {
+        for f in test_batch_findings(p, b.made) {
+            out.warn(f.code, f.diag, f.path, f.src)
+        }
         if out.json { return out.finish()? }
+        if !out.messages.is_empty() {
+            std.sys.Stdio.write_err_bytes(std.text.join(out.messages, "\n")) ?? ()
+        }
         std.sys.Stdio.write_out("ok: ${b.made.len()} file${if b.made.len() == 1 { "" } else { "s" }}\n")?
         return 0
     }

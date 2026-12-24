@@ -15,6 +15,8 @@ pub record Made
   pub links : Vec Link = []
   pub defs : Vec Name = []
   pub unused_imports : Vec Import = []
+  --- First `pub` item's span when the file defines `pub` items and has no `test` blocks.
+  pub pub_without_tests : Option Span = .None
 
 --- The source of the smallest piece that holds all of `text[lo..hi]`.
 pub def source_of(m : Made, lo, hi : u64) -> Option Span =
