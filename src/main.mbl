@@ -4,7 +4,7 @@ module blood_ml
 import std.os (Libc)
 import std.sys (ColorMode, IoError, Process, Stdio, Fs)
 
-pub const VERSION : str = "0.0.10"
+pub const VERSION : str = "0.0.11"
 
 const USAGE : str = """
   usage: blood-ml COMMAND [OPTIONS]
