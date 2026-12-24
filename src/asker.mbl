@@ -60,7 +60,7 @@ def Asker.answer_to(mut a : Asker, question : str, k : Checked, d, offset : u64)
   fails IoError =
   if a.talks.len() > 0 and a.talks[0].folder != k.folder then a.hang_up()
   if a.talks.is_empty() then
-    let cmd = std.sys.command("blood")
+    let cmd = std.sys.command(k.project.compiler)
     std.sys.arg(mut cmd, "lsp")
     std.sys.in_dir(mut cmd, k.folder)
     let child =
@@ -133,7 +133,7 @@ def Talk.request(mut t : Talk, method, params : str) -> Option Value
 --- Run small read-only queries against exactly the same copy that passed through check.
 def query(k : Checked, words : Vec str) -> Option Value
   needs Process =
-  let cmd = std.sys.command("blood")
+  let cmd = std.sys.command(k.project.compiler)
   for arg in words
     std.sys.arg(mut cmd, arg)
   std.sys.in_dir(mut cmd, k.folder)

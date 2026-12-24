@@ -144,7 +144,8 @@ pub def Diagnostics.show(mut out : Diagnostics, made : Vec Made, errors : Vec Pl
   for x in errors
     out.add(.Error, x.code, x.diag, made[x.file].from_, made[x.file].src)
     if x.first is .Some((i, span)) then
-      out.add(.Note, x.code, Diag { span, message = "first declared here" }, made[i].from_, made[i].src)
+      let message = if x.code == "syntax_error" then "first written here" else "first declared here"
+      out.add(.Note, x.code, Diag { span, message }, made[i].from_, made[i].src)
 
 pub def Diagnostics.finish(out : Diagnostics) -> u8
   needs Stdio

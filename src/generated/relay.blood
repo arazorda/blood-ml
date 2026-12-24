@@ -73,7 +73,7 @@ pub fn Relay.finish(mut r: Relay, root: str, made: Vec<Made>) -> Vec<u8> {
 /// successful tests to stdout, failed ones to stderr. Drain both independently:
 /// IoChild buffers the other pipe while waiting for one, even on a timeout.
 pub fn run_program(p: Project, made: Vec<Made>, args: Vec<str>) -> std.sys.Exit needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
-    let cmd = std.sys.command("blood")
+    let cmd = std.sys.command(p.compiler)
     for w in args {
         std.sys.arg(mut cmd, w)
     }

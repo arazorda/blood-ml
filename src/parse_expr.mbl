@@ -216,6 +216,13 @@ def Parser.operators(mut p : Parser, lo : u64, first : ExprId, min : u64) -> Exp
     p.deeper()?
     let _ = p.take()
     if op == "is" then
+      if p.at("not") then
+        let at = p.take().span
+        let subject = p.span_text(p.ast.exprs[left.raw].span)
+        let start = p.here().span.lo
+        let _ = p.pattern()?
+        let pattern = p.span_text(p.span_from(start))
+        fail bad(at, "`not` goes before the test", "write `not ($subject is $pattern)`")
       let pat = p.pattern()?
       left = p.expr(lo, .Is { value = left, pat })
       continue

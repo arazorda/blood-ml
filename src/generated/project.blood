@@ -7,6 +7,8 @@ pub struct Project {
     pub root: str
     /// Where `blood` runs.
     pub home: str
+    /// Keep the same executable when a child runs in a package or the editor's copy.
+    pub compiler: str = "blood"
     /// Each package's folder; "" is `root` itself.
     pub packages: Vec<str>
     /// Each package's source folder, in the same order.
@@ -415,9 +417,20 @@ pub struct Occupied {
     pub message: str
 }
 
+/// Resolve relative paths before changing directory. A bare command still uses PATH.
+pub fn blood_executable() -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let name = std.sys.Env.var_non_empty("BLOOD") ?? return "blood"
+    if name.contains("/") && !std.path.is_abs(name) { return "${std.sys.Fs.resolve(".")?}/${name}" }
+    name
+}
+
+pub fn compiler_problem(name: str) -> str {
+    if name == "blood" { "can't start `blood`. Put it on PATH or set BLOOD to its executable path." } else { "can't start `${name}`. Check that BLOOD names an executable file." }
+}
+
 /// `blood VERB ARGS..`, with its output kept.
 pub fn blood(p: Project, words: Vec<str>) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
-    let cmd = std.sys.command("blood")
+    let cmd = std.sys.command(p.compiler)
     for w in words {
         std.sys.arg(mut cmd, w)
     }

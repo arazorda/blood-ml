@@ -21,6 +21,11 @@ These hold in hand-written `.blood` files too.
 | `ensures` is checked while running, and callers can't rely on it. Asked for in [anomalyco/blood#583](https://github.com/anomalyco/blood/issues/583). | Give the result a refined type. |
 | `deriving Clone` is refused, because everything that isn't linear can already be cloned. | Leave it out. |
 | Another module can't write `Tasks {}` when any field is private, even if every field has a default. | Offer a `Tasks.new()`. |
+| Only the defining module can build or take apart a `linear record`, even when every field is `pub`. [Blood #2748](https://github.com/anomalyco/blood/issues/2748#issuecomment-8039182532) covers the diagnostic. | Define a public constructor and a function that consumes the record in that module. |
+| `for x in names` on a `Set str` fails with `trait_impl`. Requested in [Blood #4196](https://github.com/anomalyco/blood/issues/4196). | Borrow the elements with `for x in names.items_view()`. |
+| Blood has no range patterns in `case` or `is`. Requested in [Blood #4194](https://github.com/anomalyco/blood/issues/4194). | Use a guard such as `x if x >= '0' and x <= '9' -> ..`. Use `<` for an exclusive upper bound. |
+| A constant pattern must name a single integer, boolean or character literal. `const COUNT : u64 = 2u64 * 128u64` and newtype constants fail with `unsupported_pattern`. [Blood #2798](https://github.com/anomalyco/blood/issues/2798) covers computed integers. | Use `x if x == COUNT -> ..`. |
+| `Bytes.to_str` copies. There is no public borrowed UTF-8 string view yet. Tracked in [Blood #464](https://github.com/anomalyco/blood/issues/464). | Read bytes with `buf.view_of()`, or transfer the buffer with `Bytes.into_str(move buf)?`. |
 | Some numbers need a type: `let n = 0` is fine if later lines settle it, but not on its own. | `let n : u64 = 0`. |
 | `Overflow` isn't in scope everywhere, though `Malformed` is. | Write `std.Overflow`. |
 | Blood gives up on about 190 things in each other: "nesting exceeds maximum resolve depth". A sum of 191 numbers is that deep, and so are 189 `else if`s. blood-ml itself stops at 1,000. | Use a `case`, a list with a `fold`, or a few `let`s. |
@@ -42,7 +47,7 @@ These hold in hand-written `.blood` files too.
 | After an argument with a name, only one function can follow, and nothing else. | Put the others before the named ones. |
 | A callback's type can't say `needs`. | Pass a lambda; it may use the services around it when the function it goes to is `@inline`, as `ui.app.run` is. |
 | There is one variable for errors, so `fails e` and `fails d` can't meet in one signature, and `e` can't also be a type there. | Use one letter for errors only. |
-| A method in one file is only found from another when the method and its type are both `pub`. The error says "no method". | Make both `pub`. |
+| Across files, a private method may look like a missing method or a missing trait implementation. Even `i.read()` with a private `Item.read` can give just `type_mismatch`. See [Blood #1890](https://github.com/anomalyco/blood/issues/1890). | Check the spelling and make sure both the method and its type are `pub`. |
 | A lambda can't take a pair apart with `\(a, b) -> ..`: that has two inputs. | Write `\((a, b)) -> ..` for a borrowed pair, `\(Line { sku, price }) -> ..` for a named record, or `move` explicitly: `\(move (a, b)) -> ..` (or `\v -> v.0`). |
 | `[x for x in move xs]` is refused: a list made with `for` only lends its items. | `x.clone()`, or a `for` that pushes. |
 | A `catch` arm can't start with a dot. | `LineError.TooShort -> ..`, not `.TooShort -> ..`. |
@@ -122,9 +127,9 @@ These hold in hand-written `.blood` files too.
 
 ### Errors
 
-* Only the commonest refusals are reworded. The rest keep Blood's wording without its hint.
+* Only the commonest refusals are reworded. The rest keep Blood's wording without its hint. If Blood leaves out a trait's name, blood-ml avoids guessing which bound to add. See [Blood #1203](https://github.com/anomalyco/blood/issues/1203).
 * One unknown name hides every other error. Fix it and check again.
-* Taking apart a record with private fields points at the pattern when there is only one candidate in the function; otherwise Blood identifies only the `def`.
+* Taking apart a linear record or one with private fields points at the pattern when there is only one candidate in the function. Otherwise Blood identifies only the `def`.
 
 ### Tools
 

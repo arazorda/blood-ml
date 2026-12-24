@@ -60,7 +60,7 @@ pub def Relay.finish(mut r : Relay, root : str, made : Vec Made) -> Vec u8 =
 pub def run_program(p : Project, made : Vec Made, args : Vec str) -> std.sys.Exit
   needs std.sys.Process, Stdio
   fails IoError =
-  let cmd = std.sys.command("blood")
+  let cmd = std.sys.command(p.compiler)
   for w in args
     std.sys.arg(mut cmd, w)
   let program = args[0] == "run"

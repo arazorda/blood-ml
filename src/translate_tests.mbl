@@ -765,3 +765,12 @@ test "lexer and parser spans stay inside arbitrary text" (seed : u64) =
       for d in p.errors
         assert not d.message.is_empty() and d.span.lo <= d.span.hi and d.span.hi <= src.len()
         assert src.is_char_boundary(d.span.lo) and src.is_char_boundary(d.span.hi)
+
+test "pattern mistakes suggest the right comparison or negation" =
+  for (op, cmp) in [("..", "<"), ("..=", "<=")]
+    let r = parse("module m\ndef f(b : u8) -> bool =\n  case b of\n    'a'${op}'z' -> true\n    _ -> false\n")
+    assert r.errors[0].help.contains("x >= lo and x $cmp hi")
+    let test_ = parse("module m\ndef f(n : u8) -> bool = n is 0${op}9\n")
+    assert test_.errors[0].help.contains("x >= lo and x $cmp hi")
+  let neg = parse("module m\ndef f(x : Option u64) -> bool = x is not .None\n")
+  assert neg.errors[0].help == "write `not (x is .None)`"

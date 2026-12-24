@@ -271,6 +271,7 @@ pub def Checked.refresh(mut k : Checked, open : Map str str)
 def Server.check(mut s : Server, move p : Project) -> str
   needs Fs, Process, Stdio, Env
   fails IoError, Malformed =
+  p.compiler = blood_executable()?
   let ours : Map str str = Map.new()
   let within = "${p.root}/"
   for path in s.open.keys_view()
@@ -297,6 +298,7 @@ def Server.check_drafts(mut s : Server, k : Checked) -> str
   mirror(p, folder, drafts)?
   let there = Project {
     root = folder.clone(),
+    compiler = p.compiler.clone(),
     home = "$folder${p.home[p.root.len()..p.home.len()]}",
     packages = p.packages.clone(),
     srcs = p.srcs.clone()
@@ -307,7 +309,7 @@ def Server.check_drafts(mut s : Server, k : Checked) -> str
   let ran =
     blood(there, ["--all-errors", "--no-color", "check"]) ??
       -- What is wrong with the files themselves can still be shown.
-      trouble = "blood-ml can't start `blood`. Install it, or add its folder (usually ~/.blood/bin) to PATH."
+      trouble = "blood-ml ${compiler_problem(p.compiler)}"
       std.sys.Output { status = .Code { code = 0 }, stdout = "", stderr = "" }
   if exit_code(ran.status) != 0 then
     let report = "${ran.stdout}${ran.stderr}"

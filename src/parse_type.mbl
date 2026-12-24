@@ -194,6 +194,10 @@ pub def Parser.pattern_one(mut p : Parser) -> PatId
   p.deeper()?
   let pat = p.pattern_here()?
   p.nest -= 1
+  if (p.at("..") or p.at("..=")) and p.ast.pats[pat.raw].kind is .Lit { .. } then
+    let cmp = if p.at("..=") then "<=" else "<"
+    fail bad(p.here().span, "Blood has no range patterns",
+      "use `x >= lo and x $cmp hi` as a condition, or `x if x >= lo and x $cmp hi -> ..` in a `case`")
   pat
 
 def Parser.pattern_here(mut p : Parser) -> PatId

@@ -420,6 +420,12 @@ test "adding goes either way" (a, b : u32) =
 * **LSP & editor support**: `blood show` as the primary external hover source (with blood-ml-formatted signatures and `member_docs`, keeping `blood lsp` only for unresolved fallbacks); project-only lint diagnostics, unused imports and related declaration locations; outlines, workspace symbols, references, highlights, folding, signature help, scoped completion, conservative local rename, quick fixes, incremental workspace translation cache, and workspace/member dependency lock mirroring. Individual test runs in Zed, VS Code and Neovim; generated-Blood and conversion commands in VS Code and Neovim; Helix setup; tree-sitter corpus tests; and GitHub Actions CI/release workflows (macOS ARM64, Linux ARM64/x86-64, VSIX).
 * **Language & emitter lifts**: trait default `where` helpers (using a fresh `?Discard + Trait` type parameter); receiver-typed read-only method tracking for `where` helpers; borrowed/moved tuple and named-record patterns in lambdas (`\((a, b)) -> ..`, `\(Line { sku, price }) -> ..`); same-wrapper nonbinding newtype alternatives and single-evaluation payload extraction from calls in `is`; leading `case` inside `${..}` interpolation; qualified field/variant/member definitions and explicit record field links; parallel multi-package workspace parsing and emitting (`std.tasks.par_map_dynamic`, `Set`-backed `Names`, deterministic pre-lifted `where`-helper naming, and unsynced atomic generated-file writes); and seeded lexer/parser/formatter property tests. Fetched-dependency newtype discovery remains deferred.
 
+### Since v0.0.10 — Diagnostics and compiler selection
+
+* **Built** on stock Blood. Record errors identify missing, extra and duplicate fields. Linear records explain where they can be built or taken apart. Method lookup, set iteration and trait bounds have separate advice. The parser suggests existing spellings for negated pattern tests and range guards.
+* The CLI and language server use the executable selected by `BLOOD`. The [cookbook](docs/cookbook.md) has [tested examples](examples/forms/src/cookbook.mbl).
+* Native [range patterns](https://github.com/anomalyco/blood/issues/4194) and [borrowed set iteration](https://github.com/anomalyco/blood/issues/4196) are requested upstream. Use guards and `.items_view()` in the meantime.
+
 ### v1 — Native frontend (fork)
 
 Dropped; see §2.

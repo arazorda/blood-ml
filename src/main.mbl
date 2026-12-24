@@ -34,8 +34,8 @@ pub def main() -> () =
       try command(args)?
       catch
         IoError { kind, path } ->
-          failed(args, if path == "blood" then
-            "blood-ml: can't start `blood`; install it, or add its folder (usually ~/.blood/bin) to PATH\n"
+          failed(args, if path == (blood_executable() ?? "blood") then
+            "blood-ml: ${compiler_problem(path)}\n"
           else "blood-ml: $path: ${kind.message()}\n")
         Malformed { .. }     -> failed(args, "blood-ml: a source file isn't valid UTF-8\n")
         Occupied { message } -> failed(args, "blood-ml: $message\n")
@@ -110,6 +110,7 @@ pub def command(args : Vec str) -> u8
     return out.finish()?
   write_build(p, b)?
 
+  p.compiler = blood_executable()?
   let checked = blood(p, ["--all-errors", "--no-color", "check"])?
   if exit_code(checked.status) != 0 then
     let report = "${checked.stdout}${checked.stderr}"

@@ -101,8 +101,8 @@ def read_number(s : str, mut i : u64) -> u64 =
 --- with types written side by side.
 pub def explain(m : Made, code, raw_message : str, span : Span) -> Diag =
   let message = without_note(raw_message, " (moved at expr ")
-  let q = quoted(message)
-  let q = [if x.contains(".") or x.contains("<") then ml_type(m.known, x) else x.clone() for x in q]
+  let raw = quoted(message)
+  let q = [if x.contains(".") or x.contains("<") then ml_type(m.known, x) else x.clone() for x in raw]
   case code of
     _ if message.starts_with("expected ") and message.contains(" argument") and message.contains(", got ") ->
       let want = between(message, "expected ", " argument")
@@ -124,6 +124,8 @@ pub def explain(m : Made, code, raw_message : str, span : Span) -> Diag =
         "plain parameters are borrows: write `move $x : ...` in the parameters to take it over, or use `$x.clone()` here")
     _ if message.contains("a quoted method call's receiver") ->
       bad(span, "a `quote` can't call a method on a value", "name the type instead, as in `Vec.len($$xs)`")
+    "type_mismatch" if message.is_empty() and method_call(m.src, span) ->
+      bad(span, "type mismatch in this method call", "check the argument and result types. $METHOD_VISIBILITY")
     "type_mismatch" if q.len() > 1 and message.starts_with("expected ") ->
       let want = q[0].clone()
       let got = q[1].clone()
@@ -168,7 +170,7 @@ pub def explain(m : Made, code, raw_message : str, span : Span) -> Diag =
       if message.contains("is the whole machine") then
         return bad(span, "only `main` and tests can provide `$s`", "add `needs` for what this uses, such as `needs std.sys.Fs`, under the signature")
       bad(span, "this needs `$s`, which the function doesn't say",
-        if quoted(message)[0].starts_with("std.sys.") then "add `needs $s` under the signature; `main` and tests supply it with `provide std.sys.Host`"
+        if raw[0].starts_with("std.sys.") then "add `needs $s` under the signature; `main` and tests supply it with `provide std.sys.Host`"
         else "add `needs $s` under the signature, or supply it with `provide` and a layer for it")
     "cannot_mutate_immutable_borrow" ->
       bad(span, "this is only borrowed, so it can't be changed",
@@ -190,19 +192,7 @@ pub def explain(m : Made, code, raw_message : str, span : Span) -> Diag =
         "add `.clone()` to keep a copy")
     "type_mismatch" if message.contains("type is still open") ->
       bad(span, "this needs a type", "write it on the binding or the argument, such as `let n : u64 = ..`")
-    "trait_impl" if q.len() > 0 ->
-      -- "no impl of `Show` for `Line`", or "no impl of the required trait for `Line`".
-      let named = message.starts_with("no impl of `")
-      let need = if named then q[0].clone() else ""
-      if named and q.len() < 2 then
-        return bad(span, "this lacks `$need`", "add it with `deriving`, or write an `impl`")
-      let t = if named then q[1].clone() else q[0].clone()
-      let help =
-        if is_type_var(t) then
-          "say what it has, such as `given ${if named then need else "Clone"} $t`, under the signature, `impl` or type that `$t` belongs to"
-        else if named then "add `deriving $need` to `$t`, or write `impl $need for $t`"
-        else "add it with `deriving`, or write an `impl` for `$t`"
-      bad(span, if named then "`$t` lacks `$need`" else "`$t` lacks a trait this needs", help)
+    "trait_impl" -> trait_error(m, span, message, raw, q)
     "linear_not_consumed" if q.len() > 0 ->
       bad(span, "`${q[0]}` has to be used up before this ends",
         "on every path, hand it over with `move`, or finish it: a `fork` ends with `.join()` or `.cancel()`")
@@ -223,6 +213,19 @@ pub def explain(m : Made, code, raw_message : str, span : Span) -> Diag =
       else bad(span, "`$name` is already defined, at $first", "rename one of them")
     _ if message.starts_with("duplicate member ") and q.len() > 0 ->
       bad(span, "`${last_part(q[0])}` is here twice", "rename one of them")
+    "missing_struct_field" if bare_word(message) ->
+      bad(span, "${record_subject(m.src, span)} is missing the required field `$message`",
+        "add `$message = ..` to the record")
+    "extra_struct_field" if bare_word(message) ->
+      bad(span, "this record has no field `$message`", "check the field name or remove it")
+    "syntax_error" if message.starts_with("duplicate field `") and q.len() > 0 ->
+      bad(span, "field `${q[0]}` is here twice", "give each field only once")
+    "privacy_violation" if message is ("linear struct literal" | "linear struct pattern") ->
+      let pattern = message == "linear struct pattern"
+      let action = if pattern then "taken apart" else "built"
+      bad(span, "${record_subject(m.src, span)} is linear and can only be $action in the module that defines it",
+        if pattern then "call a function in that module that consumes the record"
+        else "call a constructor that module provides")
     "privacy_violation" | "sealed_field_read" | "sealed_field_write" if not message.is_empty() and not message.contains(" ") ->
       bad(span, "`$message` is private to the module it is in", "make it public there, or call a function that module offers for this")
     _ if message.contains(" binding inside `quote") ->
@@ -262,19 +265,75 @@ pub def explain(m : Made, code, raw_message : str, span : Span) -> Diag =
         "put the work in a `def`, and call that here")
     -- "no method `.eat` on `app.Reader`", or only "eat" when the value has no name.
     "dot_call" if message.starts_with("no method `.") and is_own(between(message, " on `", "`")) ->
-      bad(span, ml_types(m.known, message),
-        "if another file defines it, both the method and its type have to be `pub`")
+      bad(span, ml_types(m.known, message), METHOD_VISIBILITY)
     "dot_call" if not message.is_empty() and not message.contains(" ") ->
-      bad(span, "this has no method `.$message`",
-        "if another file defines it, both the method and its type have to be `pub`")
+      bad(span, "this has no method `.$message`", METHOD_VISIBILITY)
     "untyped_literal" ->
       bad(span, "this number needs a type",
         "write it where the value is first bound, such as `let n : u64 = 1`")
     "non_exhaustive_match" ->
       bad(span, "this `case` misses ${variants(q)}", "add a branch for each, or `_ -> ...`")
     _ ->
-      bad(span, if message.is_empty() then "Blood refuses this: $code" else ml_wording(m.known, message),
-        "")
+      if message.is_empty() then return bad(span, "Blood refuses this: $code", "")
+      if bare_word(message) then return bad(span, "$code: $message", "")
+      bad(span, ml_wording(m.known, message), "")
+
+def bare_word(s : str) -> bool =
+  not s.is_empty() and is_word_start(s.byte(0)) and word_end(s, 0, s.len()) == s.len()
+
+const METHOD_VISIBILITY : str = "If another file defines it, both the method and its type have to be `pub`"
+
+--- Some inaccessible methods give just `type_mismatch`. Check the call itself,
+--- since a dot inside one of its arguments says nothing about the callee.
+def method_call(src : str, span : Span) -> bool =
+  if not src[span.lo..span.hi].contains(".") then return false
+  let a = parse(src).module.ast
+  for expr in a.exprs
+    if expr.span == span and expr.kind is .Call { callee, .. } then
+      return a.exprs[callee.raw].kind is .Field { .. }
+  false
+
+--- A multiline literal may be mapped to just its head. Never take the enclosing
+--- function's name for a record when Blood reports only the definition.
+def record_subject(src : str, span : Span) -> str =
+  let end = line_end(src, span.lo)
+  let brace = src[span.lo..end].find("{") ?? return "this record"
+  let head = src[span.lo..span.lo + brace].trim()
+  if head.len() > span.hi - span.lo then return "this record"
+  if starts_upper(last_part(head)) and head.split(".").all(\part -> bare_word(part)) then return "`$head`"
+  "this record"
+
+--- Blood reports a loop at the `for`, but a comprehension at its source.
+def borrowed_iteration(src : str, span : Span) -> bool =
+  let a = parse(src).module.ast
+  for expr in a.exprs
+    if expr.kind is .For { over, .. } and over.access is .Read and over.end is .None then
+      if expr.span.lo == span.lo and src.byte(expr.span.lo) != '[' then return true
+      if src.byte(expr.span.lo) == '[' and a.exprs[over.start.raw].span.lo == span.lo then return true
+  false
+
+--- A failed method lookup can have the same code as a missing trait bound.
+--- Keep the original paths for decisions: a user type can also be called Set.
+def trait_error(m : Made, span : Span, message : str, raw, q : Vec str) -> Diag =
+  if message.starts_with("no trait impl providing `") and q.len() >= 2 then
+    return bad(span, "no method `${q[0]}` found on `${q[1]}`",
+      if is_own(raw[1]) then METHOD_VISIBILITY
+      else "check the method name and the type it belongs to")
+  let named = message.starts_with("no impl of `") and q.len() >= 2
+  let unnamed = message.starts_with("no impl of the required trait for `") and q.len() >= 1
+  if not named and not unnamed then return bad(span, ml_wording(m.known, message), "")
+  let index : u64 = if named then 1 else 0
+  let t = q[index]
+  if raw[index].starts_with("std.Set<") and (unnamed or raw[0] == "std.Iter") and borrowed_iteration(m.src, span) then
+    return bad(span, "`for` can't iterate over `$t` directly", "borrow the items with `for x in set.items_view()`")
+  if unnamed then return bad(span, ml_wording(m.known, message), "")
+  let need = q[0]
+  let help =
+    if is_type_var(t) then "add `given $need $t` under the signature that declares `$t`"
+    else if raw[0] is ("std.Show" | "std.Eq" | "std.Ord" | "std.Hash") and m.defs.any(\d -> d.text == raw[1]) then
+      "add `deriving $need` to `$t`, or write `impl $need for $t`"
+    else ""
+  bad(span, "`$t` lacks `$need`", help)
 
 --- Whether `name` is only what a `where` helper is called in `m`'s Blood.
 def made_up(m : Made, name : str) -> bool =

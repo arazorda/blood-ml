@@ -289,6 +289,7 @@ pub fn Checked.refresh(mut k: Checked, open: Map<str, str>) needs { std.sys.Fs }
 
 /// Checks `p` and shows what is wrong. Returns what is wrong with no file in particular.
 priv fn Server.check(mut s: Server, move p: Project) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, Malformed } {
+    p.compiler = blood_executable()?
     let ours: Map<str, str> = Map.new()
     let within = "${p.root}/"
     for path in s.open.keys_view() {
@@ -316,13 +317,13 @@ priv fn Server.check_drafts(mut s: Server, k: Checked) -> str needs { std.sys.Fs
     let problems: Vec<Vec<(Diag, Option<(u64, Span)>)>> = [ [ (e.clone(), Option<(u64, Span)>.None) for e in d.errors ] for d in drafts ]
     let folder = k.folder
     mirror(p, folder, drafts)?
-    let there = Project { root: folder.clone(), home: "${folder}${p.home[p.root.len()..p.home.len()]}", packages: p.packages.clone(), srcs: p.srcs.clone() }
+    let there = Project { root: folder.clone(), compiler: p.compiler.clone(), home: "${folder}${p.home[p.root.len()..p.home.len()]}", packages: p.packages.clone(), srcs: p.srcs.clone() }
     let made = [ d.made.clone() for d in drafts ]
     let theirs: Vec<Refused> = []
     let trouble = ""
     let ran = {
         blood(there, ["--all-errors", "--no-color", "check"]) ?? {
-            trouble = "blood-ml can't start `blood`. Install it, or add its folder (usually ~/.blood/bin) to PATH."
+            trouble = "blood-ml ${compiler_problem(p.compiler)}"
             std.sys.Output { status: .Code { code: 0 }, stdout: "", stderr: "" }
         }
     }

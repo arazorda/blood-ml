@@ -89,6 +89,9 @@ priv fn without_owner(s: str) -> str {
 /// both its sides, so there it is the largest.
 pub fn spot(m: Made, r: Refused) -> Span {
     let at = offset_of(m.text, r.line - 1, r.col - 1)
+    if (r.code == "extra_struct_field" && at <= m.text.len() && m.text[0..at].ends_with("${r.message}: ")) {
+        if source_of(m, at - r.message.len() - 2, at - 2) is .Some(field) { return field }
+    }
     let best: Option<Span> = .None
     for s in m.segs {
         if s.lo != at || m.src[s.src.lo..s.src.hi].contains("\n") { continue }
@@ -102,7 +105,7 @@ pub fn spot(m: Made, r: Refused) -> Span {
         if better { best = .Some(s.src) }
     }
     let span = best ?? source_of(m, at, at) ?? Span { lo: 0, hi: 0 }
-    if r.code == "privacy_violation" && r.message == "priv struct pattern" {
+    if r.code == "privacy_violation" && (r.message is "priv struct pattern" | "linear struct pattern") {
         return record_pattern(m.src, span) ?? span
     }
     span
@@ -148,7 +151,14 @@ pub struct Placed {
 }
 
 /// A duplicate names the first declaration before the location of the second.
-priv fn first_declaration(r: Refused, root: str, made: Vec<Made>) -> Option<(u64, Span)> {
+priv fn first_declaration(r: Refused, root: str, made: Vec<Made>, file: u64) -> Option<(u64, Span)> {
+    if r.code == "syntax_error" && r.message.starts_with("duplicate field `") {
+        let lead = "first written at byte "
+        let start = (r.message.find(lead) ?? return .None) + lead.len()
+        let lo = std.num.parse_u64(r.message[start..r.message.len()].clone()) ?? return .None
+        if lo >= made[file].text.len() { return .None }
+        return .Some((file, source_of(made[file], lo, lo + 1)?))
+    }
     if r.code != "duplicate_definition" { return .None }
     let lead = "first declared at "
     let start = r.message.find(lead) ?? return .None
@@ -172,7 +182,7 @@ pub fn placed(report: str, root: str, made: Vec<Made>) -> Vec<Placed> {
             if r.message.contains("layer_step") && made[i].text[at..made[i].text.len()].starts_with("provide ") { break }
             let diag = explain(made[i], r.code, rewrite_places(r.message, root, made), spot(made[i], r))
             if (!out.any({ p => p.file == i && p.diag == diag })) {
-                out.push(Placed { file: i, code: r.code.clone(), diag, first: first_declaration(r, root, made) })
+                out.push(Placed { file: i, code: r.code.clone(), diag, first: first_declaration(r, root, made, i) })
             }
             break
         }

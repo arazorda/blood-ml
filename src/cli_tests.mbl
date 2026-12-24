@@ -30,6 +30,7 @@ test "each starter translates, is formatted and passes its own test" =
         assert m.from_.starts_with("app/") == (kind == "--workspace")
         assert (format(m.src).ok() ?? "") == m.src
         write_build(p, b)?
+        p.compiler = blood_executable()?
         let ran = blood(p, ["test"])?
         assert exit_code(ran.status) == 0 and ran.stdout.contains("passed=1")
 
@@ -80,6 +81,7 @@ test "lint includes local Blood and maps advice, dead code and imports to the so
     let b = translate(p)?
     write_build(p, b)?
     let out = Diagnostics { json = true }
+    p.compiler = blood_executable()?
     lint_project(p, b.made, ["lint", "--dead", "--json"], mut out)?
     let text = std.text.join(out.messages, "\n")
     assert out.failed and text.contains("deriving Copy") and not text.contains("@derive")
@@ -127,3 +129,13 @@ test "implicit test-batch filenames with pub items and no tests warn unless batc
       assert raw.contains("\"ok\":true") and raw.contains("\"severity\":\"warning\"") and raw.contains("implicit_test_file")
     let lints = local_lints(p, b.made, [], "{\"findings\":[]}") ?? fail NotFound {}
     assert lints.len() == 5 and lints[0].code == "implicit_test_file"
+
+test "BLOOD selects a single executable before changing directory" =
+  provide std.sys.Host
+    provide std.sys.Env.Empty
+      assert blood_executable()? == "blood"
+    let here = Fs.resolve(".")?
+    for (name, want) in [("", "blood"), ("custom", "custom"), ("/opt/my tools/blood", "/opt/my tools/blood"), ("tools/blood", "$here/tools/blood")]
+      let env = std.sys.EnvMap.from([("BLOOD", name.clone())])?
+      provide std.sys.Env.Fixed(move env)
+        assert blood_executable()? == want

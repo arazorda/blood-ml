@@ -1,0 +1,93 @@
+--- The examples in docs/cookbook.md, with their boundary cases.
+module forms.tokens
+
+pub const TAB : u8 = '\t'
+
+module forms.cookbook
+
+import forms.tokens (TAB)
+import std.num (min, max)
+import std.bytes (Bytes)
+
+def next_page(page : Option u64) -> u64 =
+  let n = page ?? return 1
+  n + 1
+
+def price(result : Result u64 str) -> u64 =
+  let .Ok(n) = result else return 0
+  n
+
+def read_count(count : Option u64, mut missed : u64) -> u64 =
+  let n = count ??
+    missed += 1
+    return 0
+  n
+
+test "early exits only take the fallback when needed" =
+  assert next_page(.None) == 1 and next_page(.Some(3)) == 4
+  assert price(.Ok(5)) == 5 and price(.Err("missing")) == 0
+  let missed = 0u64
+  assert read_count(.Some(5), mut missed) == 5
+  assert missed == 0
+  assert read_count(.None, mut missed) == 0
+  assert missed == 1
+
+record Item
+  name : str
+  qty  : u64
+
+def restock(move old : Item, n : u64) -> Item =
+  Item { qty = n, ..old }
+
+test "record updates take the other fields from the original" =
+  let old = Item { name = "tea", qty = 1 }
+  let copy = restock(old.clone(), 2)
+  assert copy.qty == 2 and old.qty == 1
+  let item = restock(move old, 3)
+  assert item.name == "tea" and item.qty == 3
+
+const SPACE : u8 = ' '
+
+def classify(b : u8) -> str =
+  case b of
+    TAB | SPACE -> "space"
+    x if x >= '0' and x <= '9' -> "digit"
+    _ -> "other"
+
+test "local and imported constants match their values" =
+  assert classify(' ') == "space" and classify('\t') == "space"
+  assert classify('0') == "digit" and classify('9') == "digit"
+  assert classify('/') == "other" and classify(':') == "other"
+  let page : Option u64 = .None
+  assert not (page is .Some(_))
+
+test "raw text keeps quotes, backslashes, dollar signs and newlines" =
+  let text = r#"pattern = "\d+"
+value = "${name}""#
+  assert text == "pattern = \"\\d+\"\nvalue = \"$${name}\""
+
+def total(names : Set str) -> u64 =
+  let size = 0u64
+  for name in names.items_view()
+    size += name.len()
+  size
+
+def page_size(n : u64) -> u64 = max(1u64, min(n, 100u64))
+
+test "read a set and bound an integer" =
+  let names : Set str = Set.new()
+  let _ = names.insert("tea")
+  let _ = names.insert("milk")
+  assert total(names) == 7 and names.len() == 2
+  assert [name.len() for name in names.items_view()].len() == 2
+  assert page_size(0) == 1 and page_size(12) == 12 and page_size(101) == 100
+
+def finish(move buf : Bytes) -> str
+  fails Malformed =
+  Bytes.into_str(move buf)?
+
+test "turn a finished buffer into text" =
+  let buf = Bytes.new()
+  buf.push_str("tea")
+  std.bytes.validate_utf8(buf)?
+  assert finish(move buf)? == "tea"

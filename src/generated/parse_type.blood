@@ -218,6 +218,10 @@ pub fn Parser.pattern_one(mut p: Parser) -> PatId fails { Diag } {
     p.deeper()?
     let pat = p.pattern_here()?
     p.nest -= 1
+    if ((p.at("..") || p.at("..=")) && (p.ast.pats[pat.raw].kind is .Lit { .. })) {
+        let cmp = if p.at("..=") { "<=" } else { "<" }
+        fail bad(p.here().span, "Blood has no range patterns", "use `x >= lo and x ${cmp} hi` as a condition, or `x if x >= lo and x ${cmp} hi -> ..` in a `case`")
+    }
     pat
 }
 

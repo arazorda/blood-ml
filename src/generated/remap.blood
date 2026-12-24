@@ -120,8 +120,8 @@ priv fn read_number(s: str, mut i: u64) -> u64 {
 /// with types written side by side.
 pub fn explain(m: Made, code: str, raw_message: str, span: Span) -> Diag {
     let message = without_note(raw_message, " (moved at expr ")
-    let q = quoted(message)
-    let q = [ if x.contains(".") || x.contains("<") { ml_type(m.known, x) } else { x.clone() } for x in q ]
+    let raw = quoted(message)
+    let q = [ if x.contains(".") || x.contains("<") { ml_type(m.known, x) } else { x.clone() } for x in raw ]
     match code {
         _ if message.starts_with("expected ") && message.contains(" argument") && message.contains(", got ") => {
             let want = between(message, "expected ", " argument")
@@ -144,6 +144,9 @@ pub fn explain(m: Made, code: str, raw_message: str, span: Span) -> Diag {
         },
         _ if message.contains("a quoted method call's receiver") => {
             bad(span, "a `quote` can't call a method on a value", "name the type instead, as in `Vec.len($$xs)`")
+        },
+        "type_mismatch" if message.is_empty() && method_call(m.src, span) => {
+            bad(span, "type mismatch in this method call", "check the argument and result types. ${METHOD_VISIBILITY}")
         },
         "type_mismatch" if q.len() > 1 && message.starts_with("expected ") => {
             let want = q[0].clone()
@@ -196,7 +199,7 @@ pub fn explain(m: Made, code: str, raw_message: str, span: Span) -> Diag {
             if message.contains("is the whole machine") {
                 return bad(span, "only `main` and tests can provide `${s}`", "add `needs` for what this uses, such as `needs std.sys.Fs`, under the signature")
             }
-            bad(span, "this needs `${s}`, which the function doesn't say", if quoted(message)[0].starts_with("std.sys.") { "add `needs ${s}` under the signature; `main` and tests supply it with `provide std.sys.Host`" } else { "add `needs ${s}` under the signature, or supply it with `provide` and a layer for it" })
+            bad(span, "this needs `${s}`, which the function doesn't say", if raw[0].starts_with("std.sys.") { "add `needs ${s}` under the signature; `main` and tests supply it with `provide std.sys.Host`" } else { "add `needs ${s}` under the signature, or supply it with `provide` and a layer for it" })
         },
         "cannot_mutate_immutable_borrow" => {
             bad(span, "this is only borrowed, so it can't be changed", "write `mut` before the parameter, or change a `.clone()`")
@@ -220,20 +223,7 @@ pub fn explain(m: Made, code: str, raw_message: str, span: Span) -> Diag {
         "type_mismatch" if message.contains("type is still open") => {
             bad(span, "this needs a type", "write it on the binding or the argument, such as `let n : u64 = ..`")
         },
-        "trait_impl" if q.len() > 0 => {
-            let named = message.starts_with("no impl of `")
-            let need = if named { q[0].clone() } else { "" }
-            if named && q.len() < 2 {
-                return bad(span, "this lacks `${need}`", "add it with `deriving`, or write an `impl`")
-            }
-            let t = if named { q[1].clone() } else { q[0].clone() }
-            let help = {
-                if is_type_var(t) {
-                    "say what it has, such as `given ${if named { need } else { "Clone" }} ${t}`, under the signature, `impl` or type that `${t}` belongs to"
-                } else if named { "add `deriving ${need}` to `${t}`, or write `impl ${need} for ${t}`" } else { "add it with `deriving`, or write an `impl` for `${t}`" }
-            }
-            bad(span, if named { "`${t}` lacks `${need}`" } else { "`${t}` lacks a trait this needs" }, help)
-        },
+        "trait_impl" => trait_error(m, span, message, raw, q),
         "linear_not_consumed" if q.len() > 0 => {
             bad(span, "`${q[0]}` has to be used up before this ends", "on every path, hand it over with `move`, or finish it: a `fork` ends with `.join()` or `.cancel()`")
         },
@@ -254,6 +244,20 @@ pub fn explain(m: Made, code: str, raw_message: str, span: Span) -> Diag {
         },
         _ if message.starts_with("duplicate member ") && q.len() > 0 => {
             bad(span, "`${last_part(q[0])}` is here twice", "rename one of them")
+        },
+        "missing_struct_field" if bare_word(message) => {
+            bad(span, "${record_subject(m.src, span)} is missing the required field `${message}`", "add `${message} = ..` to the record")
+        },
+        "extra_struct_field" if bare_word(message) => {
+            bad(span, "this record has no field `${message}`", "check the field name or remove it")
+        },
+        "syntax_error" if message.starts_with("duplicate field `") && q.len() > 0 => {
+            bad(span, "field `${q[0]}` is here twice", "give each field only once")
+        },
+        "privacy_violation" if message is "linear struct literal" | "linear struct pattern" => {
+            let pattern = message == "linear struct pattern"
+            let action = if pattern { "taken apart" } else { "built" }
+            bad(span, "${record_subject(m.src, span)} is linear and can only be ${action} in the module that defines it", if pattern { "call a function in that module that consumes the record" } else { "call a constructor that module provides" })
         },
         "privacy_violation" | "sealed_field_read" | "sealed_field_write" if !message.is_empty() && !message.contains(" ") => {
             bad(span, "`${message}` is private to the module it is in", "make it public there, or call a function that module offers for this")
@@ -297,10 +301,10 @@ pub fn explain(m: Made, code: str, raw_message: str, span: Span) -> Diag {
             bad(span, "a layer's state can only be a plain value or one call to a `def`", "put the work in a `def`, and call that here")
         },
         "dot_call" if message.starts_with("no method `.") && is_own(between(message, " on `", "`")) => {
-            bad(span, ml_types(m.known, message), "if another file defines it, both the method and its type have to be `pub`")
+            bad(span, ml_types(m.known, message), METHOD_VISIBILITY)
         },
         "dot_call" if !message.is_empty() && !message.contains(" ") => {
-            bad(span, "this has no method `.${message}`", "if another file defines it, both the method and its type have to be `pub`")
+            bad(span, "this has no method `.${message}`", METHOD_VISIBILITY)
         },
         "untyped_literal" => {
             bad(span, "this number needs a type", "write it where the value is first bound, such as `let n : u64 = 1`")
@@ -309,9 +313,77 @@ pub fn explain(m: Made, code: str, raw_message: str, span: Span) -> Diag {
             bad(span, "this `case` misses ${variants(q)}", "add a branch for each, or `_ -> ...`")
         },
         _ => {
-            bad(span, if message.is_empty() { "Blood refuses this: ${code}" } else { ml_wording(m.known, message) }, "")
+            if message.is_empty() { return bad(span, "Blood refuses this: ${code}", "") }
+            if bare_word(message) { return bad(span, "${code}: ${message}", "") }
+            bad(span, ml_wording(m.known, message), "")
         },
     }
+}
+
+priv fn bare_word(s: str) -> bool {
+    !s.is_empty() && is_word_start(s.byte(0)) && word_end(s, 0, s.len()) == s.len()
+}
+
+priv const METHOD_VISIBILITY: str = "If another file defines it, both the method and its type have to be `pub`"
+
+/// Some inaccessible methods give just `type_mismatch`. Check the call itself,
+/// since a dot inside one of its arguments says nothing about the callee.
+priv fn method_call(src: str, span: Span) -> bool {
+    if !src[span.lo..span.hi].contains(".") { return false }
+    let a = parse(src).module.ast
+    for expr in a.exprs {
+        if (expr.span == span && (expr.kind is .Call { callee, .. })) {
+            return a.exprs[callee.raw].kind is .Field { .. }
+        }
+    }
+    false
+}
+
+/// A multiline literal may be mapped to just its head. Never take the enclosing
+/// function's name for a record when Blood reports only the definition.
+priv fn record_subject(src: str, span: Span) -> str {
+    let end = line_end(src, span.lo)
+    let brace = src[span.lo..end].find("{") ?? return "this record"
+    let head = src[span.lo..(span.lo + brace)].trim()
+    if head.len() > span.hi - span.lo { return "this record" }
+    if (starts_upper(last_part(head)) && head.split(".").r#all({ part => bare_word(part) })) { return "`${head}`" }
+    "this record"
+}
+
+/// Blood reports a loop at the `for`, but a comprehension at its source.
+priv fn borrowed_iteration(src: str, span: Span) -> bool {
+    let a = parse(src).module.ast
+    for expr in a.exprs {
+        if ((expr.kind is .For { over, .. }) && (over.access is .Read) && (over.end is .None)) {
+            if expr.span.lo == span.lo && src.byte(expr.span.lo) != '[' { return true }
+            if src.byte(expr.span.lo) == '[' && a.exprs[over.start.raw].span.lo == span.lo { return true }
+        }
+    }
+    false
+}
+
+/// A failed method lookup can have the same code as a missing trait bound.
+/// Keep the original paths for decisions: a user type can also be called Set.
+priv fn trait_error(m: Made, span: Span, message: str, raw: Vec<str>, q: Vec<str>) -> Diag {
+    if message.starts_with("no trait impl providing `") && q.len() >= 2 {
+        return bad(span, "no method `${q[0]}` found on `${q[1]}`", if is_own(raw[1]) { METHOD_VISIBILITY } else { "check the method name and the type it belongs to" })
+    }
+    let named = message.starts_with("no impl of `") && q.len() >= 2
+    let unnamed = message.starts_with("no impl of the required trait for `") && q.len() >= 1
+    if !named && !unnamed { return bad(span, ml_wording(m.known, message), "") }
+    let index: u64 = if named { 1 } else { 0 }
+    let t = q[index]
+    if raw[index].starts_with("std.Set<") && (unnamed || raw[0] == "std.Iter") && borrowed_iteration(m.src, span) {
+        return bad(span, "`for` can't iterate over `${t}` directly", "borrow the items with `for x in set.items_view()`")
+    }
+    if unnamed { return bad(span, ml_wording(m.known, message), "") }
+    let need = q[0]
+    let help = {
+        if is_type_var(t) { "add `given ${need} ${t}` under the signature that declares `${t}`" } else if ((raw[0] is "std.Show" | "std.Eq" | "std.Ord" | "std.Hash") && m.defs.any({ d => d.text == raw[1] })) {
+            "add `deriving ${need}` to `${t}`, or write `impl ${need} for ${t}`"
+        } else { "" }
+    }
+    bad(span, "`${t}` lacks `${need}`", help)
 }
 
 /// Whether `name` is only what a `where` helper is called in `m`'s Blood.
