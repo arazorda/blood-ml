@@ -44,13 +44,13 @@ pub fn format_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fail
                         if !check { std.sys.write_text(path, out)? }
                     }
                 }
-            }
+            },
             .Err(errors) => {
                 failed = true
                 for e in errors {
                     std.sys.Stdio.write_err_bytes(render(e, shown, src))?
                 }
-            }
+            },
         }
     }
     if failed { 1 } else { 0 }

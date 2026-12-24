@@ -372,7 +372,7 @@ priv fn borrows_nothing(a: Ast, id: TypeId) -> bool {
     match a.types[id.raw].kind {
         .Fn { params, ret, from_, .. } => {
             (from_ is .Some(names)) && names.is_empty() || borrows_nothing(a, ret) || params.any({ x => borrows_nothing(a, x.ty) })
-        }
+        },
         .Path { args: items, .. } | .Tuple { items } => items.any({ x => borrows_nothing(a, x) }),
         .Slice { elem } | .Array { elem, .. } | .View { elem } => borrows_nothing(a, elem),
         .Unit | .Splice { .. } => false,

@@ -173,7 +173,7 @@ pub fn test_batch_findings(p: Project, made: Vec<Made>) -> Vec<Finding> needs { 
                     let v = has_manifest_field(std.sys.Fs.read_text("${dir}/package.blood") ?? "", "batches")
                     explicit_batches.insert(pkg_i, v)
                     v
-                }
+                },
             }
         }
         if has_batches { continue }

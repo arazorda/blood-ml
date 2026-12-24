@@ -25,7 +25,7 @@ pub fn BloodReader.module(mut p: BloodReader, mut errors: Vec<Diag>) -> Module f
                 .Err(e) => {
                     errors.push(e)
                     p.next_item(start)
-                }
+                },
             }
         }
     }
@@ -80,13 +80,13 @@ priv fn BloodReader.item(mut p: BloodReader) -> Item fails { Diag } {
             sig.deriving_ = deriving_
             let body = p.fn_body()? ?? fail p.unexpected("the function's body");
             .Def { sig, body, helpers: [] }
-        }
+        },
         "struct" => {
             let name = p.path()?
             let (params, given_, linear_vars) = p.generics()?
             let fields = p.fields(public, false)?;
             .Record { name, linear_, params, asked: Asked { given_, linear_vars }, fields, deriving_ }
-        }
+        },
         "enum" => p.enum_(linear_, move deriving_)?,
         "const" => {
             let name = p.path()?
@@ -94,7 +94,7 @@ priv fn BloodReader.item(mut p: BloodReader) -> Item fails { Diag } {
             let ty = p.ty()?
             p.expect("=")?;
             .Const { name, ty, value: p.expression()? }
-        }
+        },
         "type" => p.refined()?,
         "test" => {
             if p.here().kind != .Text { fail p.unexpected("the test's name") }
@@ -102,30 +102,30 @@ priv fn BloodReader.item(mut p: BloodReader) -> Item fails { Diag } {
             let params = if p.eat("(") { p.params()? } else { [] }
             let body = if p.at("provide") { p.headed(p.here().span.lo)? } else { p.braces()? };
             .Test { title, params, body }
-        }
+        },
         "trait" => {
             let name = p.path()?
             let (params, given_, linear_vars) = p.generics()?;
             .Trait { name, params, asked: Asked { given_, linear_vars }, members: p.functions()? }
-        }
+        },
         "impl" => {
             if derived {
                 if !public { fail p.beyond("a `priv` impl that `@derive` makes", "leave the `priv` out first") }
                 attrs.truncate(attrs.len() - 1)
             }
             p.impl_(derived)?
-        }
+        },
         "service" | "shareable" | "extern" => p.service(word == "shareable", word, move deriving_)?,
         "layer" => p.layer()?,
         "bundle" => {
             let name = p.path()?
             p.expect("=")?;
             .Bundle { name, layer_: false, layers: p.type_list("{", "}")? }
-        }
+        },
         _ => {
             p.pos -= 1
             fail p.beyond("`${word}`", "leave this definition in a `.blood` file")
-        }
+        },
     }
     p.eat(";")
     Item { docs: [], attrs, public, span: p.span_from(lo), kind }

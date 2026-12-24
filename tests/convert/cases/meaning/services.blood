@@ -24,6 +24,8 @@ layer Count.Always: Count { fn next() -> u64 { 7 } }
 
 fn twice() -> u64 needs { Count } { Count.next() * 100 + Count.next() }
 
+fn plain(x: u64) -> u64 needs { } fails { } { x + 1 }
+
 fn total<T: Named>(xs: Vec<T>, len: (str) -> u64) -> u64 {
     let n = 0
     for x in xs { n += len(x.called()) }
@@ -41,5 +43,5 @@ test "the nearest layer is used" {
 }
 
 test "a callback for each" { let cats: Vec<Cat> = [Cat {}, Cat {}]
-    assert total(cats, { s => s.len() }) == 6
+    assert total(cats, { s => s.len() }) == 6 && plain(4) == 5
  }

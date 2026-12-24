@@ -169,12 +169,12 @@ pub fn pat_names(a: Ast, pat: PatId, mut out: Vec<Name>) {
             for x in items {
                 pat_names(a, x, mut out)
             }
-        }
+        },
         .Record { fields, .. } | .Spliced { fields: .Some(fields), .. } => {
             for f in fields {
                 if f.pat is .Some(sub) { pat_names(a, sub, mut out) } else { out.push(f.name.clone()) }
             }
-        }
+        },
         .Wild | .Lit { .. } | .Splice { .. } | .Splices { .. } | .Spliced { .. } => (),
     }
 }
@@ -592,19 +592,19 @@ pub fn type_vars(a: Ast, id: TypeId, named: Vec<str>, self_ty: Option<TypeId>, m
             for x in args {
                 type_vars(a, x, named, self_ty, mut out)
             }
-        }
+        },
         .Unit | .Splice { .. } => (),
         .Tuple { items } => {
             for x in items {
                 type_vars(a, x, named, self_ty, mut out)
             }
-        }
+        },
         .Slice { elem } | .Array { elem, .. } | .View { elem } => type_vars(a, elem, named, self_ty, mut out),
         .Fn { params, ret, .. } => {
             for x in params {
                 type_vars(a, x.ty, named, self_ty, mut out)
             }
             type_vars(a, ret, named, self_ty, mut out)
-        }
+        },
     }
 }

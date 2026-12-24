@@ -5,6 +5,7 @@ enum Shape {
     Dot
     Round { r: u64 }
     Box(u64, u64)
+    String(u64)
 }
 
 struct Bad { code: u64 }
@@ -15,7 +16,11 @@ fn size(s: Shape) -> u64 {
         .Round { r } if r > 100 => 100
         .Round { r } => r
         .Box(1 | 2, h) => h
-        .Box(w, h) => w * h
+        .Box(w, h) => {
+            let area = w * h
+            area
+        }
+        .String(n) => n
     }
 }
 
@@ -62,7 +67,7 @@ fn apply(n: u64, f: (u64) -> u64) -> u64 { f(f(n)) }
 
 test "the first branch that fits" {
     assert size(.Dot) == 0 && size(.Round { r: 500 }) == 100 && size(.Round { r: 5 }) == 5
-    assert size(.Box(2, 9)) == 9 && size(.Box(3, 9)) == 27
+    assert size(.Box(2, 9)) == 9 && size(.Box(3, 9)) == 27 && size(.String(11)) == 11
 }
 
 test "failures stop where they did" { assert first_bad([1, 2, 7, 9]) == 7 && first_bad([1]) == 0 }

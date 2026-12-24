@@ -309,11 +309,11 @@ pub fn Printer.expr(mut p: Printer, a: Ast, id: ExprId, least: u64, last: bool) 
                 p.put(" ")
                 p.expr(a, x, 0, last)
             }
-        }
+        },
         .Continue { args } => {
             p.put("continue")
             if !args.is_empty() { p.row("(", ")", spans_of(a, args), e.span.hi, { mut p, i => p.expr(a, args[i], 0, false) }) }
-        }
+        },
         .Cycle { state, body } => {
             p.put("loop")
             if !state.is_empty() {
@@ -331,59 +331,59 @@ pub fn Printer.expr(mut p: Printer, a: Ast, id: ExprId, least: u64, last: bool) 
                 p.put(")")
             }
             p.nest(a, body)
-        }
+        },
         .Repeat { value, len } => {
             p.put("[")
             p.expr(a, value, 0, false)
             p.put("; ${len}]")
-        }
+        },
         .Labelled { name, value } => {
             p.put("${name.text} = ")
             p.expr(a, value, 0, false)
-        }
+        },
         .Rethrow => p.put("rethrow"),
         .Tagged { tag, text } => {
             p.expr(a, tag, 15, false)
             p.expr(a, text, 0, false)
-        }
+        },
         .Marked { mark } => {
             p.attr(a, mark)
-        }
+        },
         .Quote { body } => {
             p.put("quote")
             p.body(a, body, last)
-        }
+        },
         .Splice { value } => p.splice(a, value),
         .Splices { value } => {
             p.put("..")
             p.splice(a, value)
-        }
+        },
         .SpliceField { base, name } => {
             p.expr(a, base, 15, false)
             p.put(".")
             p.splice(a, name)
-        }
+        },
         .Field { base, name } => {
             let path = dotted(a, id)
             if path.is_empty() {
                 p.expr(a, base, 15, false)
                 p.put(".${name}")
             } else { p.put(p.short(path)) }
-        }
+        },
         .Applied { base, types } => {
             p.expr(a, base, 15, false)
             for t in types {
                 p.put(" @")
                 p.atom(a, t)
             }
-        }
+        },
         .Call { callee, args } => p.call(a, id, callee, args, last),
         .Index { base, index } => {
             p.expr(a, base, 15, false)
             p.put("[")
             p.expr(a, index, 0, false)
             p.put("]")
-        }
+        },
         .Slice { base, lo, hi } => {
             p.expr(a, base, 15, false)
             p.put("[")
@@ -391,11 +391,11 @@ pub fn Printer.expr(mut p: Printer, a: Ast, id: ExprId, least: u64, last: bool) 
             p.put("..")
             if hi is .Some(x) { p.expr(a, x, 1, false) }
             p.put("]")
-        }
+        },
         .Construct { head, fields, rest } => p.construct(a, head, fields, rest, e.span.hi),
         .List { items } => {
             if (p.layout == .Tall && !p.has_note(e.span) && items.r#all({ x => a.exprs[x.raw].kind is .Lit { .. } | .Str { .. } | .Variant { .. } | .Name { .. } })) { p.filled(a, items) } else { p.row("[", "]", spans_of(a, items), e.span.hi, { mut p, i => p.expr(a, items[i], 0, false) }) }
-        }
+        },
         .Each { source, keep } => p.each(a, source, keep),
         .Tuple { items } => p.row("(", ")", spans_of(a, items), e.span.hi, { mut p, i => p.expr(a, items[i], 0, false) }),
         .Unary { op, operand } => {
@@ -403,7 +403,7 @@ pub fn Printer.expr(mut p: Printer, a: Ast, id: ExprId, least: u64, last: bool) 
             if (op == "-" && (a.exprs[operand.raw].kind is .Unary { .. })) { p.put(" ") }
             let brackets = op == "-" && !(a.exprs[operand.raw].kind is .Lit { .. }) && starts_with_number(a, operand)
             p.expr(a, operand, if brackets { 17 } else if op == "!" { 6 } else { 13 }, last)
-        }
+        },
         .Binary { op, lhs, rhs } => p.binary(a, op, lhs, rhs, last),
         .Default { value, fallback } => {
             p.expr(a, value, 2, false)
@@ -414,7 +414,7 @@ pub fn Printer.expr(mut p: Printer, a: Ast, id: ExprId, least: u64, last: bool) 
             }
             p.put(" ?? ")
             p.expr(a, fallback, if tight(a, fallback) == 0 { 0 } else { 1 }, last)
-        }
+        },
         .Is { value, pat } => {
             p.expr(a, value, 6, false)
             p.put(" is ")
@@ -423,15 +423,15 @@ pub fn Printer.expr(mut p: Printer, a: Ast, id: ExprId, least: u64, last: bool) 
                 p.pat(a, pat)
                 p.put(")")
             } else { p.pat(a, pat) }
-        }
+        },
         .Propagate { operand } => {
             p.expr(a, operand, 15, false)
             p.put("?")
-        }
+        },
         .Move { operand } => {
             p.put("move ")
             p.expr(a, operand, 15, false)
-        }
+        },
         .Lambda { params, ret, body } => p.lambda(a, params, ret, body, last),
         .If { cond, then_, else_ } => p.if_(a, cond, then_, else_, last),
         .Case { subject, arms } => {
@@ -439,7 +439,7 @@ pub fn Printer.expr(mut p: Printer, a: Ast, id: ExprId, least: u64, last: bool) 
             p.expr(a, subject, 0, false)
             p.put(" of")
             p.arms(a, arms, e.span.hi)
-        }
+        },
         .Let { asserted, pat, ty, value, otherwise } => {
             p.put(if asserted { "let assert " } else { "let " })
             p.pat(a, pat)
@@ -453,12 +453,12 @@ pub fn Printer.expr(mut p: Printer, a: Ast, id: ExprId, least: u64, last: bool) 
                 p.put(" else")
                 p.body(a, x, last)
             }
-        }
+        },
         .Assign { place, op, value } => {
             p.expr(a, place, 15, false)
             p.put(" ${op}")
             p.body(a, value, last)
-        }
+        },
         .For { over, body, otherwise } => {
             p.put("for ")
             p.source(a, over)
@@ -468,31 +468,31 @@ pub fn Printer.expr(mut p: Printer, a: Ast, id: ExprId, least: u64, last: bool) 
                 p.put("else")
                 p.body(a, x, last)
             }
-        }
+        },
         .While { cond, body } => {
             p.put("while ")
             p.expr(a, cond, 0, false)
             p.nest(a, body)
-        }
+        },
         .Return { value } => {
             p.put("return")
             if value is .Some(x) {
                 p.put(" ")
                 p.expr(a, x, 0, last)
             }
-        }
+        },
         .Fail { value } => {
             p.put("fail ")
             p.expr(a, value, 0, last)
-        }
+        },
         .Assert { cond } => {
             p.put("assert ")
             p.expr(a, cond, 0, last)
-        }
+        },
         .Defer { on_failure, action } => {
             p.put(if on_failure { "errdefer" } else { "defer" })
             p.body(a, action, last)
-        }
+        },
         .Provide { layers, body } => {
             p.put("provide ")
             for i in 0..layers.len() {
@@ -501,7 +501,7 @@ pub fn Printer.expr(mut p: Printer, a: Ast, id: ExprId, least: u64, last: bool) 
                 p.expr(a, layers[i], 0, false)
             }
             p.nest(a, body)
-        }
+        },
         .TryCatch { body, arms } => {
             if p.layout != .Tall { p.layout = .Broke }
             p.put("try")
@@ -509,7 +509,7 @@ pub fn Printer.expr(mut p: Printer, a: Ast, id: ExprId, least: u64, last: bool) 
             p.line()
             p.put("catch")
             p.arms(a, arms, e.span.hi)
-        }
+        },
         .TryResult { operand } => {
             p.put("try")
             if (a.exprs[operand.raw].kind is .Block { .. }) {
@@ -518,7 +518,7 @@ pub fn Printer.expr(mut p: Printer, a: Ast, id: ExprId, least: u64, last: bool) 
             }
             p.put(" ")
             p.expr(a, operand, 2, last)
-        }
+        },
         .Together { word, branches } => {
             if p.layout != .Tall { p.layout = .Broke }
             p.put(word)
@@ -528,7 +528,7 @@ pub fn Printer.expr(mut p: Printer, a: Ast, id: ExprId, least: u64, last: bool) 
                     p.step(a, x)
                 }
             })
-        }
+        },
         .Scope { limit, body } => {
             p.put("scope")
             if limit is .Some(x) {
@@ -537,21 +537,21 @@ pub fn Printer.expr(mut p: Printer, a: Ast, id: ExprId, least: u64, last: bool) 
                 p.put(")")
             }
             p.nest(a, body)
-        }
+        },
         .Fork { body } => {
             p.put("fork")
             p.body(a, body, last)
-        }
+        },
         .WithTimeout { limit, body } => {
             p.put("with_timeout(")
             p.expr(a, limit, 0, false)
             p.put(")")
             p.nest(a, body)
-        }
+        },
         .Block { .. } => {
             p.put("do")
             p.nest(a, id)
-        }
+        },
         .Pipe { .. } | .Loop { .. } | .Gap => (),
     }
 }
@@ -588,7 +588,7 @@ priv fn Printer.string(mut p: Printer, a: Ast, parts: Vec<StrPart>, block: bool,
                 p.put("$${")
                 p.expr(a, expr, 0, false)
                 p.put("}")
-            }
+            },
         }
     }
     p.put(edge)
@@ -864,7 +864,7 @@ pub fn Printer.ty(mut p: Printer, a: Ast, id: TypeId) {
                 p.put(" ")
                 p.atom(a, x)
             }
-        }
+        },
         .Unit => p.put("()"),
         .Tuple { items } => p.types(a, "(", items, ")"),
         .Slice { elem } => p.types(a, "[", [elem], "]"),
@@ -872,7 +872,7 @@ pub fn Printer.ty(mut p: Printer, a: Ast, id: TypeId) {
         .View { elem } => {
             p.put("view ")
             p.plain(a, elem)
-        }
+        },
         .Splice { value } => p.splice(a, value),
         .Fn { plain, params, ret, from_, fails: errors } => {
             if plain { p.put("fn ") }
@@ -893,7 +893,7 @@ pub fn Printer.ty(mut p: Printer, a: Ast, id: TypeId) {
                 p.put(" fails ")
                 p.plain(a, x)
             }
-        }
+        },
     }
 }
 
@@ -938,11 +938,11 @@ pub fn Printer.pat(mut p: Printer, a: Ast, id: PatId) {
         .Variant { path, items } => {
             p.put(p.short(path))
             if !items.is_empty() { p.pats(a, "(", items, ", ", ")") }
-        }
+        },
         .Record { path, fields, rest } => {
             p.put(p.short(path))
             p.pat_fields(a, fields, rest)
-        }
+        },
         .Splice { value } => p.splice(a, value),
         .Splices { value } => p.expr(a, value, 0, false),
         .Spliced { owner, variant, name, fields, rest } => {
@@ -953,7 +953,7 @@ pub fn Printer.pat(mut p: Printer, a: Ast, id: PatId) {
             }
             if !name.is_empty() { p.put(".${name}") }
             if fields is .Some(fields) { p.pat_fields(a, fields, rest) }
-        }
+        },
     }
 }
 

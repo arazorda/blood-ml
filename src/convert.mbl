@@ -114,6 +114,7 @@ def blood_words(src : str, written : Vec Token, braces : bool) -> Vec Word =
     let t = toks[k]
     let s = t.text(src)
     if t.kind == .End or s is ("," | ";" | "::") or s == "pub" and toks[k + 1].kind == .Word or not braces and s is ("{" | "}") then continue
+    if not braces and s is ("needs" | "fails") and k + 2 < toks.len() and toks[k + 1].text(src) == "{" and toks[k + 2].text(src) == "}" then continue
     if t.kind == .Text then s = canonical(s)
     if s == "fn" and toks[k + 1].kind == .Word then passes = false
     if s == "fails" then

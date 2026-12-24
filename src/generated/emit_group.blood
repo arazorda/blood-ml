@@ -26,7 +26,7 @@ pub fn Emitter.group(mut o: Emitter, a: Ast, it: Item) {
             }
             o.members(a, members, [], .None, Around { trait_name: name.text.clone(), vars: params.clone(), given_: asked.given_.clone(), linear_vars: asked.linear_vars.clone() }, name.text)
             o.mark(lo, name.span)
-        }
+        },
         .Impl { derived, trait_, for_, forall_, given_, linear_vars, members } => {
             let vars: Vec<str> = []
             type_vars(a, trait_, forall_, .None, mut vars)
@@ -44,7 +44,7 @@ pub fn Emitter.group(mut o: Emitter, a: Ast, it: Item) {
                 o.members(a, members, [], .None, Around { vars, given_: given_.clone(), linear_vars: linear_vars.clone(), kind: .Impl(for_) }, owner)
             }
             o.mark(lo, a.types[trait_.raw].span)
-        }
+        },
         .Service { name, shareable, extern_, fallback, members, deriving_ } => {
             o.deriving(a, deriving_)
             o.put("${vis(it.public)}${if shareable { "shareable " } else { "" }}${if extern_ { "extern " } else { "" }}service ")
@@ -61,7 +61,7 @@ pub fn Emitter.group(mut o: Emitter, a: Ast, it: Item) {
             }
             o.members(a, members, [], .None, Around { kind: if extern_ { .Extern } else { .Header } }, name.text)
             o.mark(lo, name.span)
-        }
+        },
         .Layer { name, params, provides, needs_, fails_, steps, members, rest } => {
             let mark = o.r#scope.len()
             o.put("${vis(it.public)}layer ")
@@ -76,7 +76,7 @@ pub fn Emitter.group(mut o: Emitter, a: Ast, it: Item) {
             o.members(a, members, steps, rest, Around {}, name.text)
             o.r#scope.truncate(mark)
             o.mark(lo, name.span)
-        }
+        },
         .Bundle { name, layer_, layers } => {
             o.put("${vis(it.public)}${if layer_ { "layer" } else { "bundle" }} ")
             o.named(name)
@@ -84,7 +84,7 @@ pub fn Emitter.group(mut o: Emitter, a: Ast, it: Item) {
             o.types(a, layers)
             o.put(" }")
             o.mark(lo, name.span)
-        }
+        },
         _ => (),
     }
 }

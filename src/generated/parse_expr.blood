@@ -42,7 +42,7 @@ priv fn Parser.or_gap(mut p: Parser, one: (mut Parser) -> Result<ExprId, Diag>) 
         .Err(d) => {
             p.recover(m, d)
             p.ast.expr(at, .Gap)
-        }
+        },
     }
 }
 
@@ -341,11 +341,11 @@ priv fn Parser.starts_argument(p: Parser) -> bool {
         .Word => {
             let w = p.here_text()
             !is_reserved(w) || w == "true" || w == "false"
-        }
+        },
         .Number | .Text | .Char | .Bad => true,
         .Op => {
             p.at("(") || p.at("[") || p.at("\\") || p.at(".") && (p.toks[p.pos + 1].kind == .Word || p.next_is("{")) && !p.toks[p.pos + 1].space_before || p.at("$$")
-        }
+        },
         .End => false,
     }
 }
@@ -475,7 +475,7 @@ priv fn Parser.primary(mut p: Parser) -> ExprId fails { Diag } {
             let text = p.here_text()
             let _ = p.take()
             return p.ast.expr(t.span, .Lit { text })
-        }
+        },
         .Text => return p.text_literal()?,
         .Word => return p.word()?,
         .Op | .Bad | .End => (),
@@ -668,7 +668,7 @@ priv fn Parser.tasks(mut p: Parser, lo: u64, word: str) -> ExprId fails { Diag }
                 let _ = p.expect(")")?
             };
             .Scope { limit, body: p.task_block(at, word)? }
-        }
+        },
         "with_timeout" => {
             if !p.at_tight("(") {
                 fail bad(at, "`with_timeout` needs a time", "write `with_timeout(d)`, with its steps on the next lines")
@@ -677,7 +677,7 @@ priv fn Parser.tasks(mut p: Parser, lo: u64, word: str) -> ExprId fails { Diag }
             let limit = p.expression()?
             let _ = p.expect(")")?;
             .WithTimeout { limit, body: p.task_block(at, word)? }
-        }
+        },
         "fork" => .Fork { body: p.branch()? },
         _ => {
             if !p.at_block() { fail no_tasks(at, word) };
@@ -686,7 +686,7 @@ priv fn Parser.tasks(mut p: Parser, lo: u64, word: str) -> ExprId fails { Diag }
                 let branch = p.expression()?
                 p.piped(from_, branch, true)?
             })? }
-        }
+        },
     }
     p.expr(lo, move kind)
 }

@@ -58,7 +58,7 @@ pub fn Asker.ask(mut a: Asker, question: str, k: Checked, d: u64, offset: u64) -
         .Err(_) => {
             a.hang_up();
             .None
-        }
+        },
     }
 }
 

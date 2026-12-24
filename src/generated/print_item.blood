@@ -67,7 +67,7 @@ priv fn Printer.item(mut p: Printer, a: Ast, it: Item) {
             p.ty(a, base)
             p.put(" where ")
             p.step(a, rule)
-        }
+        },
         .Record { name, linear_, params, asked, fields, deriving_ } => {
             p.head(a, if linear_ { "linear record" } else { "record" }, name, params, asked)
             p.indented({ mut p =>
@@ -81,23 +81,23 @@ priv fn Printer.item(mut p: Printer, a: Ast, it: Item) {
                 p.flush(it.span.hi)
                 p.clauses(a, "deriving", deriving_)
             })
-        }
+        },
         .Data { name, linear_, params, asked, variants, deriving_ } => {
             p.head(a, if linear_ { "linear data" } else { "data" }, name, params, asked)
             p.data(a, it, variants, deriving_)
-        }
+        },
         .Const { name, ty, value } => {
             p.put("const ${name.text} : ")
             p.ty(a, ty)
             p.put(" =")
             p.body(a, value, true)
-        }
+        },
         .Newtype { .. } => (),
         .Def { sig, body, .. } => p.def_(a, sig, .Some(body)),
         .Trait { name, params, asked, members } => {
             p.head(a, "trait", name, params, asked)
             p.members(a, members, it.span.hi)
-        }
+        },
         .Impl { derived, trait_, for_, forall_, given_, linear_vars, members } => {
             p.put(if derived { "deriving " } else { "impl " })
             p.plain(a, trait_)
@@ -108,7 +108,7 @@ priv fn Printer.item(mut p: Printer, a: Ast, it: Item) {
             p.given_lines(a, given_, linear_vars)
             p.depth -= 1
             p.members(a, members, it.span.hi)
-        }
+        },
         .Service { name, shareable, extern_, fallback, members, deriving_ } => {
             p.put("${if shareable { "shareable " } else { "" }}${if extern_ { "extern " } else { "" }}service ${name.text}")
             if fallback is .Some(t) {
@@ -119,7 +119,7 @@ priv fn Printer.item(mut p: Printer, a: Ast, it: Item) {
             p.depth += 1
             p.clauses(a, "deriving", deriving_)
             p.depth -= 1
-        }
+        },
         .Layer { name, params, provides, needs_, fails_, steps, members, rest } => {
             p.put("layer ${name.text}")
             if !params.is_empty() { p.params(a, params) }
@@ -137,7 +137,7 @@ priv fn Printer.item(mut p: Printer, a: Ast, it: Item) {
                 p.flush(it.span.hi)
                 p.depth -= 1
             }
-        }
+        },
         .Bundle { name, layer_, layers } => {
             p.put("${if layer_ { "layer" } else { "bundle" }} ${name.text} = ")
             let before = p.text.len()
@@ -154,7 +154,7 @@ priv fn Printer.item(mut p: Printer, a: Ast, it: Item) {
                     p.flush(it.span.hi)
                 })
             }
-        }
+        },
         .Test { title, params, body } => {
             p.put("test ${title} ")
             if !params.is_empty() {
@@ -163,7 +163,7 @@ priv fn Printer.item(mut p: Printer, a: Ast, it: Item) {
             }
             p.put("=")
             p.body(a, body, true)
-        }
+        },
     }
 }
 
@@ -223,7 +223,7 @@ priv fn Printer.data(mut p: Printer, a: Ast, it: Item, variants: Vec<VariantDecl
                         p.field(a, fields[k])
                     }
                     p.put(" }")
-                }
+                },
             }
             p.trailing(v.name.span.hi + field_rest(p.src, v.name.span.hi))
         }

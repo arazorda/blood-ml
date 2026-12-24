@@ -303,7 +303,7 @@ pub fn Parser.members(mut p: Parser, what: str, one: (mut Parser) -> Result<Opti
             .Err(d) => {
                 p.recover(at, d)
                 Option<Member>.None
-            }
+            },
         }
     })?) {
         if (move m) is .Some(m) { out.push(m) }
@@ -405,7 +405,7 @@ pub fn parse(src: str) -> Parsed {
                 if p.errors.len() == before { p.record(Diag { span, message, help }) }
                 p.lose(from_)
                 skip_item(mut p, from_)
-            }
+            },
         }
     }
     let errors = std.mem.take(mut p.errors)

@@ -282,7 +282,7 @@ priv fn is_list(src: str, toks: Vec<Token>, i: u64, first: u64) -> bool {
         "fn" => {
             let after = closing(src, toks, i)
             above != "def" && after < toks.len() && toks[after].text(src) == "->"
-        }
+        },
         "from" => {
             if !(toks[first].text(src) is "def" | "pub" | "priv") { return false }
             let typed = false
@@ -291,7 +291,7 @@ priv fn is_list(src: str, toks: Vec<Token>, i: u64, first: u64) -> bool {
                 if toks[k].text(src) == "->" { typed = true }
             }
             typed
-        }
+        },
         _ => above == "test" && toks[i - 1].kind == .Text && (i == first + 2 || toks[first].text(src) == "@"),
     }
 }

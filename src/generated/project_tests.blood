@@ -10,7 +10,7 @@ priv fn build_from(folder: str) needs { std.sys.Fs, std.tasks.Tasks } fails { st
         .Some(p) => {
             let b = translate(p)?
             write_build(p, b)?
-        }
+        },
         .None => fail NotFound {},
     }
 }

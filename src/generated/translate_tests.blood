@@ -17,11 +17,11 @@ priv fn blood_of(body: str) -> str {
         .Ok(m) => {
             let at = m.text.find("namespace m\n") ?? 0
             "${m.text[(at + 12)..m.text.len()].trim()}"
-        }
+        },
         .Err(errors) => {
             assert std.text.join([ render(d, "a.mbl", src) for d in errors ], "\n") == ""
             ""
-        }
+        },
     }
 }
 
@@ -350,8 +350,8 @@ test "a doc below an attribute is still the definition's" {
 test "what an attribute says isn't looked up" {
     let src = "module m\nimport a.b (max as wrap, json)\n@overflow(wrap) @json.Name(x = wrap) @wrap\ndef f() = ()"
     match translated(src) {
-        .Ok(m) => { assert m.text.contains("@overflow(wrap) @a.b.json.Name(x: wrap) @wrap\n") }
-        .Err(_) => { assert false }
+        .Ok(m) => { assert m.text.contains("@overflow(wrap) @a.b.json.Name(x: wrap) @wrap\n") },
+        .Err(_) => { assert false },
     }
 }
 

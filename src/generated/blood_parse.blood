@@ -890,7 +890,7 @@ pub fn BloodReader.primary(mut p: BloodReader) -> ExprId fails { Diag } {
         .Number | .Char => {
             let text = p.take()
             return p.ast.expr(t.span, .Lit { text })
-        }
+        },
         .Text => return p.string()?,
         .Word => return p.worded()?,
         _ => (),
@@ -1012,7 +1012,7 @@ priv fn BloodReader.worded_here(mut p: BloodReader) -> ExprId fails { Diag } {
         "true" | "false" => {
             p.take()
             return p.ast.expr(t.span, .Lit { text: word })
-        }
+        },
         "if" => {
             p.take()
             let cond = p.before_braces()?
@@ -1020,26 +1020,26 @@ priv fn BloodReader.worded_here(mut p: BloodReader) -> ExprId fails { Diag } {
             let else_: Option<ExprId> = .None
             if p.eat("else") { else_ = .Some(if p.at("if") { p.worded()? } else { p.braces()? }) }
             return p.ast.expr(p.span_from(lo), .If { cond, then_, else_ })
-        }
+        },
         "match" => {
             p.take()
             let subject = p.before_braces()?
             let arms = p.arms()?
             return p.ast.expr(p.span_from(lo), .Case { subject, arms })
-        }
+        },
         "for" => return p.for_(.None)?,
         "while" => {
             p.take()
             let cond = p.before_braces()?
             let body = p.braces()?
             return p.ast.expr(p.span_from(lo), .While { cond, body })
-        }
+        },
         "loop" => {
             p.take()
             let state = if p.eat("(") { p.loop_state()? } else { [] }
             let body = p.braces()?
             return p.ast.expr(p.span_from(lo), .Cycle { state, body })
-        }
+        },
         "continue" => {
             p.take()
             let args: Vec<ExprId> = {
@@ -1049,12 +1049,12 @@ priv fn BloodReader.worded_here(mut p: BloodReader) -> ExprId fails { Diag } {
                 } else { [] }
             }
             return p.ast.expr(p.span_from(lo), .Continue { args })
-        }
+        },
         "break" | "return" => {
             p.take()
             let value: Option<ExprId> = if p.value_follows() { .Some(p.expression()?) } else { .None }
             return p.ast.expr(p.span_from(lo), if word == "break" { .Break { value } } else { .Return { value } })
-        }
+        },
         "fail" | "assert" | "try" | "provide" if p.has_operand() => return p.headed(lo)?,
         "all" | "race" | "race_ok" | "scope" | "fork" | "quote" if (p.next_is("{") && !p.header) => return p.headed(lo)?,
         "scope" | "with_timeout" if p.next_is("(") => return p.headed(lo)?,
@@ -1120,7 +1120,7 @@ pub fn BloodReader.headed(mut p: BloodReader, lo: u64) -> ExprId fails { Diag } 
             p.expect("{")?
             let layers = p.listed("}", { mut p => p.layer_value()? })?;
             .Provide { layers, body: p.braces()? }
-        }
+        },
         "try" if (!p.at("{")) => .TryResult { operand: p.infix(1)? },
         "try" => {
             let body = p.braces()?
@@ -1130,7 +1130,7 @@ pub fn BloodReader.headed(mut p: BloodReader, lo: u64) -> ExprId fails { Diag } 
                 };
                 .TryResult { operand }
             }
-        }
+        },
         "quote" => .Quote { body: p.braces()? },
         "fork" => .Fork { body: p.braces()? },
         "scope" => {
@@ -1142,17 +1142,17 @@ pub fn BloodReader.headed(mut p: BloodReader, lo: u64) -> ExprId fails { Diag } 
                 p.expect(")")?
             };
             .Scope { limit, body: p.braces()? }
-        }
+        },
         "with_timeout" => {
             p.expect("(")?
             let limit = p.expression()?
             p.expect(")")?;
             .WithTimeout { limit, body: p.braces()? }
-        }
+        },
         _ => {
             p.expect("{")?;
             .Together { word, branches: p.listed("}", { mut p => p.expression()? })? }
-        }
+        },
     }
     p.ast.expr(p.span_from(lo), move kind)
 }

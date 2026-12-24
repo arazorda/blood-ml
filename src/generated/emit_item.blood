@@ -17,7 +17,7 @@ pub fn Emitter.item(mut o: Emitter, a: Ast, it: Item) {
             o.expr(a, rule)
             o.in_rule = false
             o.mark(lo, name.span)
-        }
+        },
         .Record { name, linear_, params, asked, fields, deriving_ } => {
             o.head(a, it.public, linear_, "struct", name, params, asked, deriving_)
             if fields.len() == 0 { o.put(" {}") } else {
@@ -35,7 +35,7 @@ pub fn Emitter.item(mut o: Emitter, a: Ast, it: Item) {
                 o.put("\n}")
             }
             o.mark(lo, name.span)
-        }
+        },
         .Data { name, linear_, params, asked, variants, deriving_ } => {
             o.head(a, it.public, linear_, "enum", name, params, asked, deriving_)
             o.put(" {")
@@ -54,7 +54,7 @@ pub fn Emitter.item(mut o: Emitter, a: Ast, it: Item) {
                         o.put("(")
                         o.types(a, types)
                         o.put(")")
-                    }
+                    },
                     .Fields { fields } => {
                         o.put(" { ")
                         for i in 0..fields.len() {
@@ -64,12 +64,12 @@ pub fn Emitter.item(mut o: Emitter, a: Ast, it: Item) {
                             o.field(a, fields[i])
                         }
                         o.put(" }")
-                    }
+                    },
                 }
             }
             o.put("\n}")
             o.mark(lo, name.span)
-        }
+        },
         .Const { name, ty, value } => {
             o.put("${vis(it.public)}const ")
             o.named(name)
@@ -79,20 +79,20 @@ pub fn Emitter.item(mut o: Emitter, a: Ast, it: Item) {
             let alone = if ((a.exprs[value.raw].kind is .Block { stmts }) && stmts.len() == 1) { stmts[0] } else { value }
             o.expr(a, alone)
             o.mark(lo, name.span)
-        }
+        },
         .Def { sig, body, helpers } => {
             o.deriving(a, sig.deriving_)
             o.put(vis(it.public))
             o.define(a, sig, .Some(body), helpers, Around {}, sig.name.text)
             o.mark(lo, sig.name.span)
-        }
+        },
         .Newtype { name, params, asked, base, deriving_ } => {
             o.head(a, it.public, false, "struct", name, params, asked, deriving_)
             o.put(" { ${vis(it.public)}raw: ")
             o.ty(a, base)
             o.put(" }")
             o.mark(lo, name.span)
-        }
+        },
         .Trait { .. } | .Impl { .. } | .Service { .. } | .Layer { .. } | .Bundle { .. } => o.group(a, it),
         .Section { .. } => (),
         .Test { title, params, body } => {
@@ -108,7 +108,7 @@ pub fn Emitter.item(mut o: Emitter, a: Ast, it: Item) {
             o.body(a, body, .None, true)
             o.r#scope.truncate(mark)
             o.mark(lo, it.span)
-        }
+        },
     }
     o.put("\n")
     o.flush_side()

@@ -250,7 +250,7 @@ pub fn lex_range(src: str, lo: u64, hi: u64, layout: bool) -> Lexed {
                 errors.push(e)
                 let stop = line_end(src, i);
                 (Tok.Bad, if stop < hi { stop } else { hi })
-            }
+            },
         }
         tokens.push(Token { kind, span: Span { lo: i, hi: end }, col: i - line + 1, line_start: fresh, space_before: space })
         fresh = false

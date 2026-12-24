@@ -19,7 +19,7 @@ pub fn convert_source(src: str, names: Names, shorten: bool) -> Result<str, Vec<
         .Err(e) => {
             errors.push(e)
             return .Err(errors)
-        }
+        },
     }
     if !errors.is_empty() { return .Err(errors) }
     let shorts = if shorten { section_imports(src, p.toks, m, names) } else { [] }
@@ -126,6 +126,7 @@ priv fn blood_words(src: str, written: Vec<Token>, braces: bool) -> Vec<Word> {
         let t = toks[k]
         let s = t.text(src)
         if (t.kind == .End || (s is "," | ";" | "::") || s == "pub" && toks[k + 1].kind == .Word || !braces && (s is "{" | "}")) { continue }
+        if (!braces && (s is "needs" | "fails") && k + 2 < toks.len() && toks[k + 1].text(src) == "{" && toks[k + 2].text(src) == "}") { continue }
         if t.kind == .Text { s = canonical(s) }
         if s == "fn" && toks[k + 1].kind == .Word { passes = false }
         if s == "fails" {
@@ -308,7 +309,7 @@ priv fn imports_for(src: str, toks: Vec<Token>, start: u64, end: u64, home: str,
         let name = last_part(path)
         if !starts_upper(name) && !(path.starts_with("std.") && i < end && toks[i].text(src) == "(" && !is_reserved(name)) { continue }
         match (found.find_index({ f => f.0 == path })) {
-            .Some(k) => { found[k].1 += 1 }
+            .Some(k) => { found[k].1 += 1 },
             .None => found.push((path.clone(), 1)),
         }
     }

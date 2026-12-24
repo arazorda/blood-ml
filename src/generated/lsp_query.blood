@@ -124,17 +124,17 @@ priv fn file_symbols(mod_: Module, src: str) -> Vec<Symbol> {
             .Section { name, .. } => {
                 home = name.text.clone()
                 continue
-            }
+            },
             .Test { title, params, .. } => {
                 out.push(Symbol { name: Name { text: title.clone(), span: Span { lo: whole.lo, hi: whole.lo + 4 } }, whole, kind: .Fn, params: params.clone() })
                 continue
-            }
+            },
             .Impl { trait_, for_, members, .. } => {
                 let span = Span { lo: a.types[trait_.raw].span.lo, hi: a.types[for_.raw].span.hi }
                 out.push(Symbol { name: Name { text: "impl ${piece(src, span)}", span }, whole, kind: .Impl })
                 add_member_symbols(a, members, "", 1, false, mut out)
                 continue
-            }
+            },
             _ => (),
         }
         let n = item_name(it) ?? continue
@@ -157,7 +157,7 @@ priv fn file_symbols(mod_: Module, src: str) -> Vec<Symbol> {
                     out.push(Symbol { name: v.name.clone(), whole: v.name.span, path: full.clone(), kind: .Variant, depth: 1, public: !v.private })
                     if (v.shape is .Fields { fields }) { add_field_symbols(a, fields, full, 2, mut out) }
                 }
-            }
+            },
             .Def { helpers, .. } => add_member_symbols(a, helpers, "", 1, true, mut out),
             .Trait { members, .. } | .Service { members, .. } | .Layer { members, .. } => add_member_symbols(a, members, path, 1, false, mut out),
             _ => (),
@@ -323,13 +323,13 @@ pub fn symbol_query(s: Server, method: str, path: str, v: std.json.Value) -> Opt
         "textDocument/documentSymbol" => {
             let i: u64 = 0;
             .Some(outline(m.src, file_symbols(k.trees[d].module, m.src), mut i, 0, s.bytes))
-        }
+        },
         "textDocument/foldingRange" => .Some(folding(m.src, k.trees[d].module)),
         "textDocument/documentHighlight" => .Some(references(s, k, d, at, true, true)),
         "textDocument/references" => {
             let include = (field_at(v, "params.context.includeDeclaration") is .Some(flag)) && flag.as_bool() == .Some(true);
             .Some(references(s, k, d, at, false, include))
-        }
+        },
         _ => rename_at(k, d, at, s.address(path), s.bytes, method == "textDocument/prepareRename", text_at(v, "params.newName")),
     }
 }
@@ -369,13 +369,13 @@ priv fn in_scope(mod_: Module, at: u64) -> Set<str> {
             .Def { sig, helpers, .. } => {
                 add_params(mut out, sig.params)
                 add_members(mut out, a, helpers, at, true)
-            }
+            },
             .Test { params, .. } => add_params(mut out, params),
             .Trait { members, .. } | .Service { members, .. } | .Impl { members, .. } => add_members(mut out, a, members, at, false),
             .Layer { members, params, .. } => {
                 add_params(mut out, params)
                 add_members(mut out, a, members, at, false)
-            }
+            },
             _ => (),
         }
     }
@@ -387,20 +387,20 @@ priv fn in_scope(mod_: Module, at: u64) -> Set<str> {
                     let step = a.exprs[id.raw]
                     if (step.span.hi < at && (step.kind is .Let { pat, .. })) { add_pattern(mut out, a, pat) }
                 }
-            }
+            },
             .Lambda { params, body, .. } if inside(a.exprs[body.raw].span, at) => {
                 for p in params {
                     if p.pat is .Some(pat) { add_pattern(mut out, a, pat) } else {
                         let _ = out.insert(p.name.text.clone())
                     }
                 }
-            }
+            },
             .For { over, body, .. } if inside(a.exprs[body.raw].span, at) => add_pattern(mut out, a, over.pat),
             .Case { arms, .. } | .TryCatch { arms, .. } => {
                 for arm in arms {
                     if inside(a.exprs[arm.body.raw].span, at) { add_pattern(mut out, a, arm.pat) }
                 }
-            }
+            },
             .Loop { state, body, .. } | .Cycle { state, body } if inside(a.exprs[body.raw].span, at) => {
                 for v in state {
                     let _ = out.insert(v.name.text.clone())
@@ -408,7 +408,7 @@ priv fn in_scope(mod_: Module, at: u64) -> Set<str> {
                 if (e.kind is .Loop { name, .. }) {
                     let _ = out.insert(name.text.clone())
                 }
-            }
+            },
             _ => (),
         }
     }
@@ -554,12 +554,12 @@ pub fn complete(k: Checked, file: u64, at: u64, mut cache: Map<str, Vec<str>>) -
             for name in ["inline", "overflow", "export", "intrinsic", "c_symbol", "indirect"] {
                 let _ = out.insert(name.clone())
             }
-        }
+        },
         .Derive => {
             for name in ["Copy", "Eq", "Ord", "Hash", "Show", "Default"] {
                 let _ = out.insert(name.clone())
             }
-        }
+        },
         .ImportMod(parent) => {
             let start = if parent.is_empty() { "" } else { "${parent}." }
             for t in k.trees {
@@ -573,12 +573,12 @@ pub fn complete(k: Checked, file: u64, at: u64, mut cache: Map<str, Vec<str>>) -
                     }
                 }
             }
-        }
+        },
         .Fields(parent) => {
             if !parent.is_empty() {
                 let _ = add_children(k, home, qualified(mod_, parent, at), parent, true, mut out)
             }
-        }
+        },
         .Members { parent, qualify } => {
             if !parent.is_empty() {
                 let full = if qualify { qualified(mod_, parent, at) } else { parent.clone() }
@@ -593,7 +593,7 @@ pub fn complete(k: Checked, file: u64, at: u64, mut cache: Map<str, Vec<str>>) -
                     }
                 }
             }
-        }
+        },
         .Scope => {
             let here = if (enclosing(src, toks) is .Some((open, _))) && open > 0 && !k.drafts[file].errors.is_empty() { toks[open - 1].span.lo } else { at }
             out = in_scope(mod_, here)
@@ -604,7 +604,7 @@ pub fn complete(k: Checked, file: u64, at: u64, mut cache: Map<str, Vec<str>>) -
                 let _ = out.insert(p.clone())
             }
             let _ = add_children(k, home, home, home, false, mut out)
-        }
+        },
     }
     array_json([ "{\"label\":${std.json.encode(name)}}" for name in out.items_view() if name.starts_with(prefix) && name != "_" ])
 }

@@ -20,5 +20,12 @@ test ui.window_host_tests.blood_ui_wait caps waits, guards live callbacks, and R
 test ui.window_host_tests.ios Surface.frame builds spliced fb.text on active IME preedit and forwards it
 
 # These fail in Blood itself.
-# Builds a program with the `std` beside it, which isn't there for these copies.
+# Build a program with the `std` beside it, which isn't there for these copies.
+blood bsqlite.wal shm map: another package can read a borrowed map but cannot project either database field
 blood objc.external package rejects out-of-order and direct pool token operations while with_autorelease_pool compiles
+# Fail in stock Blood v0.0.22 before converting.
+blood bsqlite.wal shm map: cross-process stock sqlite3 read and write between open_rw and first write succeed without locking or poisoning (#655)
+blood sql.sqlite.sql.sqlite.Open retries exact faults, avoids rollback reopen, and applies busy_timeout
+blood vt.Idle constructors and ignored DCS/APC/ASCII feed allocate zero heap bytes
+blood vt.Kitty pre-exec eviction prune matches combined vs split chunk boundary
+blood vt.round 5 regression: height-only resize bumps row_gen when repacking drops a hyperlink

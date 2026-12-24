@@ -96,7 +96,7 @@ pub fn rewrite_places(out: str, root: str, made: Vec<Made>) -> str {
                     let p = place_of(m.src, s.lo)
                     done.push("${m.from_}:${p.line}")
                     if col > 0 { done.push(":${p.col}") }
-                }
+                },
                 .None => done.push(rest[at..i]),
             }
             rest = rest[i..rest.len()].clone()
@@ -127,13 +127,13 @@ pub fn explain(m: Made, code: str, raw_message: str, span: Span) -> Diag {
             let want = between(message, "expected ", " argument")
             let got = between("${message}:", ", got ", ":")
             bad(span, "this takes ${want} argument${if want == "1" { "" } else { "s" }}, but gets ${got}", "")
-        }
+        },
         _ if message.contains("a different number of values than the loop holds") || message.starts_with("`continue` passes ") => {
             bad(span, "this goes round the loop again without exactly one value for each of its names", "give one for each name in the loop's brackets, in their order")
-        }
+        },
         _ if message.contains(" positional fields, not 0") && q.len() > 0 => {
             bad(span, "`${q[0]}()` holds nothing, but `${q[0]}` needs a value", "write `${q[0]} ()` to put the value `()` in it")
-        }
+        },
         "moved_read_param" if q.len() > 0 => {
             let x = q[0]
             let wrote = m.src[span.lo..span.hi].clone()
@@ -141,10 +141,10 @@ pub fn explain(m: Made, code: str, raw_message: str, span: Span) -> Diag {
                 return bad(span, "`${wrote}` would keep its value, but here it is only borrowed", "write `\\x -> ${wrote}(x.clone())`")
             }
             bad(span, "`${x}` is only borrowed here, so it can't be given away", "plain parameters are borrows: write `move ${x} : ...` in the parameters to take it over, or use `${x}.clone()` here")
-        }
+        },
         _ if message.contains("a quoted method call's receiver") => {
             bad(span, "a `quote` can't call a method on a value", "name the type instead, as in `Vec.len($$xs)`")
-        }
+        },
         "type_mismatch" if q.len() > 1 && message.starts_with("expected ") => {
             let want = q[0].clone()
             let got = q[1].clone()
@@ -154,11 +154,11 @@ pub fn explain(m: Made, code: str, raw_message: str, span: Span) -> Diag {
                 return bad(span, "this `${got}` might not be a `${want}`${limit}", "check it first with `if`, use `${want}(x)` to stop the program when it isn't, or `${want}.check(x)` for an `Option`")
             }
             bad(span, "this should be `${want}`, but it is `${got}`", "")
-        }
+        },
         "unbound_name" => {
             let name = if q.len() > 0 { q[0].clone() } else { message[0..(message.find(" ") ?? message.len())].clone() }
             bad(span, "`${name}` isn't defined here", advice(name, [ ml_type(m.known, "${g}") for g in between("${message} ", "did you mean ", "? ").split(" or ") if !made_up(m, last_part(g)) ]))
-        }
+        },
         "unhandled_failure" if q.len() > 0 => {
             let errors = raised(q)
             let list = std.text.join(errors, ", ")
@@ -167,59 +167,59 @@ pub fn explain(m: Made, code: str, raw_message: str, span: Span) -> Diag {
             } else {
                 bad(span, "this can fail with `${q[0]}`, which the function doesn't say", "add `fails ${q[0]}` under the signature, or handle it with `try`/`catch`")
             }
-        }
+        },
         "missing_provider" => {
             if q.len() >= 2 {
                 bad(span, "layer `${q[0]}` needs `${q[1]}`, which nothing provides here", "add a layer for `${q[1]}` to this `provide`, or add `needs ${q[1]}` under the signature")
             } else { bad(span, "a layer needs a service that isn't provided here", "add a layer for it to this `provide`, or ask for the service with `needs`") }
-        }
+        },
         "ambiguous_provider" => {
             bad(span, "more than one layer provides the same service here", "keep just one provider for each service in this `provide`")
-        }
+        },
         "provider_cycle" => {
             bad(span, "these layers depend on one another in a cycle", "follow their `needs` and supply one of the services independently")
-        }
+        },
         "layer_captures_borrow" => {
             bad(span, "this layer can't keep that borrow", "use a plain parameter to read the value, or `move` to give it to the layer")
-        }
+        },
         "unreachable_catch_arm" => {
             bad(span, "this `catch` branch can never run", "check which errors the body can raise and which earlier branches already handle")
-        }
+        },
         "invalid_pattern_guard" => {
             bad(span, "this guard isn't a pure test", "keep the condition read-only and put changes, effects and early exits in the branch body")
-        }
+        },
         "jump_out_of_defer" => {
             bad(span, "this would leave a deferred action early", "handle the error inside the action, or move the early exit outside it")
-        }
+        },
         "service_wiring" if q.len() > 0 => {
             let s = q[0].clone()
             if message.contains("is the whole machine") {
                 return bad(span, "only `main` and tests can provide `${s}`", "add `needs` for what this uses, such as `needs std.sys.Fs`, under the signature")
             }
             bad(span, "this needs `${s}`, which the function doesn't say", if quoted(message)[0].starts_with("std.sys.") { "add `needs ${s}` under the signature; `main` and tests supply it with `provide std.sys.Host`" } else { "add `needs ${s}` under the signature, or supply it with `provide` and a layer for it" })
-        }
+        },
         "cannot_mutate_immutable_borrow" => {
             bad(span, "this is only borrowed, so it can't be changed", "write `mut` before the parameter, or change a `.clone()`")
-        }
+        },
         "contract_violation_static" => {
             bad(span, "this breaks a rule the function requires", "look at its `requires` line and at its refined parameter types")
-        }
+        },
         "view_escapes" if message.contains("which its `from` does not name") => {
             bad(span, "this borrows from a parameter that `from` doesn't name", "name every one it may borrow from, as in `from (a, b)`, or add `.clone()` to keep a copy")
-        }
+        },
         "view_escapes" if message.contains("the closure's result holds an argument") => {
             let wrote = m.src[span.lo..span.hi].clone()
             if (starts_upper(last_part(wrote)) && !wrote.contains("(") && !wrote.contains("{")) {
                 return bad(span, "`${wrote}` would keep its value, but here it is only borrowed", "write `\\x -> ${wrote}(x.clone())`")
             }
             bad(span, "this borrows from another value, so it can't be kept or handed back", "add `.clone()` to keep a copy")
-        }
+        },
         "view_escapes" => {
             bad(span, "this borrows from another value, so it can't be kept or handed back", "add `.clone()` to keep a copy")
-        }
+        },
         "type_mismatch" if message.contains("type is still open") => {
             bad(span, "this needs a type", "write it on the binding or the argument, such as `let n : u64 = ..`")
-        }
+        },
         "trait_impl" if q.len() > 0 => {
             let named = message.starts_with("no impl of `")
             let need = if named { q[0].clone() } else { "" }
@@ -233,17 +233,17 @@ pub fn explain(m: Made, code: str, raw_message: str, span: Span) -> Diag {
                 } else if named { "add `deriving ${need}` to `${t}`, or write `impl ${need} for ${t}`" } else { "add it with `deriving`, or write an `impl` for `${t}`" }
             }
             bad(span, if named { "`${t}` lacks `${need}`" } else { "`${t}` lacks a trait this needs" }, help)
-        }
+        },
         "linear_not_consumed" if q.len() > 0 => {
             bad(span, "`${q[0]}` has to be used up before this ends", "on every path, hand it over with `move`, or finish it: a `fork` ends with `.join()` or `.cancel()`")
-        }
+        },
         "convention_mismatch" if message.contains("expects `move`") || message.contains("the callee keeps") => {
             let wrote = m.src[span.lo..span.hi].clone()
             bad(span, "this has to take its input over", if starts_upper(wrote) && !wrote.contains("(") { "write `\\(move x) -> ${wrote}(move x)`" } else { "hand the value over with `move`; for a lambda, write `\\(move x) -> ..`" })
-        }
+        },
         "convention_mismatch" if message.contains("expects `view`") || message.contains("the callee only reads") => {
             bad(span, "this only gets to read its input", "drop the `move` or `mut`")
-        }
+        },
         "duplicate_definition" if message.contains("first declared at ") => {
             let head = message[0..(message.find(" (") ?? message.len())].clone()
             let name = last_part(head)
@@ -251,16 +251,16 @@ pub fn explain(m: Made, code: str, raw_message: str, span: Span) -> Diag {
             if m.src[span.lo..span.hi].starts_with("test ") {
                 bad(span, "this test has the same name as `${name}`, at ${first}", "give the test a title of two words or more")
             } else { bad(span, "`${name}` is already defined, at ${first}", "rename one of them") }
-        }
+        },
         _ if message.starts_with("duplicate member ") && q.len() > 0 => {
             bad(span, "`${last_part(q[0])}` is here twice", "rename one of them")
-        }
+        },
         "privacy_violation" | "sealed_field_read" | "sealed_field_write" if !message.is_empty() && !message.contains(" ") => {
             bad(span, "`${message}` is private to the module it is in", "make it public there, or call a function that module offers for this")
-        }
+        },
         _ if message.contains(" binding inside `quote") => {
             bad(span, "a name in a `quote` needs its type", "write it after the name, as in `let x : u64 = 1` or `for x : u64 in xs`")
-        }
+        },
         "privacy_violation" if message.starts_with("priv struct ") => {
             let wrote = m.src[span.lo..span.hi].clone()
             let name = {
@@ -271,46 +271,46 @@ pub fn explain(m: Made, code: str, raw_message: str, span: Span) -> Diag {
             } else {
                 bad(span, "${name} can't be built here, because not all of its fields are public", "call a function its module offers for this, or make the fields `pub`")
             }
-        }
+        },
         "derive_attr" if message.contains("remove Clone") => {
             bad(span, "`Clone` can't be derived", "leave it out: anything that isn't `linear` can already be cloned")
-        }
+        },
         "invalid_operator" if q.len() > 0 && message.starts_with("found ") => {
             bad(span, "this operator doesn't work on `${q[0]}`", "`<` and `>` need `Ord`, which a type can derive; arithmetic only works on numbers")
-        }
+        },
         "not_built_yet" if message.starts_with("closure: ") => {
             bad(span, "this function can't be kept", "one that is kept can only use its own inputs, and needs a `fn` type; or pass it straight to a call")
-        }
+        },
         "not_built_yet" if message is "quote" | "construct: quote" => {
             bad(span, "a `quote` can't hold this yet", "put it in a `def`, and call that in the `quote`")
-        }
+        },
         "not_built_yet" if !message.contains("layer_step") => {
             bad(span, "Blood can't compile this yet", "Blood calls what is missing `${message}`")
-        }
+        },
         _ if message.starts_with("inferred struct literal") && message.contains("not a struct") => {
             bad(span, "this should be `${ml_type(m.known, between(message, "expected ", ", not a struct"))}`, not a record", if m.src[span.lo..span.hi].starts_with(".") { "write the value itself, without `.{ .. }`" } else { "arguments with names fill in one record together, so a plain parameter takes its value without one" })
-        }
+        },
         _ if message.contains("` delegates to the outer `") && q.len() > 1 => {
             bad(span, "`..` passes the rest on to the `${last_part(q[1])}` outside, which this layer doesn't ask for", "add `needs ${last_part(q[1])}`")
-        }
+        },
         _ if message.contains("layer_step") => {
             bad(span, "a layer's state can only be a plain value or one call to a `def`", "put the work in a `def`, and call that here")
-        }
+        },
         "dot_call" if message.starts_with("no method `.") && is_own(between(message, " on `", "`")) => {
             bad(span, ml_types(m.known, message), "if another file defines it, both the method and its type have to be `pub`")
-        }
+        },
         "dot_call" if !message.is_empty() && !message.contains(" ") => {
             bad(span, "this has no method `.${message}`", "if another file defines it, both the method and its type have to be `pub`")
-        }
+        },
         "untyped_literal" => {
             bad(span, "this number needs a type", "write it where the value is first bound, such as `let n : u64 = 1`")
-        }
+        },
         "non_exhaustive_match" => {
             bad(span, "this `case` misses ${variants(q)}", "add a branch for each, or `_ -> ...`")
-        }
+        },
         _ => {
             bad(span, if message.is_empty() { "Blood refuses this: ${code}" } else { ml_wording(m.known, message) }, "")
-        }
+        },
     }
 }
 

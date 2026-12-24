@@ -38,7 +38,7 @@ pub fn main() -> () {
                     failed(args, if path == "blood" {
                         "blood-ml: can't start `blood`; install it, or add its folder (usually ~/.blood/bin) to PATH\n"
                     } else { "blood-ml: ${path}: ${kind.message()}\n" })
-                }
+                },
                 Malformed { .. } => failed(args, "blood-ml: a source file isn't valid UTF-8\n"),
                 Occupied { message } => failed(args, "blood-ml: ${message}\n"),
             }
@@ -60,7 +60,7 @@ pub fn command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, std.sy
         "--version" | "-V" => {
             std.sys.Stdio.write_out("blood-ml ${VERSION}\n")?
             return 0
-        }
+        },
         "lsp" => return serve()?,
         "fmt" => return format_cli(rest)?,
         "convert" => return convert_cli(rest)?,
@@ -68,12 +68,12 @@ pub fn command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, std.sy
             let n = new_project(args)?
             if n == 2 { std.sys.Stdio.write_err_bytes(USAGE) ?? () }
             return n
-        }
+        },
         "check" | "lint" | "clean" | "build" | "test" | "run" | "bench" | "profile" => (),
         _ => {
             std.sys.Stdio.write_err_bytes(USAGE) ?? ()
             return if verb is "help" | "--help" { 0 } else { 2 }
-        }
+        },
     }
     let strict = verb is "check" | "lint" | "clean"
     let mode = std.sys.ColorMode.Auto

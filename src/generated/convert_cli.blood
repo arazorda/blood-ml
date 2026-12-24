@@ -45,15 +45,15 @@ pub fn convert_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fai
                 .Ok(out) => {
                     std.sys.Stdio.write_out(out)?
                     0
-                }
+                },
                 .Err(errors) => {
                     for e in errors {
                         std.sys.Stdio.write_err_bytes(render(e, "<stdin>", src))?
                     }
                     1
-                }
+                },
             }
-        }
+        },
         .Package(dir) => {
             if (dir != "." && !std.sys.Fs.exists("${dir}/package.blood")?) {
                 std.sys.Stdio.write_err_bytes("blood-ml: no package.blood in ${dir}\n")?
@@ -77,8 +77,8 @@ pub fn convert_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fai
             files = [ "${p.root}/${f}" for f in written_by_hand(p, p.srcs[at])? ]
             names = package_names(p)?
             package = .Some((p, at))
-        }
-        .Files(list) => { files = move list }
+        },
+        .Files(list) => { files = move list },
     }
     let made: Vec<(str, str)> = []
     let failed = false
@@ -111,11 +111,11 @@ pub fn convert_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fai
                         names = package_names(p)?
                         root = p.root.clone()
                     }
-                }
+                },
                 .None => {
                     names = Names {}
                     root = ""
-                }
+                },
             }
         }
         let src = std.sys.Fs.read_text(path)?
@@ -126,7 +126,7 @@ pub fn convert_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fai
                 for e in errors {
                     std.sys.Stdio.write_err_bytes(render(e, path, src))?
                 }
-            }
+            },
         }
     }
     let edit: Option<(str, str)> = .None
@@ -183,7 +183,7 @@ priv fn pasted(src: str) -> Result<str, Vec<Diag>> {
                 }
             };
             .Err(errors)
-        }
+        },
         .Ok(out) => {
             let header = if item { "module snippet\n" } else { "module snippet\n\ndef fragment() =\n" }
             if !out.starts_with(header) || !item && parse(out).module.items.len() != 1 {
@@ -191,7 +191,7 @@ priv fn pasted(src: str) -> Result<str, Vec<Diag>> {
             }
             let rest = out[header.len()..out.len()].clone()
             if item { .Ok(rest.trim_start().clone()) } else { .Ok(unindent(rest)) }
-        }
+        },
     }
 }
 

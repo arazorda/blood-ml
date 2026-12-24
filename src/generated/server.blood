@@ -53,7 +53,7 @@ pub fn serve() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys
                 .Err(e) if e.kind is .TimedOut => {
                     if s.stale.is_empty() { asker.hang_up() } else { s.check_stale()? }
                     continue
-                }
+                },
                 .Err(e) => fail e,
             }
         }
@@ -109,38 +109,38 @@ priv fn Server.receive(mut s: Server, mut asker: Asker, body: str) needs { std.s
         }
         """
             answer(id, info)?
-        }
+        },
         "textDocument/didOpen" => {
             s.open.insert(path.clone(), text_at(v, "params.textDocument.text"))
             s.stale.push(path)
-        }
+        },
         "textDocument/didChange" => {
             let changes = field_at(v, "params.contentChanges") ?? return
             if changes.len() == 0 { return }
             let last = changes.at(changes.len() - 1) ?? return
             s.open.insert(path.clone(), text_at(last, "text"))
             s.stale.push(path)
-        }
+        },
         "textDocument/didSave" => s.stale.push(path),
         "textDocument/didClose" => {
             let _ = s.open.remove(path)
             s.stale.push(path)
-        }
+        },
         "textDocument/hover" => {
             s.settle()?
             answer(id, s.hover(mut asker, path, s.asked_at(v, path)) ?? "null")?
-        }
+        },
         "textDocument/definition" => {
             s.settle()?
             answer(id, s.definition(mut asker, path, s.asked_at(v, path)) ?? "null")?
-        }
+        },
         "workspace/symbol" | "textDocument/documentSymbol" | "textDocument/foldingRange" | "textDocument/references" | "textDocument/documentHighlight" | "textDocument/prepareRename" | "textDocument/rename" => {
             s.settle()?
             let result = symbol_query(s, method, path, v)
             if (result is .None) && method == "textDocument/rename" {
                 send("\"id\":${id},\"error\":{\"code\":-32602,\"message\":\"Choose an unambiguous local binding and a fresh lowercase name.\"}")?
             } else { answer(id, result ?? "null")? }
-        }
+        },
         "textDocument/completion" | "textDocument/signatureHelp" => {
             s.settle()?
             let at = s.asked_at(v, path)
@@ -149,19 +149,19 @@ priv fn Server.receive(mut s: Server, mut asker: Asker, body: str) needs { std.s
                 return
             }
             if method == "textDocument/completion" { answer(id, complete(s.checked[c], d, at, mut s.suggestions))? } else { answer(id, signature_help(s.checked[c], d, at) ?? "null")? }
-        }
+        },
         "textDocument/codeAction" => {
             s.settle()?
             answer(id, fixes(s, path, v))?
-        }
+        },
         "textDocument/formatting" => answer(id, s.formatted(path) ?? "null")?,
         "shutdown" => answer(id, "null")?,
-        "exit" => { s.done = true }
+        "exit" => { s.done = true },
         _ => {
             if !id.is_empty() && !method.is_empty() {
                 send("\"id\":${id},\"error\":{\"code\":-32601,\"message\":${std.json.encode("blood-ml doesn't answer ${method}")}}")?
             }
-        }
+        },
     }
 }
 
@@ -218,11 +218,11 @@ priv fn Server.check_stale(mut s: Server) needs { std.sys.Fs, std.sys.Process, s
                             roots.push(p.root.clone())
                             s.check(move p)?
                         }
-                    }
+                    },
                     .None => {
                         s.check_alone(path)?
                         ""
-                    }
+                    },
                 }
             } catch {
                 std.sys.IoError { path: at, kind } => "blood-ml: ${at}: ${kind.message()}",
@@ -476,7 +476,7 @@ pub fn linked(drafts: Vec<Draft>, file: u64, at: u64) -> Option<(u64, Span)> {
                         if d.text == path { return .Some((i, d.span)) }
                     }
                 }
-            }
+            },
         }
     };
     .None

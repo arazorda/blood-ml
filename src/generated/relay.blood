@@ -98,16 +98,16 @@ pub fn run_program(p: Project, made: Vec<Made>, args: Vec<str>) -> std.sys.Exit 
             match got {
                 .Ok(0) => {
                     if err { err_open = false } else { out_open = false }
-                }
+                },
                 .Ok(_) => {
                     idle = false
                     if err { std.sys.Stdio.write_err_bytes(stderr.feed(some.view_of(), p.root, made)) ?? () } else { std.sys.Stdio.write_out(stdout.feed(some.view_of(), p.root, made)) ?? () }
-                }
+                },
                 .Err(e) if e.kind is .TimedOut => (),
                 .Err(e) => {
                     c.abort()
                     fail e
-                }
+                },
             }
         }
         if program && idle && ((c.try_wait() ?? .None) is .Some(_)) { break }

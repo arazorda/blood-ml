@@ -129,7 +129,7 @@ priv fn find_files(root: str, rel: str, ext: str, mut out: Vec<str>) needs { std
         match e.kind {
             .Dir if !e.name.starts_with(".") && e.name != FOLDER => {
                 if (!std.sys.Fs.exists("${root}/${path}/package.blood")?) { find_files(root, path, ext, mut out)? }
-            }
+            },
             .File if e.name.ends_with(ext) && !is_manifest(e.name) => out.push(path),
             _ => (),
         }
@@ -387,7 +387,7 @@ pub fn replace_text(path: str, text: str) needs { std.sys.Fs } fails { std.sys.I
         .Err(e) => {
             std.sys.AtomicFile.abort(move f)
             fail e
-        }
+        },
     }
 }
 

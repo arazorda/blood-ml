@@ -174,7 +174,7 @@ pub fn Names.add(mut n: Names, m: Module) {
                 let dot = sig.name.text.rfind(".") ?? 0
                 let owner = resolve_owner(home, imports, sig.name.text[0..dot])
                 n.add_method("${owner}.${last_part(sig.name.text)}", sig)
-            }
+            },
             .Impl { for_, members, .. } => {
                 let owner = {
                     if (m.ast.types[for_.raw].kind is .Path { name, .. }) { resolve_owner(home, imports, name) } else { "" }
@@ -182,12 +182,12 @@ pub fn Names.add(mut n: Names, m: Module) {
                 for each in members {
                     n.add_method(if owner.is_empty() { each.sig.name.text.clone() } else { "${owner}.${each.sig.name.text}" }, each.sig)
                 }
-            }
+            },
             .Trait { members, .. } => {
                 for each in members {
                     n.add_method(each.sig.name.text, each.sig)
                 }
-            }
+            },
             _ => (),
         }
     }
@@ -223,18 +223,18 @@ pub fn Names.lift(mut n: Names, m: Module) -> Map<u64, str> {
     let home = m.name.text.clone()
     for it in m.items {
         match it.kind {
-            .Section { name, .. } => { home = name.text.clone() }
+            .Section { name, .. } => { home = name.text.clone() },
             .Def { sig, helpers, .. } => n.lift_all(home, sig.name.text, helpers, mut out),
             .Trait { name, members, .. } | .Service { name, members, .. } | .Layer { name, members, .. } => {
                 for x in members {
                     n.lift_all(home, "${name.text}.${x.sig.name.text}", x.helpers, mut out)
                 }
-            }
+            },
             .Impl { for_, members, .. } => {
                 for x in members {
                     n.lift_all(home, "${impl_owner(m.ast, for_)}.${x.sig.name.text}", x.helpers, mut out)
                 }
-            }
+            },
             _ => (),
         }
     }
@@ -469,10 +469,10 @@ pub fn Emitter.note(mut o: Emitter, name: str, span: Span) {
         .Some(.Outer) => if !o.seen.contains(name) { o.seen.push(name.clone()) },
         .Some(.Hidden) => {
             o.errors.push(bad(span, "a `where` helper can't see `${name}`, only the parameters of the `def` above it", "pass it: give the helper a parameter for it"))
-        }
+        },
         .Some(.Loop) => {
             o.errors.push(bad(span, "`${name}` must be the last thing its loop does", "nothing may happen after a `${name}(..)`; carry the work in the loop's values instead"))
-        }
+        },
         .Some(.Local) => (),
         .None => {
             let path = o.alias.get_cloned(name) ?? return
@@ -481,7 +481,7 @@ pub fn Emitter.note(mut o: Emitter, name: str, span: Span) {
             if o.lookup(first) is .Some(.Local | .Outer) {
                 o.errors.push(bad(span, "`${first}` hides the module that `${name}` is imported from, `${path}`", "give this `${first}` another name"))
             }
-        }
+        },
     }
 }
 
@@ -537,7 +537,7 @@ pub fn Emitter.ty(mut o: Emitter, a: Ast, id: TypeId) {
                 .Concrete(t) => o.ty(a, t),
                 .NoSelf => (),
             }
-        }
+        },
         .Path { name, args } => {
             if is_type_var(name) || (name is "buf" | "simd") && !args.is_empty() { o.put(name) } else {
                 o.link_path(name, t.span)
@@ -548,27 +548,27 @@ pub fn Emitter.ty(mut o: Emitter, a: Ast, id: TypeId) {
                 o.types(a, args)
                 o.put(">")
             }
-        }
+        },
         .Unit => o.put("()"),
         .Tuple { items } => {
             o.put("(")
             o.types(a, items)
             o.put(")")
-        }
+        },
         .Slice { elem } => {
             o.put("[")
             o.ty(a, elem)
             o.put("]")
-        }
+        },
         .Array { elem, len } => {
             o.put("[")
             o.ty(a, elem)
             o.put("; ${len}]")
-        }
+        },
         .View { elem } => {
             o.put("view ")
             o.ty(a, elem)
-        }
+        },
         .Splice { value } => o.splice(a, value, true),
         .Fn { plain, params, ret, from_, fails: errors } => {
             o.put(if plain { "fn(" } else { "(" })
@@ -584,7 +584,7 @@ pub fn Emitter.ty(mut o: Emitter, a: Ast, id: TypeId) {
                 o.put(" fails ")
                 o.error_ty(a, e)
             }
-        }
+        },
     }
     o.mark(lo, t.span)
 }
@@ -628,7 +628,7 @@ pub fn Emitter.pat(mut o: Emitter, a: Ast, id: PatId) {
         .Name { name } => {
             o.bind(name, p.span)
             o.put(escaped(name))
-        }
+        },
         .Lit { text } => o.put(text),
         .Tuple { items } => {
             o.put("(")
@@ -637,18 +637,18 @@ pub fn Emitter.pat(mut o: Emitter, a: Ast, id: PatId) {
                 o.pat(a, items[i])
             }
             o.put(")")
-        }
+        },
         .Or { alts } => {
             for i in 0..alts.len() {
                 if i > 0 { o.put(" | ") }
                 o.pat(a, alts[i])
             }
-        }
+        },
         .Variant { path, items } if items.len() == 1 && o.is_newtype(path) => {
             o.put("${o.type_path(path)} { raw: ")
             o.pat(a, items[0])
             o.put(" }")
-        }
+        },
         .Variant { path, items } => {
             o.put(o.pat_path(path))
             if items.len() > 0 {
@@ -659,12 +659,12 @@ pub fn Emitter.pat(mut o: Emitter, a: Ast, id: PatId) {
                 }
                 o.put(")")
             }
-        }
+        },
         .Record { path, fields, rest } => {
             o.field_links(path, fields)
             o.put(o.pat_path(path))
             o.pat_fields(a, fields, rest)
-        }
+        },
         .Splice { value } => o.splice(a, value, false),
         .Splices { value } => o.expr(a, value),
         .Spliced { owner, variant, name, fields, rest } => {
@@ -675,7 +675,7 @@ pub fn Emitter.pat(mut o: Emitter, a: Ast, id: PatId) {
             }
             if !name.is_empty() { o.put(".${escaped(name)}") }
             if fields is .Some(fields) { o.pat_fields(a, fields, rest) }
-        }
+        },
     }
     o.mark(lo, p.span)
 }
@@ -689,7 +689,7 @@ priv fn Emitter.pat_fields(mut o: Emitter, a: Ast, fields: Vec<PatField>, rest: 
             .Some(sub) => {
                 o.put(": ")
                 o.pat(a, sub)
-            }
+            },
             .None => o.bind(fields[i].name.text, fields[i].name.span),
         }
     }
@@ -816,7 +816,7 @@ priv fn Emitter.range(mut o: Emitter, a: Ast, over: Range, mark: u64, before_bra
             o.range_end(a, start, before_brace)
             o.put(if inclusive { "..=" } else { ".." })
             o.range_end(a, x, before_brace)
-        }
+        },
         .None => if before_brace { o.header(a, start) } else { o.expr(a, start) },
     }
     o.rebind(move bound)
@@ -893,7 +893,7 @@ priv fn Emitter.touch(mut o: Emitter, a: Ast, id: ExprId) {
     match a.exprs[id.raw].kind {
         .Name { name } => {
             if o.lookup(name) == .Some(.Outer) && !o.changed.contains(name) { o.changed.push(name.clone()) }
-        }
+        },
         .Field { base, .. } | .Index { base, .. } | .Slice { base, .. } => o.touch(a, base),
         _ => (),
     }
@@ -918,7 +918,7 @@ pub fn dotted(a: Ast, id: ExprId) -> str {
         .Field { base, name } => {
             let left = dotted(a, base)
             if left.is_empty() { "" } else { "${left}.${name}" }
-        }
+        },
         _ => "",
     }
 }
@@ -977,7 +977,7 @@ priv fn Emitter.pipe(mut o: Emitter, a: Ast, value: ExprId, into: ExprId) {
         .Propagate { operand } => {
             o.pipe(a, value, operand)
             o.put("?")
-        }
+        },
         .Call { callee, args } => o.call(a, callee, .Some(first), args),
         .Name { .. } | .Field { .. } | .Variant { .. } | .Applied { .. } | .Splice { .. } | .SpliceField { .. } => o.call(a, into, .Some(first), []),
         _ => o.errors.push(bad(e.span, "`|>` needs a function on its right", "write `x |> f` or `x |> f(y)`")),
@@ -1009,7 +1009,7 @@ pub fn Emitter.expr(mut o: Emitter, a: Ast, id: ExprId) {
             o.unspliced(name, e.span)
             o.note(name, e.span)
             o.put(o.resolved(name))
-        }
+        },
         .Variant { name } => o.put(".${escaped(name)}"),
         .Field { base, name } => {
             if o.wraps(a, id) {
@@ -1023,14 +1023,14 @@ pub fn Emitter.expr(mut o: Emitter, a: Ast, id: ExprId) {
                 o.link(at, name, .Far("${o.full_path(owner)}.${name}"))
             }
             o.put(".${escaped(name)}")
-        }
+        },
         .Call { callee, args } => o.call(a, callee, .None, args),
         .Index { base, index } => {
             o.operand(a, base)
             o.put("[")
             o.expr(a, index)
             o.put("]")
-        }
+        },
         .Slice { base, lo: from, hi: to } => {
             o.operand(a, base)
             o.put("[")
@@ -1041,14 +1041,14 @@ pub fn Emitter.expr(mut o: Emitter, a: Ast, id: ExprId) {
             if to is .Some(x) { o.operand(a, x) }
             if bare { o.put(")") }
             o.put("]")
-        }
+        },
         .Construct { head, fields, rest } => o.construct(a, head, fields, rest),
         .List { items } | .Tuple { items } => {
             let list = e.kind is .List { .. }
             o.put(if list { "[" } else { "(" })
             o.exprs(a, items)
             o.put(if list { "]" } else { ")" })
-        }
+        },
         .Each { source, keep } => o.each(a, source, keep),
         .Applied { base, types } => {
             if ((a.exprs[base.raw].kind is .Field { base: owner, name }) && starts_upper(name) && starts_upper(last_part(dotted(a, owner)))) {
@@ -1057,7 +1057,7 @@ pub fn Emitter.expr(mut o: Emitter, a: Ast, id: ExprId) {
                 o.types(a, types)
                 o.put(">.${escaped(name)}")
             } else { o.used_at(a, id) }
-        }
+        },
         .Unary { op, operand } => {
             o.put(op)
             let at = o.text.len()
@@ -1066,30 +1066,30 @@ pub fn Emitter.expr(mut o: Emitter, a: Ast, id: ExprId) {
                 o.insert(at, "(")
                 o.put(")")
             }
-        }
+        },
         .Binary { op, lhs, rhs } => {
             let p = tightness(op)
             o.side(a, lhs, if p == 3 { 4 } else { p })
             o.put(" ${op} ")
             o.side(a, rhs, p + 1)
-        }
+        },
         .Default { value, fallback } => {
             o.operand(a, value)
             o.put(" ?? ")
             if (a.exprs[fallback.raw].kind is .Return { .. } | .Fail { .. } | .Break { .. } | .Continue { .. } | .Default { .. } | .Block { .. }) {
                 o.expr(a, fallback)
             } else { o.operand(a, fallback) }
-        }
+        },
         .Pipe { value, into } => o.pipe(a, value, into),
         .Is { value, pat } => o.is_(a, value, pat),
         .Propagate { operand } => {
             o.operand(a, operand)
             o.put("?")
-        }
+        },
         .Move { operand } => {
             o.put("move ")
             o.operand(a, operand)
-        }
+        },
         .Lambda { params, ret, body } => o.lambda(a, params, ret, body),
         .If { cond, then_, else_ } => o.if_expr(a, cond, then_, else_, .None),
         .Case { subject, arms } => {
@@ -1097,7 +1097,7 @@ pub fn Emitter.expr(mut o: Emitter, a: Ast, id: ExprId) {
             o.header(a, subject)
             o.put(" ")
             o.arms(a, arms, .None)
-        }
+        },
         .Block { .. } => o.braces(a, id),
         .Let { asserted, pat, ty, value, otherwise } => {
             let mark = o.r#scope.len()
@@ -1116,13 +1116,13 @@ pub fn Emitter.expr(mut o: Emitter, a: Ast, id: ExprId) {
             }
             o.r#scope.truncate(mark)
             o.rebind(move bound)
-        }
+        },
         .Assign { place, op, value } => {
             o.touch(a, place)
             o.expr(a, place)
             o.put(" ${op} ")
             o.expr(a, value)
-        }
+        },
         .For { over, body, otherwise } => {
             let mark = o.r#scope.len()
             o.range(a, over, mark, true)
@@ -1133,7 +1133,7 @@ pub fn Emitter.expr(mut o: Emitter, a: Ast, id: ExprId) {
                 o.put(" else ")
                 o.braces(a, x)
             }
-        }
+        },
         .While { cond, body } => {
             let mark = o.r#scope.len()
             o.put("while ")
@@ -1141,7 +1141,7 @@ pub fn Emitter.expr(mut o: Emitter, a: Ast, id: ExprId) {
             o.put(" ")
             o.braces_in(a, body, .Steps)
             o.r#scope.truncate(mark)
-        }
+        },
         .Loop { name, state, body } => o.loop_(a, .Some(name.clone()), state, body),
         .Cycle { state, body } => o.loop_(a, .None, state, body),
         .Break { .. } | .Continue { .. } => {
@@ -1159,51 +1159,51 @@ pub fn Emitter.expr(mut o: Emitter, a: Ast, id: ExprId) {
                 o.exprs(a, args)
                 o.put(")")
             }
-        }
+        },
         .Repeat { value, len } => {
             o.put("[")
             o.expr(a, value)
             o.put("; ${len}]")
-        }
+        },
         .Labelled { name, value } => {
             o.put("${escaped(name.text)}: ")
             o.arg(a, Arg { access: .Read, value })
-        }
+        },
         .Return { value } => {
             o.put("return")
             if value is .Some(x) {
                 o.put(" ")
                 o.expr(a, x)
             }
-        }
+        },
         .Fail { value } => {
             o.put("fail ")
             o.expr(a, value)
-        }
+        },
         .Assert { cond } => {
             o.put("assert ")
             o.header(a, cond)
-        }
+        },
         .Defer { on_failure, action } => {
             o.put(if on_failure { "errdefer " } else { "defer " })
             o.expr(a, action)
-        }
+        },
         .Provide { layers, body } => {
             o.put("provide { ")
             o.exprs(a, layers)
             o.put(" } ")
             o.braces(a, body)
-        }
+        },
         .TryCatch { body, arms } => {
             o.put("try ")
             o.braces(a, body)
             o.put(" catch ")
             o.arms(a, arms, .None)
-        }
+        },
         .TryResult { operand } => {
             o.put("try ")
             o.expr(a, operand)
-        }
+        },
         .Together { word, branches } => {
             o.put("${word} {")
             o.depth += 1
@@ -1217,7 +1217,7 @@ pub fn Emitter.expr(mut o: Emitter, a: Ast, id: ExprId) {
             o.depth -= 1
             o.line()
             o.put("}")
-        }
+        },
         .Scope { limit, body } => {
             o.put("scope")
             if limit is .Some(x) {
@@ -1227,22 +1227,22 @@ pub fn Emitter.expr(mut o: Emitter, a: Ast, id: ExprId) {
             }
             o.put(" ")
             o.braces_in(a, body, .Plain)
-        }
+        },
         .Fork { body } => {
             o.put("fork ")
             o.braces_in(a, body, .Plain)
-        }
+        },
         .WithTimeout { limit, body } => {
             o.put("with_timeout(")
             o.expr(a, limit)
             o.put(") ")
             o.braces_in(a, body, .Plain)
-        }
+        },
         .Rethrow => o.put("?"),
         .Tagged { tag, text } => {
             o.operand(a, tag)
             o.expr(a, text)
-        }
+        },
         .Marked { mark } => o.attr(a, mark),
         .Quote { body } => {
             if o.lookup("b") is .None {
@@ -1258,21 +1258,21 @@ pub fn Emitter.expr(mut o: Emitter, a: Ast, id: ExprId) {
             o.frame = frame
             o.r#scope = std.mem.replace(mut o.host, around)
             o.in_quote = outer
-        }
+        },
         .Splice { value } => o.splice(a, value, false),
         .Splices { value } => {
             o.put("..")
             o.splice(a, value, false)
-        }
+        },
         .SpliceField { base, name } => {
             o.operand(a, base)
             o.put(".")
             o.splice(a, name, false)
-        }
+        },
         .Gap => {
             o.put("${GAP}()")
             if !o.gaps.contains(o.home) { o.gaps.push(o.home.clone()) }
-        }
+        },
     }
     o.mark(lo, e.span)
 }
@@ -1458,12 +1458,12 @@ priv fn Emitter.string(mut o: Emitter, a: Ast, parts: Vec<StrPart>, block: bool)
                 o.put("$${")
                 o.put(o.resolved(name))
                 o.put("}")
-            }
+            },
             .Hole { expr } => {
                 o.put("$${")
                 o.expr(a, expr)
                 o.put("}")
-            }
+            },
         }
     }
     o.put(edge)
@@ -1504,11 +1504,11 @@ priv fn Emitter.construct(mut o: Emitter, a: Ast, head: ExprId, fields: Vec<Fiel
                 o.put("..(")
                 o.expr(a, r)
                 o.put(")")
-            }
+            },
             _ => {
                 o.put("..")
                 o.operand(a, r)
-            }
+            },
         }
     }
     o.put(if some { " }" } else { "}" })
@@ -1628,7 +1628,7 @@ priv fn Emitter.if_expr(mut o: Emitter, a: Ast, cond: ExprId, then_: ExprId, els
         .Some(x) => {
             o.put(" else ")
             if (a.exprs[x.raw].kind is .If { .. }) { o.step(a, x, tail) } else { o.body(a, x, tail, false) }
-        }
+        },
         .None if tail is .Some(_) => o.put(" else { break }"),
         .None => (),
     }
@@ -1655,10 +1655,8 @@ priv fn Emitter.arms(mut o: Emitter, a: Ast, arms: Vec<Arm>, tail: Option<str>) 
         let stepish = {
             kind is .Block { .. } | .Assign { .. } | .For { .. } | .While { .. } | .Let { .. } | .Defer { .. } | .Assert { .. }
         }
-        if (tail is .Some(_)) || stepish { o.body(a, arm.body, tail, false) } else {
-            o.expr(a, arm.body)
-            o.put(",")
-        }
+        if (tail is .Some(_)) || stepish { o.body(a, arm.body, tail, false) } else { o.expr(a, arm.body) }
+        o.put(",")
         o.r#scope.truncate(mark)
     }
     o.depth -= 1
@@ -1690,7 +1688,7 @@ priv fn Emitter.loop_(mut o: Emitter, a: Ast, name: Option<Name>, state: Vec<Loo
         .Some(n) => {
             o.bind_as(n.text, n.span, .Loop);
             .Some(n.text.clone())
-        }
+        },
         .None => .None,
     }
     let frame = std.mem.replace(mut o.frame, if tail is .Some(_) { .Named } else { .Steps })
@@ -1710,29 +1708,29 @@ priv fn Emitter.tail(mut o: Emitter, a: Ast, id: ExprId, name: str) {
             o.header(a, subject)
             o.put(" ")
             o.arms(a, arms, .Some(name.clone()))
-        }
+        },
         .Block { .. } => o.body(a, id, .Some(name.clone()), false),
         .Call { callee, args } if o.calls_loop(a, callee, name) => {
             if o.nearest(name) is .Some(i) { o.link(a.exprs[callee.raw].span, name, .Here(o.r#scope[i].at)) }
             o.put("continue")
             if args.len() > 0 { o.args(a, [], .None, args) }
-        }
+        },
         .Pipe { value, into } if (o.calls_loop(a, if (a.exprs[into.raw].kind is .Call { callee, .. }) { callee } else { into }, name)) => {
             let more = if (a.exprs[into.raw].kind is .Call { args, .. }) { args.clone() } else { [] }
             o.put("continue")
             o.args(a, [], .Some(piped_arg(a, value)), more)
-        }
+        },
         .Return { .. } | .Fail { .. } => o.expr(a, id),
         .Unit => o.put("break"),
         .Assign { .. } | .For { otherwise: .None, .. } | .While { .. } | .Let { .. } | .Defer { .. } | .Assert { .. } => {
             o.expr(a, id)
             o.line()
             o.put("break")
-        }
+        },
         _ => {
             o.put("break ")
             o.expr(a, id)
-        }
+        },
     }
     o.mark(lo, e.span)
 }

@@ -1395,9 +1395,8 @@ def Emitter.arms(mut o : Emitter, a : Ast, arms : Vec Arm, tail : Option str) =
     let stepish =
       kind is (.Block { .. } | .Assign { .. } | .For { .. } | .While { .. } | .Let { .. } | .Defer { .. } | .Assert { .. })
     if tail is .Some(_) or stepish then o.body(a, arm.body, tail, false)
-    else
-      o.expr(a, arm.body)
-      o.put(",")
+    else o.expr(a, arm.body)
+    o.put(",")
     o.scope.truncate(mark)
   o.depth -= 1
   o.line()
